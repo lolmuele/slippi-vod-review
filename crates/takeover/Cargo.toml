@@ -1,0 +1,13 @@
+[package]
+name = "svr-takeover"
+description = "Player take-over (plan steps 7.1, 7.3)."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+
+[lints]
+workspace = true

@@ -1,0 +1,13 @@
+[package]
+name = "svr-core"
+description = "Pure types, constants and the UI ⇄ service message contract. No UI, no I/O threads."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+
+[lints]
+workspace = true

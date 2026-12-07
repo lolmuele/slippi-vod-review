@@ -1,0 +1,21 @@
+[package]
+name = "app"
+description = "slippi-vod-review desktop app (eframe/egui + libmpv)."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+default-run = "slippi-vod-review"
+
+[[bin]]
+name = "slippi-vod-review"
+path = "src/main.rs"
+
+[dependencies]
+eframe.workspace = true
+libmpv2.workspace = true
+svr-core.workspace = true
+
+[lints]
+workspace = true

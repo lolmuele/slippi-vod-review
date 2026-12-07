@@ -1,0 +1,13 @@
+[package]
+name = "svr-indexer"
+description = "Replay library indexer: scanning, parallel parsing, SQLite cache, file watching (plan step 1.2)."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+
+[lints]
+workspace = true

@@ -1,0 +1,224 @@
+//! slippi-vod-review: a desktop app for reviewing Slippi replays with students.
+//!
+//! Usage: `slippi-vod-review [--video <file>] [--smoke-test]`
+//!
+//! `--smoke-test` plays the video until 30 frames were rendered with real pixels, prints a
+//! summary and exits with 0 (or 1 after a 15 s timeout). It checks the libmpv → GL → egui path.
+
+// Unsafe code is only allowed in the libmpv glue module (viewer::sources::video::mpv_gl).
+#![deny(unsafe_code)]
+
+mod viewer;
+
+use eframe::egui;
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant};
+use viewer::sources::video::{GetProcAddress, VideoPlayer};
+
+const APP_NAME: &str = "slippi-vod-review";
+const SMOKE_FRAMES: u64 = 30;
+const SMOKE_TIMEOUT: Duration = Duration::from_secs(15);
+
+/// The test clip shipped in the repo, used until there is a library to open replays from.
+fn default_test_video() -> Option<PathBuf> {
+    let p = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../test/media/test-pattern.mp4");
+    p.exists().then_some(p)
+}
+
+struct Args {
+    video: Option<PathBuf>,
+    smoke_test: bool,
+}
+
+fn parse_args() -> Result<Args, String> {
+    let mut args = Args {
+        video: None,
+        smoke_test: false,
+    };
+    let mut it = std::env::args_os().skip(1);
+    while let Some(a) = it.next() {
+        match a.to_str() {
+            Some("--video") => args.video = Some(it.next().ok_or("--video needs a path")?.into()),
+            Some("--smoke-test") => args.smoke_test = true,
+            Some("-h" | "--help") => {
+                println!("usage: {APP_NAME} [--video <file>] [--smoke-test]");
+                std::process::exit(0);
+            }
+            _ => return Err(format!("unknown argument {a:?} (try --help)")),
+        }
+    }
+    if args.video.is_none() {
+        args.video = default_test_video();
+    }
+    Ok(args)
+}
+
+enum Player {
+    NotStarted,
+    Running(Box<VideoPlayer>),
+    Failed(String),
+}
+
+struct SmokeTest {
+    started: Instant,
+    passed: Arc<AtomicBool>,
+    good_frames: u64,
+}
+
+struct SvrApp {
+    gpa: Option<GetProcAddress>,
+    video: Option<PathBuf>,
+    player: Player,
+    smoke: Option<SmokeTest>,
+}
+
+impl SvrApp {
+    fn start_player(&mut self, ui: &egui::Ui, frame: &mut eframe::Frame) {
+        let Some(path) = self.video.clone() else {
+            self.player = Player::Failed("no video given (--video <file>)".into());
+            return;
+        };
+        let Some(gpa) = self.gpa.clone() else {
+            self.player = Player::Failed("no OpenGL loader from eframe".into());
+            return;
+        };
+        let started = VideoPlayer::new(frame, gpa, ui.ctx().clone()).and_then(|p| {
+            p.set_property("loop-file", "inf")?;
+            p.set_property("mute", "yes")?;
+            p.load(&path)?;
+            Ok(p)
+        });
+        self.player = match started {
+            Ok(p) => Player::Running(Box::new(p)),
+            Err(e) => Player::Failed(e),
+        };
+    }
+
+    fn check_smoke_test(&mut self, ui: &egui::Ui, new_frame: bool) {
+        let Some(smoke) = &mut self.smoke else { return };
+        if let Player::Running(p) = &self.player {
+            // A real frame has some non-black pixel in the middle of the test pattern.
+            let size = p.video_size().unwrap_or_default();
+            let lit = p
+                .read_pixel(size.x as i32 / 2, size.y as i32 / 2)
+                .is_some_and(|px| px[..3].iter().any(|&c| c > 16));
+            if new_frame && lit {
+                smoke.good_frames += 1;
+            }
+            if smoke.good_frames >= SMOKE_FRAMES {
+                println!(
+                    "smoke test ok: {} frames rendered ({}x{}), hwdec={:?}, {:.1} s",
+                    p.frames_rendered(),
+                    size.x,
+                    size.y,
+                    p.property_string("hwdec-current"),
+                    smoke.started.elapsed().as_secs_f64()
+                );
+                smoke.passed.store(true, Ordering::SeqCst);
+                ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
+                self.smoke = None;
+                return;
+            }
+        }
+        if let Player::Failed(e) = &self.player {
+            eprintln!("smoke test failed: {e}");
+            ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
+        } else if smoke.started.elapsed() > SMOKE_TIMEOUT {
+            eprintln!(
+                "smoke test failed: only {} good frames after {SMOKE_TIMEOUT:?}",
+                smoke.good_frames
+            );
+            ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
+        }
+        ui.ctx().request_repaint();
+    }
+}
+
+impl eframe::App for SvrApp {
+    fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
+        if matches!(self.player, Player::NotStarted) {
+            self.start_player(ui, frame);
+        }
+        let new_frame = match &mut self.player {
+            Player::Running(p) => p.update(),
+            _ => false,
+        };
+        self.check_smoke_test(ui, new_frame);
+
+        egui::Panel::top("title").show(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.heading(APP_NAME);
+                ui.separator();
+                match &self.player {
+                    Player::Running(p) => ui.label(format!("video: {} frames rendered", p.frames_rendered())),
+                    Player::Failed(e) => ui.colored_label(ui.visuals().error_fg_color, e),
+                    Player::NotStarted => ui.label("starting…"),
+                };
+            });
+        });
+        egui::CentralPanel::default().show(ui, |ui| {
+            if let Player::Running(p) = &self.player
+                && let Some(size) = p.video_size()
+            {
+                ui.centered_and_justified(|ui| {
+                    let image =
+                        egui::Image::new((p.texture_id(), size)).fit_to_exact_size(ui.available_size());
+                    ui.add(image.maintain_aspect_ratio(true));
+                });
+            }
+        });
+    }
+
+    fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+        // mpv's render context must be freed while the GL context is still current.
+        self.player = Player::NotStarted;
+    }
+}
+
+fn main() -> std::process::ExitCode {
+    let args = match parse_args() {
+        Ok(a) => a,
+        Err(e) => {
+            eprintln!("{e}");
+            return std::process::ExitCode::from(2);
+        }
+    };
+    let passed = Arc::new(AtomicBool::new(false));
+    let smoke = args.smoke_test.then(|| SmokeTest {
+        started: Instant::now(),
+        passed: passed.clone(),
+        good_frames: 0,
+    });
+
+    let options = eframe::NativeOptions {
+        // libmpv's render API needs OpenGL, so always use the glow renderer.
+        renderer: eframe::Renderer::Glow,
+        viewport: egui::ViewportBuilder::default()
+            .with_title(APP_NAME)
+            .with_app_id(APP_NAME)
+            .with_inner_size([1280.0, 800.0]),
+        ..Default::default()
+    };
+    let result = eframe::run_native(
+        APP_NAME,
+        options,
+        Box::new(move |cc| {
+            Ok(Box::new(SvrApp {
+                gpa: cc.get_proc_address.clone(),
+                video: args.video,
+                player: Player::NotStarted,
+                smoke,
+            }))
+        }),
+    );
+    if let Err(e) = result {
+        eprintln!("{APP_NAME}: {e}");
+        return std::process::ExitCode::FAILURE;
+    }
+    if args.smoke_test && !passed.load(Ordering::SeqCst) {
+        return std::process::ExitCode::FAILURE;
+    }
+    std::process::ExitCode::SUCCESS
+}

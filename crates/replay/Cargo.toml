@@ -1,0 +1,13 @@
+[package]
+name = "svr-replay"
+description = "Replay reader: peppi wrapper with a lenient fallback for truncated/corrupt replays (plan step 0.4)."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+
+[lints]
+workspace = true

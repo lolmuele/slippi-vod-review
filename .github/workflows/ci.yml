@@ -1,0 +1,83 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+env:
+  CARGO_TERM_COLOR: always
+  # Pinned Windows libmpv dev build (https://github.com/shinchiro/mpv-winbuild-cmake/releases).
+  MPV_DEV_TAG: "20261207"
+  MPV_DEV_FILE: mpv-dev-x86_64-20261207-git-afd386480c.7z
+  MPV_DEV_SHA256: b3a816437948ed2bd93400f671006004f6c87c900023a18a7678f43bd8b9d1f6
+
+jobs:
+  check:
+    name: fmt + clippy + test (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust (rust-toolchain.toml)
+        run: rustup toolchain install
+
+      - name: Install libmpv (Linux)
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libmpv-dev
+
+      - name: MSVC tools (Windows)
+        if: runner.os == 'Windows'
+        uses: ilammy/msvc-dev-cmd@v1
+
+      - name: Cache libmpv (Windows)
+        if: runner.os == 'Windows'
+        id: mpv-cache
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/mpv
+          key: mpv-dev-${{ env.MPV_DEV_TAG }}-v1
+
+      - name: Download libmpv and make mpv.lib (Windows)
+        if: runner.os == 'Windows' && steps.mpv-cache.outputs.cache-hit != 'true'
+        shell: pwsh
+        run: |
+          $dir = Join-Path $env:RUNNER_TEMP "mpv"
+          New-Item -ItemType Directory -Force $dir | Out-Null
+          $archive = Join-Path $env:RUNNER_TEMP $env:MPV_DEV_FILE
+          Invoke-WebRequest "https://github.com/shinchiro/mpv-winbuild-cmake/releases/download/$env:MPV_DEV_TAG/$env:MPV_DEV_FILE" -OutFile $archive
+          $hash = (Get-FileHash $archive -Algorithm SHA256).Hash.ToLower()
+          if ($hash -ne $env:MPV_DEV_SHA256) { throw "libmpv archive hash mismatch: $hash" }
+          7z x $archive "-o$dir" -y | Out-Null
+          # The archive has no .def/.lib for MSVC: build an import library from the DLL's exports.
+          $exports = dumpbin /exports (Join-Path $dir "libmpv-2.dll") |
+            Select-String '^\s+\d+\s+[0-9A-F]+\s+[0-9A-F]{8}\s+(\S+)' |
+            ForEach-Object { $_.Matches[0].Groups[1].Value }
+          if ($exports.Count -lt 50) { throw "unexpected export count: $($exports.Count)" }
+          $def = Join-Path $dir "mpv.def"
+          (@("EXPORTS") + $exports) | Set-Content $def -Encoding ascii
+          lib /nologo "/def:$def" /name:libmpv-2.dll /machine:x64 "/out:$(Join-Path $dir 'mpv.lib')"
+
+      - name: Put libmpv on the link and DLL paths (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $dir = Join-Path $env:RUNNER_TEMP "mpv"
+          "LIB=$dir;$env:LIB" | Out-File $env:GITHUB_ENV -Append -Encoding utf8
+          $dir | Out-File $env:GITHUB_PATH -Append -Encoding utf8
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: rustfmt
+        if: runner.os == 'Linux'
+        run: cargo fmt --all --check
+
+      - name: clippy
+        run: cargo clippy --workspace --all-targets --locked -- -D warnings
+
+      - name: test
+        run: cargo test --workspace --locked
