@@ -70,6 +70,7 @@ dependencies = [
  "serde_json",
  "svr-core",
  "svr-indexer",
+ "svr-replay",
  "tempfile",
 ]
 

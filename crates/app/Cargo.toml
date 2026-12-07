@@ -17,6 +17,7 @@ eframe.workspace = true
 libmpv2.workspace = true
 svr-core.workspace = true
 svr-indexer.workspace = true
+svr-replay.workspace = true
 rfd.workspace = true
 crossbeam-channel.workspace = true
 directories.workspace = true

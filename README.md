@@ -17,7 +17,9 @@ Rust (the version in `rust-toolchain.toml`) and libmpv are needed:
   `mpv.lib` from `libmpv-2.dll` (see `.github/workflows/ci.yml`), add its folder to `LIB` and `PATH`.
 
 ```sh
-cargo run -p app                    # opens the app (currently plays test/media/test-pattern.mp4)
+cargo run -p app                    # opens the app (replay library; double-click a replay to view it)
+cargo run -p app -- --replay test/fixtures/ko-fd-puff-falcon-v3.20.slp   # opens a replay in the 2D viewer
+cargo run -p app -- --replay <file.slp> --frame 1200 --screenshot out.ppm  # saves the window at that frame, exits
 cargo run -p app -- --smoke-test    # renders 30 video frames, checks the pixels, exits 0/1
 cargo fmt --check && cargo clippy --all-targets -- -D warnings && cargo test
 ```
