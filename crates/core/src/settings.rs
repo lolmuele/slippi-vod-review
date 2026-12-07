@@ -1,0 +1,427 @@
+//! Settings schema: defaults, validation, migration, and reading Slippi Launcher's settings.
+//! Pure: file I/O lives in the app's settings service (`crates/app/src/services/settings.rs`).
+
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+
+/// Bump when the stored shape changes, and add a step to [`migrate`].
+pub const SETTINGS_SCHEMA_VERSION: u32 = 1;
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Settings {
+    pub schema_version: u32,
+    /// Folders scanned for replays (1.1, 1.2).
+    pub replay_dirs: Vec<ReplayDir>,
+    /// Slippi playback Dolphin executable; `None` = auto-detect (6.1).
+    pub dolphin_path: Option<PathBuf>,
+    /// Melee NTSC 1.02 ISO; `None` = auto-detect (6.1).
+    pub iso_path: Option<PathBuf>,
+    /// Command id → key chord, overriding the defaults (2.4), e.g. `"viewer.togglePlay": "Space"`.
+    pub keybind_overrides: BTreeMap<String, String>,
+    /// Where HQ renders go; `None` = the platform cache dir (6.2).
+    pub render_cache_dir: Option<PathBuf>,
+    pub events: EventThresholds,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Self {
+            schema_version: SETTINGS_SCHEMA_VERSION,
+            replay_dirs: Vec::new(),
+            dolphin_path: None,
+            iso_path: None,
+            keybind_overrides: BTreeMap::new(),
+            render_cache_dir: None,
+            events: EventThresholds::default(),
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReplayDir {
+    pub path: PathBuf,
+    #[serde(default = "default_true")]
+    pub recursive: bool,
+}
+
+fn default_true() -> bool {
+    true
+}
+
+/// Tunable thresholds for the event detectors (5.1) and event navigation (5.2).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct EventThresholds {
+    /// A punish is "long" with at least this many hits …
+    pub long_punish_min_hits: u32,
+    /// … or at least this much damage.
+    pub long_punish_min_percent: f32,
+    /// Clicking an event seeks this many frames before it.
+    pub event_lead_in_frames: i32,
+}
+
+impl Default for EventThresholds {
+    fn default() -> Self {
+        Self {
+            long_punish_min_hits: 4,
+            long_punish_min_percent: 40.0,
+            event_lead_in_frames: 60,
+        }
+    }
+}
+
+/// Something wrong with a settings value. `sanitize` fixes what it can; the rest is shown to the user.
+#[derive(Clone, Debug, PartialEq)]
+pub enum SettingsIssue {
+    DuplicateReplayDir(PathBuf),
+    EmptyReplayDirPath,
+    ThresholdOutOfRange { field: &'static str },
+    EmptyKeybind { command: String },
+}
+
+impl std::fmt::Display for SettingsIssue {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::DuplicateReplayDir(p) => write!(f, "replay folder listed twice: {}", p.display()),
+            Self::EmptyReplayDirPath => write!(f, "a replay folder has an empty path"),
+            Self::ThresholdOutOfRange { field } => write!(f, "event setting {field} is out of range"),
+            Self::EmptyKeybind { command } => write!(f, "empty key for {command}"),
+        }
+    }
+}
+
+impl Settings {
+    /// Problems in these settings. Missing folders/files are not issues here: they can come back
+    /// (unplugged drive), so the UI shows them as a state instead.
+    pub fn validate(&self) -> Vec<SettingsIssue> {
+        let mut issues = Vec::new();
+        let mut seen = Vec::<&Path>::new();
+        for d in &self.replay_dirs {
+            if d.path.as_os_str().is_empty() {
+                issues.push(SettingsIssue::EmptyReplayDirPath);
+            } else if seen.contains(&d.path.as_path()) {
+                issues.push(SettingsIssue::DuplicateReplayDir(d.path.clone()));
+            } else {
+                seen.push(&d.path);
+            }
+        }
+        let e = &self.events;
+        if !(1..=100).contains(&e.long_punish_min_hits) {
+            issues.push(SettingsIssue::ThresholdOutOfRange {
+                field: "long_punish_min_hits",
+            });
+        }
+        if !(e.long_punish_min_percent.is_finite() && (1.0..=999.0).contains(&e.long_punish_min_percent)) {
+            issues.push(SettingsIssue::ThresholdOutOfRange {
+                field: "long_punish_min_percent",
+            });
+        }
+        if !(0..=600).contains(&e.event_lead_in_frames) {
+            issues.push(SettingsIssue::ThresholdOutOfRange {
+                field: "event_lead_in_frames",
+            });
+        }
+        for (command, key) in &self.keybind_overrides {
+            if key.trim().is_empty() {
+                issues.push(SettingsIssue::EmptyKeybind {
+                    command: command.clone(),
+                });
+            }
+        }
+        issues
+    }
+
+    /// Fix every issue that has an obvious fix: drop empty and duplicate folders and empty
+    /// keybinds, reset out-of-range thresholds to their defaults.
+    pub fn sanitize(mut self) -> Self {
+        let mut seen = Vec::<PathBuf>::new();
+        self.replay_dirs.retain(|d| {
+            let keep = !d.path.as_os_str().is_empty() && !seen.contains(&d.path);
+            if keep {
+                seen.push(d.path.clone());
+            }
+            keep
+        });
+        self.keybind_overrides.retain(|_, k| !k.trim().is_empty());
+        let def = EventThresholds::default();
+        for issue in self.validate() {
+            if let SettingsIssue::ThresholdOutOfRange { field } = issue {
+                match field {
+                    "long_punish_min_hits" => self.events.long_punish_min_hits = def.long_punish_min_hits,
+                    "long_punish_min_percent" => {
+                        self.events.long_punish_min_percent = def.long_punish_min_percent;
+                    }
+                    _ => self.events.event_lead_in_frames = def.event_lead_in_frames,
+                }
+            }
+        }
+        self.schema_version = SETTINGS_SCHEMA_VERSION;
+        self
+    }
+
+    /// Fill empty fields from Slippi Launcher's settings (first run): replay folders and the ISO.
+    pub fn prefill_from_launcher(&mut self, launcher: &LauncherSettings) {
+        if self.replay_dirs.is_empty() {
+            for p in launcher.root_slp_path.iter().chain(&launcher.extra_slp_paths) {
+                if !p.as_os_str().is_empty() && !self.replay_dirs.iter().any(|d| &d.path == p) {
+                    self.replay_dirs.push(ReplayDir {
+                        path: p.clone(),
+                        recursive: true,
+                    });
+                }
+            }
+        }
+        if self.iso_path.is_none() {
+            self.iso_path = launcher.iso_path.clone().filter(|p| !p.as_os_str().is_empty());
+        }
+    }
+}
+
+#[derive(Debug, PartialEq)]
+pub enum MigrateError {
+    NotAnObject,
+    /// Written by a newer version of the app: don't overwrite it.
+    TooNew(u32),
+    Invalid(String),
+}
+
+impl std::fmt::Display for MigrateError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::NotAnObject => write!(f, "settings file is not a JSON object"),
+            Self::TooNew(v) => write!(
+                f,
+                "settings file has schema version {v}, newer than this app understands ({SETTINGS_SCHEMA_VERSION})"
+            ),
+            Self::Invalid(e) => write!(f, "settings file is invalid: {e}"),
+        }
+    }
+}
+
+/// Bring stored settings JSON of any older schema version up to the current one, then sanitize.
+/// Unknown fields are ignored and missing ones take their defaults.
+pub fn migrate(mut value: serde_json::Value) -> Result<Settings, MigrateError> {
+    let obj = value.as_object_mut().ok_or(MigrateError::NotAnObject)?;
+    // Files without a version are treated as version 1 (the first release wrote it explicitly,
+    // so this only covers hand-written files).
+    let version = match obj.get("schema_version") {
+        None => 1,
+        Some(v) => v
+            .as_u64()
+            .and_then(|v| u32::try_from(v).ok())
+            .ok_or_else(|| MigrateError::Invalid("schema_version is not a number".into()))?,
+    };
+    if version > SETTINGS_SCHEMA_VERSION {
+        return Err(MigrateError::TooNew(version));
+    }
+    // Future migrations go here, one block per version:
+    // if version < 2 { /* rename or reshape fields in `obj` */ }
+    obj.insert("schema_version".into(), SETTINGS_SCHEMA_VERSION.into());
+    let settings: Settings =
+        serde_json::from_value(value).map_err(|e| MigrateError::Invalid(e.to_string()))?;
+    Ok(settings.sanitize())
+}
+
+/// The parts of Slippi Launcher's `Settings` file we use. Its location is
+/// `<config dir>/Slippi Launcher/Settings` (`~/.config` on Linux, `%APPDATA%` on Windows).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct LauncherSettings {
+    pub root_slp_path: Option<PathBuf>,
+    pub extra_slp_paths: Vec<PathBuf>,
+    pub iso_path: Option<PathBuf>,
+}
+
+/// Parse Slippi Launcher's settings JSON (`{"settings": {"rootSlpPath": …, "isoPath": …}}`).
+/// Only reads the fields above; never the `accounts` section.
+pub fn parse_launcher_settings(json: &str) -> Option<LauncherSettings> {
+    let v: serde_json::Value = serde_json::from_str(json).ok()?;
+    let s = v.get("settings")?;
+    let path = |key: &str| {
+        s.get(key)
+            .and_then(|x| x.as_str())
+            .filter(|x| !x.is_empty())
+            .map(PathBuf::from)
+    };
+    let extra = s
+        .get("extraSlpPaths")
+        .and_then(|x| x.as_array())
+        .map(|a| {
+            a.iter()
+                .filter_map(|x| x.as_str())
+                .filter(|x| !x.is_empty())
+                .map(PathBuf::from)
+                .collect()
+        })
+        .unwrap_or_default();
+    Some(LauncherSettings {
+        root_slp_path: path("rootSlpPath"),
+        extra_slp_paths: extra,
+        iso_path: path("isoPath"),
+    })
+}
+
+#[cfg(test)]
+#[allow(clippy::field_reassign_with_default)] // tests build settings step by step
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn defaults_are_valid_and_current() {
+        let s = Settings::default();
+        assert_eq!(s.schema_version, SETTINGS_SCHEMA_VERSION);
+        assert!(s.validate().is_empty());
+        assert_eq!(s.events.long_punish_min_hits, 4);
+        assert_eq!(s.events.long_punish_min_percent, 40.0);
+    }
+
+    #[test]
+    fn round_trip() {
+        let mut s = Settings::default();
+        s.replay_dirs.push(ReplayDir {
+            path: "/r".into(),
+            recursive: false,
+        });
+        s.keybind_overrides.insert("viewer.togglePlay".into(), "K".into());
+        let json = serde_json::to_value(&s).unwrap();
+        assert_eq!(migrate(json).unwrap(), s);
+    }
+
+    #[test]
+    fn validation_finds_and_sanitize_fixes_problems() {
+        let mut s = Settings::default();
+        s.replay_dirs = vec![
+            ReplayDir {
+                path: "/a".into(),
+                recursive: true,
+            },
+            ReplayDir {
+                path: "".into(),
+                recursive: true,
+            },
+            ReplayDir {
+                path: "/a".into(),
+                recursive: false,
+            },
+        ];
+        s.events.long_punish_min_hits = 0;
+        s.events.long_punish_min_percent = f32::NAN;
+        s.events.event_lead_in_frames = -5;
+        s.keybind_overrides.insert("x".into(), " ".into());
+        let issues = s.validate();
+        assert!(issues.contains(&SettingsIssue::DuplicateReplayDir("/a".into())));
+        assert!(issues.contains(&SettingsIssue::EmptyReplayDirPath));
+        assert_eq!(
+            issues
+                .iter()
+                .filter(|i| matches!(i, SettingsIssue::ThresholdOutOfRange { .. }))
+                .count(),
+            3
+        );
+        assert!(issues.contains(&SettingsIssue::EmptyKeybind { command: "x".into() }));
+
+        let fixed = s.sanitize();
+        assert!(fixed.validate().is_empty(), "{:?}", fixed.validate());
+        assert_eq!(
+            fixed.replay_dirs,
+            vec![ReplayDir {
+                path: "/a".into(),
+                recursive: true
+            }]
+        );
+        assert_eq!(fixed.events, EventThresholds::default());
+    }
+
+    #[test]
+    fn migrate_fills_missing_fields_and_ignores_unknown_ones() {
+        let s = migrate(json!({
+            "replay_dirs": [{"path": "/r"}],
+            "events": {"long_punish_min_hits": 6},
+            "some_future_field": true
+        }))
+        .unwrap();
+        assert_eq!(s.schema_version, SETTINGS_SCHEMA_VERSION);
+        assert_eq!(
+            s.replay_dirs,
+            vec![ReplayDir {
+                path: "/r".into(),
+                recursive: true
+            }]
+        );
+        assert_eq!(s.events.long_punish_min_hits, 6);
+        assert_eq!(s.events.long_punish_min_percent, 40.0);
+    }
+
+    #[test]
+    fn migrate_rejects_newer_and_broken_files() {
+        assert_eq!(
+            migrate(json!({"schema_version": 99})),
+            Err(MigrateError::TooNew(99))
+        );
+        assert_eq!(migrate(json!([1, 2])), Err(MigrateError::NotAnObject));
+        assert!(matches!(
+            migrate(json!({"schema_version": "one"})),
+            Err(MigrateError::Invalid(_))
+        ));
+        assert!(matches!(
+            migrate(json!({"replay_dirs": 5})),
+            Err(MigrateError::Invalid(_))
+        ));
+    }
+
+    #[test]
+    fn migrate_sanitizes() {
+        let s =
+            migrate(json!({"schema_version": 1, "replay_dirs": [{"path": "/a"}, {"path": "/a"}]})).unwrap();
+        assert_eq!(s.replay_dirs.len(), 1);
+    }
+
+    #[test]
+    fn launcher_settings_prefill() {
+        let l = parse_launcher_settings(
+            r#"{"settings": {"rootSlpPath": "/home/u/Slippi", "isoPath": "/isos/melee.iso",
+                "extraSlpPaths": ["/more", ""], "launchMeleeOnPlay": true},
+                "accounts": {"activeId": "x", "list": []}}"#,
+        )
+        .unwrap();
+        assert_eq!(l.root_slp_path, Some("/home/u/Slippi".into()));
+        assert_eq!(l.extra_slp_paths, vec![PathBuf::from("/more")]);
+
+        let mut s = Settings::default();
+        s.prefill_from_launcher(&l);
+        assert_eq!(
+            s.replay_dirs.iter().map(|d| d.path.clone()).collect::<Vec<_>>(),
+            vec![PathBuf::from("/home/u/Slippi"), PathBuf::from("/more")]
+        );
+        assert_eq!(s.iso_path, Some("/isos/melee.iso".into()));
+
+        // Never overwrites what the user already set.
+        let mut s2 = Settings {
+            iso_path: Some("/mine.iso".into()),
+            ..Default::default()
+        };
+        s2.replay_dirs.push(ReplayDir {
+            path: "/mine".into(),
+            recursive: false,
+        });
+        s2.prefill_from_launcher(&l);
+        assert_eq!(s2.iso_path, Some("/mine.iso".into()));
+        assert_eq!(s2.replay_dirs.len(), 1);
+    }
+
+    #[test]
+    fn launcher_settings_tolerates_garbage() {
+        assert_eq!(parse_launcher_settings("not json"), None);
+        assert_eq!(parse_launcher_settings("{}"), None);
+        assert_eq!(
+            parse_launcher_settings(r#"{"settings": {}}"#),
+            Some(LauncherSettings::default())
+        );
+        assert_eq!(
+            parse_launcher_settings(r#"{"settings": {"rootSlpPath": 5, "isoPath": ""}}"#),
+            Some(LauncherSettings::default())
+        );
+    }
+}
