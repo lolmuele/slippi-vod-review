@@ -1,0 +1,165 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>webview video/canvas test</title>
+<style>
+  body { margin: 0; background: #111; color: #ddd; font: 12px monospace; }
+  #stage { position: relative; width: 960px; height: 720px; }
+  video, #overlay { position: absolute; inset: 0; width: 960px; height: 720px; }
+  #log { position: absolute; left: 970px; top: 0; right: 0; white-space: pre-wrap; }
+</style>
+</head>
+<body>
+<div id="stage"><video id="v" muted playsinline preload="auto"></video><canvas id="overlay" width="960" height="720"></canvas></div>
+<div id="log"></div>
+<script>
+const params = new URLSearchParams(location.search);
+const RESULTS = params.get('results') || 'http://127.0.0.1:8765/results';
+const ENGINE = params.get('engine') || 'unknown';
+const MEDIA_DIR = params.get('mediadir');           // absolute dir, for asset protocol
+const HTTP_BASE = params.get('httpbase') || 'http://127.0.0.1:8765/media/';
+const FPS = 60;
+const v = document.getElementById('v');
+const ov = document.getElementById('overlay');
+const octx = ov.getContext('2d');
+const probe = document.createElement('canvas'); probe.width = 640; probe.height = 40;
+const pctx = probe.getContext('2d', { willReadFrequently: true });
+const logEl = document.getElementById('log');
+const log = (...a) => { logEl.textContent += a.join(' ') + '\n'; console.log('LOG', a.join(' ').slice(0, 300)); fetch(RESULTS + '?engine=' + ENGINE + '_log', { method: 'POST', body: logEl.textContent }).catch(() => {}); };
+window.addEventListener('error', e => log('PAGEERR', e.message, e.lineno));
+window.addEventListener('unhandledrejection', e => log('PAGEERR', String(e.reason)));
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+const hasRVFC = 'requestVideoFrameCallback' in HTMLVideoElement.prototype;
+
+function readFrame() {
+  // barcode occupies 640x40 at top-left of the 1440x1080 video
+  pctx.drawImage(v, 0, 0, 640, 40, 0, 0, 640, 40);
+  const d = pctx.getImageData(0, 0, 640, 40).data;
+  let n = 0;
+  for (let k = 0; k < 16; k++) if (d[(20 * 640 + k * 40 + 20) * 4] > 128) n |= 1 << k;
+  return n;
+}
+function nextPresented(timeout = 1000) {
+  return new Promise(res => {
+    let done = false;
+    const t = setTimeout(() => { if (!done) { done = true; res(null); } }, timeout);
+    if (hasRVFC) v.requestVideoFrameCallback((now, meta) => { if (!done) { done = true; clearTimeout(t); res(meta); } });
+  });
+}
+async function seekFrame(f) {
+  const t0 = performance.now();
+  const presented = hasRVFC ? nextPresented() : null;
+  const seeked = new Promise(r => v.addEventListener('seeked', r, { once: true }));
+  v.currentTime = (f + 0.5) / FPS;
+  await seeked;
+  if (presented) await presented; else await sleep(30);
+  return { ms: performance.now() - t0, got: readFrame() };
+}
+const pct = (arr, p) => { const s = [...arr].sort((a, b) => a - b); return +s[Math.min(s.length - 1, Math.floor(p * s.length))].toFixed(1); };
+
+async function load(src) {
+  log('src', src);
+  try { const r = await fetch(src, { headers: { Range: 'bytes=0-99' } }); const b = await r.arrayBuffer();
+        log('probe fetch', r.status, b.byteLength, 'ct=' + r.headers.get('content-type'), 'cr=' + r.headers.get('content-range'), 'acao=' + r.headers.get('access-control-allow-origin')); }
+  catch (e) { log('probe fetch failed', String(e)); }
+  v.crossOrigin = 'anonymous';
+  v.src = src;
+  await new Promise((res, rej) => {
+    v.addEventListener('loadeddata', res, { once: true });
+    v.addEventListener('error', () => rej(new Error('media error ' + (v.error && v.error.code) + ' ' + (v.error && v.error.message))), { once: true });
+    setTimeout(() => rej(new Error('load timeout')), 15000);
+  });
+}
+
+async function runVariant(name, src) {
+  const r = { name, src };
+  try {
+    const t0 = performance.now(); await load(src); r.loadMs = +(performance.now() - t0).toFixed(0);
+    r.duration = v.duration;
+
+    // A: random seeks
+    const lat = []; let ok = 0; const N = 40;
+    for (let i = 0; i < N; i++) {
+      const f = 60 + Math.floor(Math.random() * 3400);
+      const s = await seekFrame(f); lat.push(s.ms); if (s.got === f) ok++;
+    }
+    r.randomSeek = { n: N, exact: ok, p50: pct(lat, .5), p95: pct(lat, .95), max: pct(lat, 1) };
+
+    // B: frame stepping +1 x90 then -1 x90
+    let f = 1500; await seekFrame(f);
+    const stepLat = []; let fwdOk = 0, backOk = 0; const mism = [];
+    for (let i = 0; i < 90; i++) { f++; const s = await seekFrame(f); stepLat.push(s.ms); if (s.got === f) fwdOk++; else if (mism.length < 5) mism.push([f, s.got]); }
+    for (let i = 0; i < 90; i++) { f--; const s = await seekFrame(f); stepLat.push(s.ms); if (s.got === f) backOk++; else if (mism.length < 5) mism.push([f, s.got]); }
+    r.frameStep = { fwdExact: fwdOk + '/90', backExact: backOk + '/90', p50: pct(stepLat, .5), p95: pct(stepLat, .95), max: pct(stepLat, 1), mismatches: mism };
+
+    // C/D/E: playback at different rates, with a heavy canvas overlay animating
+    for (const [rate, secs, overlay] of [[1, 8, false], [1, 8, true], [0.25, 4, true], [2, 4, true]]) {
+      await seekFrame(600);
+      const seen = []; let cbs = 0;
+      let stop = false;
+      let pixChecks = 0, pixBad = 0;
+      const onFrame = (now, meta) => { if (stop) return; cbs++; const fr = Math.floor(meta.mediaTime * FPS + 0.01); seen.push(fr); if (cbs % 30 === 0) { pixChecks++; if (Math.abs(readFrame() - fr) > 1) pixBad++; } v.requestVideoFrameCallback(onFrame); };
+      if (hasRVFC) v.requestVideoFrameCallback(onFrame);
+      const raf = []; let last = performance.now();
+      const draw = (now) => {
+        if (stop) return;
+        raf.push(now - last); last = now;
+        octx.clearRect(0, 0, 960, 720);
+        if (overlay) {
+          for (let i = 0; i < 300; i++) {
+            const a = now / 500 + i;
+            octx.strokeStyle = `hsl(${i * 7 % 360},90%,60%)`; octx.lineWidth = 3;
+            octx.beginPath(); octx.arc(480 + Math.cos(a) * (i % 300), 360 + Math.sin(a * 1.3) * (i % 200), 6 + i % 10, 0, 6.283); octx.stroke();
+          }
+          octx.beginPath(); octx.moveTo(0, 0);
+          for (let x = 0; x < 960; x += 4) octx.lineTo(x, 360 + Math.sin(x / 30 + now / 200) * 100);
+          octx.stroke();
+        }
+        if (!hasRVFC) { const fr = Math.floor(v.currentTime * FPS + 0.01); if (fr !== seen[seen.length-1]) { cbs++; seen.push(fr); } }
+        requestAnimationFrame(draw);
+      };
+      requestAnimationFrame(draw);
+      const q0 = v.getVideoPlaybackQuality ? v.getVideoPlaybackQuality() : null;
+      v.playbackRate = rate;
+      const ct0 = v.currentTime, w0 = performance.now(), d0 = Date.now();
+      await v.play();
+      await sleep(secs * 1000);
+      const wallMs = Math.round(performance.now() - w0), dateMs = Date.now() - d0, mediaFrames = Math.round((v.currentTime - ct0) * FPS), rateSeen = v.playbackRate;
+      v.pause(); stop = true;
+      const q1 = v.getVideoPlaybackQuality ? v.getVideoPlaybackQuality() : null;
+      octx.clearRect(0, 0, 960, 720);
+      let repeats = 0, skips = 0, backwards = 0;
+      for (let i = 1; i < seen.length; i++) { const d = seen[i] - seen[i - 1]; if (d === 0) repeats++; else if (d < 0) backwards++; else if (d > Math.max(1, Math.ceil(rate))) skips++; }
+      const expected = Math.round(secs * FPS * rate);
+      r[`play_x${rate}${overlay ? '_overlay' : ''}`] = {
+        expectedFrames: expected, wallMs, dateMs, mediaFrames, rateSeen, pixelSpotChecks: hasRVFC ? `${pixChecks - pixBad}/${pixChecks} ok` : 'n/a', advanced: seen.length ? seen[seen.length - 1] - seen[0] : 0,
+        presentedCallbacks: cbs, repeats, skips, backwards,
+        droppedByEngine: q1 && q0 ? q1.droppedVideoFrames - q0.droppedVideoFrames : null,
+        rafP50: pct(raf, .5), rafP95: pct(raf, .95), rafMax: pct(raf, 1), rafOver25ms: raf.filter(x => x > 25).length,
+      };
+      v.playbackRate = 1;
+    }
+  } catch (e) { r.error = String(e); }
+  log(JSON.stringify(r, null, 1));
+  return r;
+}
+
+(async () => {
+  const out = { engine: ENGINE, ua: navigator.userAgent, hasRVFC, hasPlaybackQuality: !!v.getVideoPlaybackQuality,
+                canPlayH264: v.canPlayType('video/mp4; codecs="avc1.640028"'), variants: [] };
+  log(JSON.stringify(out));
+  const variants = [];
+  const conv = window.__TAURI__ && window.__TAURI__.core && window.__TAURI__.core.convertFileSrc;
+  if (conv && MEDIA_DIR) {
+    variants.push(['asset_g30', conv(MEDIA_DIR + '/g30.mp4')]);
+  }
+  variants.push(['http_g30', HTTP_BASE + 'g30.mp4']);
+  for (const [n, s] of variants) out.variants.push(await runVariant(n, s));
+  out.done = true;
+  try { await fetch(RESULTS + '?engine=' + encodeURIComponent(ENGINE), { method: 'POST', body: JSON.stringify(out) }); log('posted'); }
+  catch (e) { log('post failed ' + e); }
+})();
+</script>
+</body>
+</html>

@@ -39,6 +39,7 @@ It is written so that independent agents can each pick up one step, finish it, a
 | 0.1 | Project scaffold (Electron + Vite + React + TS, lint, tests, CI) | — | todo |
 | 0.2 | Shared types, IPC contract, settings store | 0.1 | todo |
 | 0.3 | Test fixtures (sample replays) | 0.1 | todo |
+| R0  | Research: Electron vs Tauri, measured ([report](docs/research/R0-desktop-framework.md)) | — | done |
 | R1  | Research: driving Slippi playback Dolphin + frame dumping | — | todo |
 | R2  | Research: 2D renderer assets (animations, stages) | — | todo |
 | R3  | Research: player take-over approaches | — | todo |
@@ -113,7 +114,7 @@ but they aren't tested), live spectating of games in progress.
 | Date | Decision | Why |
 |------|----------|-----|
 | 2026-12-07 | **Hybrid rendering**: a built-in 2D renderer (instant, fully controllable) plus optional "HQ" video pre-rendered through Slippi playback Dolphin, both driven by the same frame clock | Slippi Dolphin is hard to control from outside (frame step, overlays, binding markers); pure 2D doesn't look like the real game |
-| 2026-12-07 | **Electron + TypeScript + React + Vite** | `@slippi/slippi-js` (parser + stats) is TS/JS; Slippi Launcher is Electron too; Chromium plays H.264 video reliably on Linux and Windows (Tauri's WebKitGTK is weaker there) |
+| 2026-12-07 | **Electron + TypeScript + React + Vite** (Tauri measured and rejected, see [R0](docs/research/R0-desktop-framework.md)) | On the target Linux machine, Tauri's WebKitGTK couldn't play video through its asset protocol, starved `setTimeout` about 7× during rendering, presented fewer frames, and lost frame callbacks under the usual NVIDIA workaround. Chromium had none of these problems. Rust itself was not the issue |
 | 2026-12-07 | **Take-over is staged**: research first, then the simplest working approach (savestate / TM CE), then optionally a patched playback Dolphin | Smooth take-over probably needs C++/ASM changes to Slippi; it shouldn't block the rest of the app |
 | 2026-12-07 | Session files reference replays by **path + content hash**, never by path alone | Lets missing replays be relinked, and keeps portable sessions possible later |
 | 2026-12-07 | Internal time unit is the **Slippi frame index** (integer, starts at −123) everywhere: markers, events, drawings, video sync | One unit, no float drift; matches slippi-js |
@@ -364,6 +365,8 @@ Goal: at frame N of a replay, hand control of port X to a real controller with t
   - [ ] A single source of truth per tab: `frame`, `playing`, `speed`, `firstFrame`, `lastFrame`.
   - [ ] Clock driven by `requestAnimationFrame` accumulating real time × speed → integer frame steps
         (no float frames are exposed).
+  - [ ] All timing (including marker auto-resume in 3.4) uses `requestAnimationFrame` + `performance.now()`,
+        never `setTimeout`: timers are delayed heavily while the page renders continuously (see R0).
   - [ ] Commands: `play`, `pause`, `toggle`, `seek(frame)`, `step(±n)`, `skipSeconds(±s)`,
         `setSpeed(x)` (presets 0.1, 0.25, 0.5, 0.75, 1, 1.5, 2).
   - [ ] Emits `frameChanged`, plus `crossedFrames(from, to)` so marker actions (3.4) can fire even

@@ -1,0 +1,78 @@
+{"engine":"chrome","ua":"Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/154.0.0.0 Safari/537.36","hasRVFC":true,"hasPlaybackQuality":true,"canPlayH264":"probably","variants":[]}
+{
+ "name": "http_g30",
+ "src": "http://127.0.0.1:8765/media/g30.mp4",
+ "loadMs": 177,
+ "duration": 60,
+ "randomSeek": {
+  "n": 40,
+  "exact": 40,
+  "p50": 84.9,
+  "p95": 145.1,
+  "max": 163.3
+ },
+ "frameStep": {
+  "fwdExact": "90/90",
+  "backExact": "90/90",
+  "p50": 75.4,
+  "p95": 130.3,
+  "max": 186.7,
+  "mismatches": []
+ },
+ "play_x1": {
+  "expectedFrames": 480,
+  "pixelSpotChecks": "15/15 ok",
+  "advanced": 477,
+  "presentedCallbacks": 463,
+  "repeats": 0,
+  "skips": 15,
+  "backwards": 0,
+  "droppedByEngine": 0,
+  "rafP50": 6.9,
+  "rafP95": 7,
+  "rafMax": 20.8,
+  "rafOver25ms": 0
+ },
+ "play_x1_overlay": {
+  "expectedFrames": 480,
+  "pixelSpotChecks": "15/15 ok",
+  "advanced": 475,
+  "presentedCallbacks": 462,
+  "repeats": 0,
+  "skips": 14,
+  "backwards": 0,
+  "droppedByEngine": 3,
+  "rafP50": 6.9,
+  "rafP95": 7,
+  "rafMax": 104.2,
+  "rafOver25ms": 2
+ },
+ "play_x0.25_overlay": {
+  "expectedFrames": 60,
+  "pixelSpotChecks": "1/1 ok",
+  "advanced": 57,
+  "presentedCallbacks": 58,
+  "repeats": 0,
+  "skips": 0,
+  "backwards": 0,
+  "droppedByEngine": 0,
+  "rafP50": 6.9,
+  "rafP95": 7,
+  "rafMax": 13.8,
+  "rafOver25ms": 0
+ },
+ "play_x2_overlay": {
+  "expectedFrames": 480,
+  "pixelSpotChecks": "10/10 ok",
+  "advanced": 473,
+  "presentedCallbacks": 317,
+  "repeats": 0,
+  "skips": 19,
+  "backwards": 0,
+  "droppedByEngine": 3,
+  "rafP50": 6.9,
+  "rafP95": 7,
+  "rafMax": 20.9,
+  "rafOver25ms": 0
+ }
+}
