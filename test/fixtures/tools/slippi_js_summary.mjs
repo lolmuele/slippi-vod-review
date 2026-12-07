@@ -13,12 +13,17 @@ for (const p of process.argv.slice(2)) {
   const s = g.getSettings(); const f = g.getFrames(); const end = (() => { try { return g.getGameEnd() } catch { return null } })();
   const keys = Object.keys(f).map(Number);
   const last = g.getLatestFrame();
+  // A frame is complete when every player has both a pre- and a post-frame update. Damaged replays
+  // end with a partial frame (and may contain garbage frame numbers); crates/replay drops those.
+  const players = s.players.map(pl => pl.playerIndex);
+  const complete = keys.filter(i => players.every(pi => f[i].players?.[pi]?.pre && f[i].players?.[pi]?.post));
   out[p.split('/').pop()] = {
     version: s.slpVersion, stage: s.stageId, teams: s.isTeams,
     players: s.players.map(pl => ({ port: pl.port, character: pl.characterId, type: pl.type })),
     frames: keys.length, firstFrame: Math.min(...keys), lastFrame: Math.max(...keys),
+    completeFrames: complete.length, lastCompleteFrame: Math.max(...complete),
     gameEnd: end && { method: end.gameEndMethod, lrasInitiator: end.lrasInitiatorIndex, placements: end.placements?.map(x => x.position) },
     finalStocks: last?.players ? Object.values(last.players).filter(Boolean).map(x => x.post?.stocksRemaining) : null,
   };
 }
-console.log(JSON.stringify(out, null, 1));
+console.log(JSON.stringify({ generator: "slippi-js 9.1.3 via test/fixtures/tools/slippi_js_summary.mjs", fixtures: out }, null, 1));

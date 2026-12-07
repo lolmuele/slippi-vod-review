@@ -20,6 +20,8 @@
    "frames": 553,
    "firstFrame": -123,
    "lastFrame": 429,
+   "completeFrames": 552,
+   "lastCompleteFrame": 428,
    "finalStocks": [
     4,
     4
@@ -44,6 +46,8 @@
    "frames": 539,
    "firstFrame": -123,
    "lastFrame": 415,
+   "completeFrames": 539,
+   "lastCompleteFrame": 415,
    "gameEnd": {
     "method": 9,
     "lrasInitiator": -1,
@@ -78,6 +82,8 @@
    "frames": 1148,
    "firstFrame": -1091346046,
    "lastFrame": 1023,
+   "completeFrames": 1146,
+   "lastCompleteFrame": 1022,
    "finalStocks": null
   },
   "broken-truncated.slp": {
@@ -99,6 +105,8 @@
    "frames": 988,
    "firstFrame": -123,
    "lastFrame": 864,
+   "completeFrames": 987,
+   "lastCompleteFrame": 863,
    "finalStocks": [
     3,
     4
@@ -133,6 +141,8 @@
    "frames": 177,
    "firstFrame": -123,
    "lastFrame": 53,
+   "completeFrames": 177,
+   "lastCompleteFrame": 53,
    "gameEnd": {
     "method": 7,
     "lrasInitiator": 3,
@@ -169,6 +179,8 @@
    "frames": 5964,
    "firstFrame": -123,
    "lastFrame": 5840,
+   "completeFrames": 5964,
+   "lastCompleteFrame": 5840,
    "gameEnd": {
     "method": 2,
     "lrasInitiator": -1,
@@ -203,6 +215,8 @@
    "frames": 2607,
    "firstFrame": -123,
    "lastFrame": 2483,
+   "completeFrames": 2607,
+   "lastCompleteFrame": 2483,
    "gameEnd": {
     "method": 2,
     "lrasInitiator": -1,
@@ -237,6 +251,8 @@
    "frames": 1489,
    "firstFrame": -123,
    "lastFrame": 1365,
+   "completeFrames": 1489,
+   "lastCompleteFrame": 1365,
    "gameEnd": {
     "method": 7,
     "lrasInitiator": 0,
@@ -271,6 +287,8 @@
    "frames": 28924,
    "firstFrame": -123,
    "lastFrame": 28800,
+   "completeFrames": 28924,
+   "lastCompleteFrame": 28800,
    "gameEnd": {
     "method": 1,
     "lrasInitiator": -1,
