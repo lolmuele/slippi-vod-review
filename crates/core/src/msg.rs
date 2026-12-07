@@ -4,11 +4,14 @@
 //! Dolphin 6.x, take-over 7.x).
 
 use crate::settings::{ReplayDir, ReplayDirStatus, Settings};
+use crate::types::LibraryEntry;
+use std::path::PathBuf;
 
 /// UI → services.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Command {
     Settings(SettingsCommand),
+    Index(IndexCommand),
     /// Stop all services (sent when the app closes).
     Shutdown,
 }
@@ -17,6 +20,7 @@ pub enum Command {
 #[derive(Clone, Debug, PartialEq)]
 pub enum Event {
     Settings(SettingsEvent),
+    Index(IndexEvent),
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -45,4 +49,30 @@ pub enum SettingsEvent {
     /// What's on disk for one replay folder. Counting runs off the settings thread, so these
     /// arrive after `Loaded`, one per folder.
     ReplayDirChecked { dir: ReplayDir, status: ReplayDirStatus },
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum IndexCommand {
+    /// Index these folders. The settings service sends this whenever the folder list changes,
+    /// so the UI never needs to.
+    SetDirs(Vec<ReplayDir>),
+    /// Look at every folder again (e.g. after a drive was plugged back in).
+    Rescan,
+}
+
+/// The library as the indexer sees it. The UI keeps a map path → [`LibraryEntry`]: `Reset`
+/// replaces it, `Upserted` and `Removed` change it.
+#[derive(Clone, Debug, PartialEq)]
+pub enum IndexEvent {
+    /// Every replay in the configured folders that is already known (from the cache). Sent at
+    /// the start of each scan; files that still need reading follow as `Upserted`.
+    Reset(Vec<LibraryEntry>),
+    /// New or changed files.
+    Upserted(Vec<LibraryEntry>),
+    /// Files that are gone.
+    Removed(Vec<PathBuf>),
+    /// `done` of `total` files read in the current scan; `done == total` means idle.
+    Progress { done: usize, total: usize },
+    /// Something the user should know (e.g. the cache can't be written); indexing goes on.
+    Warning(String),
 }

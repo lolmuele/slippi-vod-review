@@ -13,6 +13,7 @@ mod services;
 mod viewer;
 
 use eframe::egui;
+use library::Library;
 use library::settings::{ReplayDirsWindow, format_count};
 use services::{ServiceConfig, Services};
 use std::path::PathBuf;
@@ -83,6 +84,7 @@ struct SvrApp {
     /// Latest problem reported by a service, shown in the top bar.
     service_warning: Option<String>,
     replay_dirs: ReplayDirsWindow,
+    library: Library,
 }
 
 impl SvrApp {
@@ -102,6 +104,11 @@ impl SvrApp {
                 }
                 Event::Settings(SettingsEvent::ReplayDirChecked { dir, status }) => {
                     self.replay_dirs.on_checked(dir, status);
+                }
+                Event::Index(e) => {
+                    if let Some(w) = self.library.apply(e) {
+                        self.service_warning = Some(w);
+                    }
                 }
             }
         }
@@ -209,6 +216,24 @@ impl eframe::App for SvrApp {
                         ui.label("loading settings…");
                     }
                 }
+                ui.separator();
+                let (replays, damaged, unreadable) = self.library.counts();
+                let mut text = format!("library: {} replays", format_count(replays as u64));
+                if damaged > 0 {
+                    text += &format!(", {} incomplete", format_count(damaged as u64));
+                }
+                if unreadable > 0 {
+                    text += &format!(", {} unreadable", format_count(unreadable as u64));
+                }
+                ui.label(text);
+                if let Some((done, total)) = self.library.progress {
+                    ui.spinner();
+                    ui.label(format!(
+                        "reading {} / {}",
+                        format_count(done as u64),
+                        format_count(total as u64)
+                    ));
+                }
                 if let Some(w) = &self.service_warning {
                     ui.colored_label(ui.visuals().warn_fg_color, w);
                 }
@@ -294,6 +319,7 @@ fn main() -> std::process::ExitCode {
                 settings: None,
                 service_warning,
                 replay_dirs: ReplayDirsWindow::default(),
+                library: Library::default(),
             }))
         }),
     );

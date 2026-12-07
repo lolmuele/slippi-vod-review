@@ -1,5 +1,5 @@
-// Dev-only: writes what slippi-js reads from each fixture (frame counts, game end, final stocks) as JSON.
-// Rust tests (step 0.4) compare crates/replay against this. Node is not needed to build or run the app.
+// Dev-only: writes what slippi-js reads from each fixture (frame counts, game end, final stocks, winners)
+// as JSON. Rust tests (steps 0.4, 1.2) compare crates/replay and crates/indexer against this. Node is not needed to build or run the app.
 //
 //   npm install @slippi/slippi-js@9.1.3   (in any scratch folder; don't commit node_modules)
 //   node test/fixtures/tools/slippi_js_summary.mjs test/fixtures/*.slp > test/fixtures/expected/slippi-js-summary.json
@@ -24,6 +24,12 @@ for (const p of process.argv.slice(2)) {
     completeFrames: complete.length, lastCompleteFrame: Math.max(...complete),
     gameEnd: end && { method: end.gameEndMethod, lrasInitiator: end.lrasInitiatorIndex, placements: end.placements?.map(x => x.position) },
     finalStocks: last?.players ? Object.values(last.players).filter(Boolean).map(x => x.post?.stocksRemaining) : null,
+    // Last complete frame's post-frame state per leader (port index, stocks, percent).
+    finalState: Number.isFinite(Math.max(...complete)) ? Object.values(f[Math.max(...complete)].players).filter(Boolean)
+      .map(x => ({ port: x.post.playerIndex, stocks: x.post.stocksRemaining, percent: x.post.percent })) : null,
+    winners: g.getWinners().map(w => w.playerIndex),
+    startAt: g.getMetadata()?.startAt ?? null,
+    matchId: s.matchInfo?.matchId ?? null,
   };
 }
 console.log(JSON.stringify({ generator: "slippi-js 9.1.3 via test/fixtures/tools/slippi_js_summary.mjs", fixtures: out }, null, 1));

@@ -20,6 +20,8 @@ pub struct ServiceConfig {
     pub settings_path: PathBuf,
     /// Slippi Launcher's `Settings` file, read once to prefill replay folders and the ISO.
     pub launcher_settings_path: Option<PathBuf>,
+    /// The replay library cache; `None` keeps it in memory.
+    pub index_cache_path: Option<PathBuf>,
 }
 
 impl ServiceConfig {
@@ -32,6 +34,7 @@ impl ServiceConfig {
         Some(Self {
             settings_path: dirs.config_dir().join("settings.json"),
             launcher_settings_path: launcher,
+            index_cache_path: Some(dirs.cache_dir().join("library.sqlite3")),
         })
     }
 }
@@ -63,12 +66,26 @@ impl Services {
         let (evt_tx, evt_rx) = unbounded::<Event>();
         let sink = EventSink { tx: evt_tx, waker };
 
+        let (index_tx, index_rx) = unbounded();
+        let index_sink = sink.clone();
+        let index_config = svr_indexer::IndexerConfig {
+            cache_path: config.index_cache_path,
+            ..Default::default()
+        };
+        let index_thread = std::thread::Builder::new()
+            .name("svc-index".into())
+            .spawn(move || {
+                svr_indexer::run(index_config, index_rx, &|e| index_sink.send(Event::Index(e)));
+            })?;
+
         let (settings_tx, settings_rx) = unbounded();
         let settings_store =
             settings::SettingsStore::new(config.settings_path, config.launcher_settings_path);
+        // The settings service tells the indexer about folder changes itself.
+        let settings_index_tx = index_tx.clone();
         let settings_thread = std::thread::Builder::new()
             .name("svc-settings".into())
-            .spawn(move || settings::run(settings_store, settings_rx, sink))?;
+            .spawn(move || settings::run(settings_store, settings_rx, sink, settings_index_tx))?;
 
         let router = std::thread::Builder::new()
             .name("svc-router".into())
@@ -77,6 +94,9 @@ impl Services {
                     match cmd {
                         Command::Settings(c) => {
                             let _ = settings_tx.send(c);
+                        }
+                        Command::Index(c) => {
+                            let _ = index_tx.send(c);
                         }
                         Command::Shutdown => break,
                     }
@@ -87,7 +107,7 @@ impl Services {
         Ok(Self {
             commands: cmd_tx,
             events: evt_rx,
-            threads: vec![router, settings_thread],
+            threads: vec![router, settings_thread, index_thread],
         })
     }
 

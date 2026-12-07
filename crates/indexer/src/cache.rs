@@ -1,0 +1,171 @@
+//! The index cache: one SQLite row per replay file, keyed by path, valid while the file's size and
+//! mtime are unchanged. It's only a cache: when it is unreadable or from another version, it is
+//! thrown away and rebuilt.
+
+use rusqlite::{Connection, OptionalExtension, params};
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use svr_core::types::LibraryEntry;
+
+/// Bump when `LibraryEntry`/`ReplaySummary` or the way they are computed changes: old caches are
+/// then rebuilt instead of showing stale data.
+pub const CACHE_VERSION: i32 = 1;
+
+pub struct Cache {
+    conn: Connection,
+}
+
+fn sql_err(e: rusqlite::Error) -> String {
+    e.to_string()
+}
+
+impl Cache {
+    /// Open (or create) the cache file. A broken file is deleted and recreated once.
+    pub fn open(path: &Path) -> Result<Self, String> {
+        if let Some(dir) = path.parent() {
+            std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+        }
+        match Self::open_at(path) {
+            Ok(c) => Ok(c),
+            Err(_) => {
+                for suffix in ["", "-wal", "-shm"] {
+                    let mut p = path.as_os_str().to_owned();
+                    p.push(suffix);
+                    let _ = std::fs::remove_file(PathBuf::from(p));
+                }
+                Self::open_at(path)
+            }
+        }
+    }
+
+    /// A cache that lives only as long as the process (when the file can't be used).
+    pub fn in_memory() -> Result<Self, String> {
+        let conn = Connection::open_in_memory().map_err(sql_err)?;
+        Self::init(conn)
+    }
+
+    fn open_at(path: &Path) -> Result<Self, String> {
+        let conn = Connection::open(path).map_err(sql_err)?;
+        conn.pragma_update(None, "journal_mode", "WAL").map_err(sql_err)?;
+        conn.pragma_update(None, "synchronous", "NORMAL")
+            .map_err(sql_err)?;
+        Self::init(conn)
+    }
+
+    fn init(conn: Connection) -> Result<Self, String> {
+        let version: i32 = conn
+            .pragma_query_value(None, "user_version", |r| r.get(0))
+            .map_err(sql_err)?;
+        if version != CACHE_VERSION {
+            conn.execute_batch("DROP TABLE IF EXISTS replays;")
+                .map_err(sql_err)?;
+        }
+        conn.execute_batch(
+            "CREATE TABLE IF NOT EXISTS replays (
+                path TEXT PRIMARY KEY NOT NULL,
+                size INTEGER NOT NULL,
+                mtime_ms INTEGER NOT NULL,
+                entry TEXT NOT NULL
+            );",
+        )
+        .map_err(sql_err)?;
+        conn.pragma_update(None, "user_version", CACHE_VERSION)
+            .map_err(sql_err)?;
+        // Make sure the file really is a database (opening is lazy).
+        conn.query_row("SELECT count(*) FROM replays", [], |r| r.get::<_, i64>(0))
+            .optional()
+            .map_err(sql_err)?;
+        Ok(Self { conn })
+    }
+
+    /// Every cached entry. Rows that don't parse are skipped (they get re-read).
+    pub fn load_all(&self) -> Result<HashMap<PathBuf, LibraryEntry>, String> {
+        let mut stmt = self.conn.prepare("SELECT entry FROM replays").map_err(sql_err)?;
+        let rows = stmt.query_map([], |r| r.get::<_, String>(0)).map_err(sql_err)?;
+        let mut out = HashMap::new();
+        for json in rows.flatten() {
+            if let Ok(e) = serde_json::from_str::<LibraryEntry>(&json) {
+                out.insert(e.path.clone(), e);
+            }
+        }
+        Ok(out)
+    }
+
+    /// Insert or replace entries in one transaction. Paths that aren't valid UTF-8 aren't cached
+    /// (they are read again on each start).
+    pub fn upsert(&mut self, entries: &[LibraryEntry]) -> Result<(), String> {
+        let tx = self.conn.transaction().map_err(sql_err)?;
+        {
+            let mut stmt = tx
+                .prepare_cached(
+                    "INSERT OR REPLACE INTO replays (path, size, mtime_ms, entry) VALUES (?1, ?2, ?3, ?4)",
+                )
+                .map_err(sql_err)?;
+            for e in entries {
+                let Some(path) = e.path.to_str() else { continue };
+                let Ok(json) = serde_json::to_string(e) else {
+                    continue;
+                };
+                stmt.execute(params![path, e.size as i64, e.mtime_ms, json])
+                    .map_err(sql_err)?;
+            }
+        }
+        tx.commit().map_err(sql_err)
+    }
+
+    pub fn remove(&mut self, paths: &[PathBuf]) -> Result<(), String> {
+        let tx = self.conn.transaction().map_err(sql_err)?;
+        {
+            let mut stmt = tx
+                .prepare_cached("DELETE FROM replays WHERE path = ?1")
+                .map_err(sql_err)?;
+            for p in paths.iter().filter_map(|p| p.to_str()) {
+                stmt.execute(params![p]).map_err(sql_err)?;
+            }
+        }
+        tx.commit().map_err(sql_err)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use svr_core::types::LibraryEntry;
+
+    fn entry(path: &str, size: u64) -> LibraryEntry {
+        LibraryEntry {
+            path: path.into(),
+            size,
+            mtime_ms: 1000,
+            replay: Err("unreadable replay: test".into()),
+        }
+    }
+
+    #[test]
+    fn round_trip_replace_and_remove() {
+        let t = tempfile::tempdir().unwrap();
+        let path = t.path().join("sub/index.sqlite3");
+        let mut c = Cache::open(&path).unwrap();
+        c.upsert(&[entry("/a.slp", 1), entry("/b.slp", 2)]).unwrap();
+        c.upsert(&[entry("/a.slp", 10)]).unwrap();
+        c.remove(&["/b.slp".into()]).unwrap();
+        drop(c);
+        let all = Cache::open(&path).unwrap().load_all().unwrap();
+        assert_eq!(all.len(), 1);
+        assert_eq!(all[Path::new("/a.slp")].size, 10);
+    }
+
+    #[test]
+    fn garbage_file_and_old_versions_are_rebuilt() {
+        let t = tempfile::tempdir().unwrap();
+        let path = t.path().join("index.sqlite3");
+        std::fs::write(&path, b"this is not a database, just bytes...").unwrap();
+        let mut c = Cache::open(&path).unwrap();
+        c.upsert(&[entry("/a.slp", 1)]).unwrap();
+        c.conn
+            .pragma_update(None, "user_version", CACHE_VERSION + 1)
+            .unwrap();
+        drop(c);
+        assert!(Cache::open(&path).unwrap().load_all().unwrap().is_empty());
+    }
+}

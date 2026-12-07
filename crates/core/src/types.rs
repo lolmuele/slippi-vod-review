@@ -301,3 +301,101 @@ mod tests {
         assert_eq!(tab.view, ViewState::default());
     }
 }
+
+/// One file in the replay library (1.2): what the indexer found, as the browser (1.3) lists it.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct LibraryEntry {
+    pub path: PathBuf,
+    pub size: u64,
+    /// File modification time, milliseconds since the Unix epoch.
+    pub mtime_ms: i64,
+    /// The replay, or why it can't be read (shown as "unreadable", never a crash).
+    pub replay: Result<ReplaySummary, String>,
+}
+
+/// What the library list needs to know about a replay, read without its frames.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ReplaySummary {
+    /// When the game started (metadata `startAt`), ms since the Unix epoch. `None` for replays
+    /// without metadata (unfinished recordings); show the file's mtime instead.
+    pub played_at_ms: Option<i64>,
+    /// Stage id (Melee's internal stage numbering, as in slippi-js `stageId`).
+    pub stage: u16,
+    /// The last complete frame; the game lasted `last_frame - FIRST_PLAYABLE_FRAME + 1` frames.
+    pub last_frame: Option<Frame>,
+    pub is_teams: bool,
+    /// One per used port, in port order.
+    pub players: Vec<PlayerSummary>,
+    pub end: GameEndKind,
+    /// Ports (0 = P1) of the winners; empty if there is none (draw, no contest with 3+ players,
+    /// unfinished game). Teams: every player of the winning team.
+    pub winners: Vec<u8>,
+    /// Stocks the winning side had left minus the stocks of the best other side, e.g. `+2`.
+    /// `None` without a winner or end state.
+    pub stock_diff: Option<i8>,
+    /// Slippi version that recorded it, e.g. `3.19.1`.
+    pub version: String,
+    pub mode: MatchMode,
+    /// The file is cut short or corrupt: it can be watched up to the damage.
+    pub damaged: Option<DamageKind>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct PlayerSummary {
+    /// 0 = P1.
+    pub port: u8,
+    /// External character id (as in slippi-js `characterId`).
+    pub character: u8,
+    pub costume: u8,
+    pub cpu: bool,
+    /// Team colour id in teams mode.
+    pub team: Option<u8>,
+    /// Slippi Online display name and connect code (`ABCD#123`), if played online.
+    pub display_name: Option<String>,
+    pub connect_code: Option<String>,
+    /// In-game name tag.
+    pub name_tag: Option<String>,
+    /// Stocks and percent on the last frame.
+    pub final_stocks: Option<u8>,
+    pub final_percent: Option<f32>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub enum GameEndKind {
+    /// Someone lost all stocks.
+    Ko,
+    Time,
+    /// LRAS: `quitter` (port) pressed L+R+A+Start, if known.
+    Quit {
+        quitter: Option<u8>,
+    },
+    /// No Game End event: the recording stops (crash, disconnect, still being written).
+    Unfinished,
+    /// Game End with another method (e.g. "unresolved", or values only special modes write).
+    Other {
+        method: u8,
+    },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", content = "id", rename_all = "camelCase")]
+pub enum MatchMode {
+    Ranked,
+    Unranked,
+    Direct,
+    Teams,
+    /// Another Slippi Online mode id prefix.
+    OtherOnline(String),
+    /// Offline (console, local Dolphin) or a replay from before match ids (v3.14).
+    Offline,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum DamageKind {
+    /// The file stops mid-game.
+    Truncated,
+    /// Garbage bytes in the file.
+    Corrupt,
+}

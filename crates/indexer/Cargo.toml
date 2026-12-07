@@ -9,6 +9,12 @@ publish = false
 
 [dependencies]
 svr-core.workspace = true
+svr-replay.workspace = true
+crossbeam-channel.workspace = true
+notify.workspace = true
+rayon.workspace = true
+rusqlite.workspace = true
+serde_json.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true

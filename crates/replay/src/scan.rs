@@ -43,6 +43,29 @@ pub struct Scan {
     /// Offset and value of a game-end method peppi doesn't know.
     pub unknown_end_method: Option<(usize, u8)>,
     pub has_game_end: bool,
+    /// The last complete frame (closed by its Frame Bookend, or its last post-frame update before v3.0).
+    pub last_complete_frame: Option<i32>,
+    /// Stocks and percent of each port's leader at `last_complete_frame`.
+    pub final_state: [Option<PortEnd>; 4],
+}
+
+/// A player's state on the last complete frame.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PortEnd {
+    pub stocks: u8,
+    pub percent: f32,
+}
+
+/// Post-frame update offsets (from the event code byte).
+const POST_PERCENT: usize = 0x16;
+const POST_STOCKS: usize = 0x21;
+
+fn post_state(ev: &[u8]) -> Option<PortEnd> {
+    let p = ev.get(POST_PERCENT..POST_PERCENT + 4)?;
+    Some(PortEnd {
+        stocks: *ev.get(POST_STOCKS)?,
+        percent: f32::from_be_bytes([p[0], p[1], p[2], p[3]]),
+    })
 }
 
 #[derive(Clone, Copy)]
@@ -60,6 +83,86 @@ fn be_u16(b: &[u8], at: usize) -> Option<u16> {
     b.get(at..at + 2).map(|s| u16::from_be_bytes([s[0], s[1]]))
 }
 
+/// Event sizes from the Event Payloads table, and where the table ends.
+fn payload_sizes(b: &[u8], raw_end: usize) -> Result<([Option<usize>; 256], usize), String> {
+    // Event Payloads: code, size byte, then (code, u16 size) triples.
+    if b.get(RAW_START) != Some(&EV_PAYLOADS) {
+        return Err("raw stream doesn't start with Event Payloads".into());
+    }
+    let payloads_size = b[RAW_START + 1] as usize;
+    let mut sizes: [Option<usize>; 256] = [None; 256];
+    sizes[EV_PAYLOADS as usize] = Some(payloads_size);
+    let table_end = RAW_START + 1 + payloads_size;
+    if table_end > raw_end.min(b.len()) || payloads_size == 0 || !(payloads_size - 1).is_multiple_of(3) {
+        return Err("Event Payloads table is truncated or malformed".into());
+    }
+    let mut p = RAW_START + 2;
+    while p + 3 <= table_end {
+        let size = be_u16(b, p + 1).unwrap_or(0) as usize;
+        sizes[b[p] as usize] = Some(size);
+        p += 3;
+    }
+    Ok((sizes, table_end))
+}
+
+/// The raw stream's length field and end offset (`None` = still being written).
+pub fn raw_end(head: &[u8]) -> Option<usize> {
+    if !head.starts_with(HEADER) || head.len() < RAW_START {
+        return None;
+    }
+    let len = u32::from_be_bytes([head[11], head[12], head[13], head[14]]);
+    (len != 0).then(|| RAW_START + len as usize)
+}
+
+/// Final state from the end of a sound replay, without reading the frames: the raw stream ends
+/// with `… post-frame updates, Frame Bookend, Game End`, all of known size. `head` is the start of
+/// the file (at least the payload table and Game Start), `tail` the bytes just before `raw_end`.
+/// Every step is checked (event codes, one frame id); `None` if anything doesn't fit, and the
+/// caller reads the whole file instead.
+pub fn tail_state(head: &[u8], tail: &[u8], raw_end: usize) -> Option<(i32, [Option<PortEnd>; 4])> {
+    let (sizes, table_end) = payload_sizes(head, usize::MAX).ok()?;
+    // Versions before 3.0 have no Frame Bookend.
+    let version = (*head.get(table_end + 1)?, *head.get(table_end + 2)?);
+    if version < (3, 0) {
+        return None;
+    }
+    let ge = 1 + sizes[EV_GAME_END as usize]?;
+    let bk = 1 + sizes[EV_BOOKEND as usize]?;
+    let post = 1 + sizes[EV_POST as usize]?;
+    let tail_start = raw_end.checked_sub(tail.len())?;
+    let at = |abs: usize| abs.checked_sub(tail_start).and_then(|i| tail.get(i..));
+    let ge_pos = raw_end.checked_sub(ge)?;
+    if at(ge_pos)?.first() != Some(&EV_GAME_END) {
+        return None;
+    }
+    let bk_pos = ge_pos.checked_sub(bk)?;
+    let bookend = at(bk_pos)?;
+    if bookend.first() != Some(&EV_BOOKEND) {
+        return None;
+    }
+    let frame = be_i32(bookend, 1)?;
+    let mut state = [None; 4];
+    let mut found = 0;
+    let mut pos = bk_pos;
+    while let Some(p) = pos.checked_sub(post) {
+        let Some(ev) = at(p) else { break };
+        if ev.first() != Some(&EV_POST) || be_i32(ev, 1) != Some(frame) {
+            break;
+        }
+        let port = *ev.get(5)? as usize;
+        let follower = *ev.get(6)? != 0;
+        if port >= 4 {
+            return None;
+        }
+        if !follower {
+            state[port] = Some(post_state(ev)?);
+        }
+        found += 1;
+        pos = p;
+    }
+    (found > 0).then_some((frame, state))
+}
+
 /// Errors that mean the file can't be read at all (not even the Game Start).
 pub fn scan(b: &[u8]) -> Result<Scan, String> {
     if !b.starts_with(HEADER) || b.len() < RAW_START + 2 {
@@ -73,23 +176,7 @@ pub fn scan(b: &[u8]) -> Result<Scan, String> {
         claimed_end.min(b.len())
     };
 
-    // Event Payloads: code, size byte, then (code, u16 size) triples.
-    if b[RAW_START] != EV_PAYLOADS {
-        return Err("raw stream doesn't start with Event Payloads".into());
-    }
-    let payloads_size = b[RAW_START + 1] as usize;
-    let mut sizes: [Option<usize>; 256] = [None; 256];
-    sizes[EV_PAYLOADS as usize] = Some(payloads_size);
-    let table_end = RAW_START + 1 + payloads_size;
-    if table_end > raw_end || payloads_size == 0 || !(payloads_size - 1).is_multiple_of(3) {
-        return Err("Event Payloads table is truncated or malformed".into());
-    }
-    let mut p = RAW_START + 2;
-    while p + 3 <= table_end {
-        let size = be_u16(b, p + 1).unwrap_or(0) as usize;
-        sizes[b[p] as usize] = Some(size);
-        p += 3;
-    }
+    let (sizes, table_end) = payload_sizes(b, raw_end)?;
 
     // Game Start: version and which ports are used.
     let gs = table_end;
@@ -120,7 +207,11 @@ pub fn scan(b: &[u8]) -> Result<Scan, String> {
         damage: None,
         unknown_end_method: None,
         has_game_end: false,
+        last_complete_frame: None,
+        final_state: [None; 4],
     };
+    // Post-frame state of the frame being read, committed when the frame completes.
+    let mut pending: [Option<PortEnd>; 4] = [None; 4];
 
     let mut pos = scan.good_end;
     let mut current: Option<i32> = None; // frame id of the open frame
@@ -186,8 +277,14 @@ pub fn scan(b: &[u8]) -> Result<Scan, String> {
                 } else if !id_ok {
                     bad("frame number doesn't match the open frame")
                 } else {
+                    if code == EV_POST && !follower {
+                        pending[port] = post_state(ev);
+                    }
                     if !ge(3, 0) {
                         scan.good_end = end; // no Frame Bookend before 3.0
+                        if code == EV_POST {
+                            scan.commit(id, &pending);
+                        }
                     }
                     None
                 }
@@ -205,6 +302,7 @@ pub fn scan(b: &[u8]) -> Result<Scan, String> {
             EV_BOOKEND => {
                 if same_frame(id) {
                     scan.good_end = end; // a frame is complete once its bookend arrives
+                    scan.commit(id, &pending);
                     None
                 } else {
                     bad("frame number doesn't match the open frame")
@@ -242,6 +340,15 @@ pub fn scan(b: &[u8]) -> Result<Scan, String> {
 }
 
 impl Scan {
+    fn commit(&mut self, frame: Option<i32>, pending: &[Option<PortEnd>; 4]) {
+        self.last_complete_frame = frame;
+        for (slot, p) in self.final_state.iter_mut().zip(pending) {
+            if p.is_some() {
+                *slot = *p;
+            }
+        }
+    }
+
     /// Bytes for peppi: the original file if it is sound, otherwise a repaired copy. With
     /// `keep_metadata = false` the metadata block is dropped (for a retry when it is broken too).
     pub fn cleaned<'a>(&self, b: &'a [u8], keep_metadata: bool) -> Cow<'a, [u8]> {
