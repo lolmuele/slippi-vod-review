@@ -16,12 +16,13 @@
 mod scan;
 
 pub use peppi;
+pub use scan::PortEnd;
 
 use peppi::frame::Rollbacks;
 use peppi::game::immutable::Game;
 use peppi::io::slippi::de::Opts;
 use std::fs::File;
-use std::io::{BufReader, Read};
+use std::io::{BufReader, Read, Seek, SeekFrom};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::Path;
 use svr_core::Frame;
@@ -147,8 +148,17 @@ fn convert_end(end: &peppi::game::End, unknown_method: Option<u8>) -> GameEnd {
     }
 }
 
+/// What the lenient path found besides the game.
+struct Lenient {
+    game: Game,
+    report: ReadReport,
+    unknown_end_method: Option<u8>,
+    last_frame: Option<Frame>,
+    final_state: [Option<PortEnd>; 4],
+}
+
 /// Parse in-memory replay bytes with the lenient path. `frames: false` skips frame data.
-fn read_lenient(bytes: &[u8], frames: bool) -> Result<(Game, ReadReport, Option<u8>), ReadError> {
+fn read_lenient(bytes: &[u8], frames: bool) -> Result<Lenient, ReadError> {
     let scan = scan::scan(bytes).map_err(ReadError::Invalid)?;
     let opts = Opts {
         skip_frames: !frames && scan.is_sound(),
@@ -164,7 +174,13 @@ fn read_lenient(bytes: &[u8], frames: bool) -> Result<(Game, ReadReport, Option<
         damage: scan.damage.clone(),
         frames_checked: true,
     };
-    Ok((game, report, scan.unknown_end_method.map(|(_, m)| m)))
+    Ok(Lenient {
+        game,
+        report,
+        unknown_end_method: scan.unknown_end_method.map(|(_, m)| m),
+        last_frame: scan.last_complete_frame,
+        final_state: scan.final_state,
+    })
 }
 
 fn summary_of(game: &Game, report: ReadReport, unknown_end_method: Option<u8>) -> Summary {
@@ -202,8 +218,72 @@ pub fn read_summary(path: &Path) -> Result<Summary, ReadError> {
         ));
     }
     let bytes = std::fs::read(path)?;
-    let (game, report, unknown) = read_lenient(&bytes, false)?;
-    Ok(summary_of(&game, report, unknown))
+    let l = read_lenient(&bytes, false)?;
+    Ok(summary_of(&l.game, l.report, l.unknown_end_method))
+}
+
+/// A summary plus how the game stood at its end: enough for a library list (winner, stock
+/// difference, duration) without reading the frames.
+#[derive(Clone, Debug)]
+pub struct Overview {
+    pub summary: Summary,
+    /// The last complete frame (the game's length).
+    pub last_frame: Option<Frame>,
+    /// Stocks and percent of each port's player (not the Ice Climbers' follower) on `last_frame`.
+    /// Indexed by port (0 = P1); `None` for unused ports.
+    pub final_state: [Option<PortEnd>; 4],
+}
+
+/// How much of the file's end to read for the final state: one frame is < 2 KB even with
+/// four Ice Climbers and many items.
+const TAIL_BYTES: u64 = 16 * 1024;
+const HEAD_BYTES: u64 = 4 * 1024;
+
+/// Read the start and end of the file (fast path), or the whole file when it is damaged, being
+/// written, or older than v3.0.
+fn tail_overview(path: &Path) -> Option<(Frame, [Option<PortEnd>; 4])> {
+    let mut f = File::open(path).ok()?;
+    let mut head = Vec::new();
+    (&mut f).take(HEAD_BYTES).read_to_end(&mut head).ok()?;
+    let raw_end = scan::raw_end(&head)?;
+    let start = (raw_end as u64).saturating_sub(TAIL_BYTES).max(head.len() as u64);
+    f.seek(SeekFrom::Start(start)).ok()?;
+    let mut tail = Vec::new();
+    f.take(raw_end as u64 - start).read_to_end(&mut tail).ok()?;
+    if start + tail.len() as u64 != raw_end as u64 {
+        return None;
+    }
+    scan::tail_state(&head, &tail, raw_end)
+}
+
+/// Summary and end state of a replay; see [`Overview`]. Reads only the start and end of sound
+/// files (as [`read_summary`] does), the whole file otherwise.
+pub fn read_overview(path: &Path) -> Result<Overview, ReadError> {
+    let summary = read_summary(path)?;
+    if !summary.report.frames_checked
+        && let Some((frame, final_state)) = tail_overview(path)
+    {
+        // The tail read only counts if it found every player.
+        let all = summary
+            .start
+            .players
+            .iter()
+            .all(|p| final_state.get(p.port as usize).is_some_and(Option::is_some));
+        if all {
+            return Ok(Overview {
+                summary,
+                last_frame: Some(frame),
+                final_state,
+            });
+        }
+    }
+    let bytes = std::fs::read(path)?;
+    let l = read_lenient(&bytes, false)?;
+    Ok(Overview {
+        summary: summary_of(&l.game, l.report, l.unknown_end_method),
+        last_frame: l.last_frame,
+        final_state: l.final_state,
+    })
 }
 
 /// Read a replay with all frames.
@@ -214,12 +294,12 @@ pub fn read_frames(path: &Path) -> Result<Replay, ReadError> {
 }
 
 pub fn read_frames_from_bytes(bytes: &[u8]) -> Result<Replay, ReadError> {
-    let (game, report, unknown) = read_lenient(bytes, true)?;
-    let summary = summary_of(&game, report, unknown);
-    let rows = frame_rows(&game.frames);
+    let l = read_lenient(bytes, true)?;
+    let summary = summary_of(&l.game, l.report, l.unknown_end_method);
+    let rows = frame_rows(&l.game.frames);
     Ok(Replay {
         summary,
-        frames: game.frames,
+        frames: l.game.frames,
         rows,
     })
 }

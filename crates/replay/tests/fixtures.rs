@@ -185,3 +185,63 @@ fn truncation_and_corruption_never_panic() {
         assert!(result.is_ok(), "panicked");
     }
 }
+
+/// The end state (last complete frame, each player's stocks and percent) matches slippi-js on every
+/// fixture, and the fast tail read gives the same answer as the frame data.
+#[test]
+fn overview_final_state_matches_slippi_js_and_frames() {
+    for (name, exp) in &expected() {
+        let path = fixtures().join(name);
+        let o = svr_replay::read_overview(&path).unwrap_or_else(|e| panic!("{name}: {e}"));
+        let r = read_frames(&path).unwrap();
+        if !o.summary.report.frames_checked && r.summary.report.damage.is_some() {
+            // Corrupt in the middle, intact at the end: the fast path sees the real end, the
+            // full read stops at the damage (see `summaries_read_for_every_fixture`).
+            assert!(o.last_frame > r.last_frame(), "{name}");
+            continue;
+        }
+        assert_eq!(
+            o.last_frame.map(i64::from),
+            exp["lastCompleteFrame"].as_i64(),
+            "{name}: last frame"
+        );
+        for p in exp["finalState"].as_array().unwrap() {
+            let port = p["port"].as_u64().unwrap() as usize;
+            let got = o.final_state[port].unwrap_or_else(|| panic!("{name}: no state for port {port}"));
+            assert_eq!(
+                u64::from(got.stocks),
+                p["stocks"].as_u64().unwrap(),
+                "{name}: stocks P{port}"
+            );
+            // The replay stores f32; compare at that precision (JSON parsing may differ in the last bit).
+            assert_eq!(
+                got.percent,
+                p["percent"].as_f64().unwrap() as f32,
+                "{name}: percent P{port}"
+            );
+        }
+        let used = o.final_state.iter().filter(|s| s.is_some()).count();
+        assert_eq!(used, exp["finalState"].as_array().unwrap().len(), "{name}: ports");
+
+        // Same as the frame columns at the last frame's row.
+        let row = r.row(o.last_frame.unwrap()).unwrap();
+        for pd in r.frames.ports.iter() {
+            let s = o.final_state[pd.port as usize].unwrap();
+            assert_eq!(s.percent, pd.leader.post.percent.values()[row], "{name}");
+            let stocks = pd.leader.post.stocks.values()[row];
+            assert_eq!(s.stocks, stocks, "{name}");
+        }
+    }
+}
+
+/// Sound files are answered from their first and last bytes; damaged ones from the full scan.
+#[test]
+fn overview_uses_the_fast_path_only_for_sound_files() {
+    for name in ["ko-fd-puff-falcon-v3.20.slp", "doubles-lras-v3.19.1.slp"] {
+        let o = svr_replay::read_overview(&fixtures().join(name)).unwrap();
+        assert!(!o.summary.report.frames_checked, "{name}");
+    }
+    let o = svr_replay::read_overview(&fixtures().join("broken-truncated.slp")).unwrap();
+    assert!(o.summary.report.frames_checked);
+    assert!(matches!(o.summary.report.damage, Some(Damage::Truncated { .. })));
+}

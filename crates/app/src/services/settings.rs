@@ -2,10 +2,10 @@
 //! validation and migration are in `svr_core::settings`.
 
 use super::EventSink;
-use crossbeam_channel::Receiver;
+use crossbeam_channel::{Receiver, Sender};
 use std::io::Write;
 use std::path::{Path, PathBuf};
-use svr_core::msg::{Event, SettingsCommand, SettingsEvent};
+use svr_core::msg::{Event, IndexCommand, SettingsCommand, SettingsEvent};
 use svr_core::settings::{MigrateError, ReplayDir, Settings, migrate, parse_launcher_settings};
 
 pub struct SettingsStore {
@@ -126,8 +126,15 @@ fn backup_path(path: &Path) -> PathBuf {
 }
 
 /// The service loop. Loads lazily on the first command so startup stays instant.
-pub fn run(mut store: SettingsStore, commands: Receiver<SettingsCommand>, sink: EventSink) {
+pub fn run(
+    mut store: SettingsStore,
+    commands: Receiver<SettingsCommand>,
+    sink: EventSink,
+    index: Sender<IndexCommand>,
+) {
     let mut current: Option<Settings> = None;
+    // The folders the indexer was last told about.
+    let mut indexed: Option<Vec<ReplayDir>> = None;
     let mut pending_warnings = Vec::new();
     for cmd in commands {
         if current.is_none() {
@@ -159,6 +166,10 @@ pub fn run(mut store: SettingsStore, commands: Receiver<SettingsCommand>, sink: 
                 warnings,
             }));
             check_replay_dirs(settings.replay_dirs.clone(), &sink);
+            if indexed.as_ref() != Some(&settings.replay_dirs) {
+                indexed = Some(settings.replay_dirs.clone());
+                let _ = index.send(IndexCommand::SetDirs(settings.replay_dirs.clone()));
+            }
         }
     }
 }
@@ -198,6 +209,7 @@ mod tests {
         let config = ServiceConfig {
             settings_path: dir.join("cfg").join("settings.json"),
             launcher_settings_path: Some(dir.join("launcher-settings")),
+            index_cache_path: None,
         };
         Services::start(config, Arc::new(|| {})).unwrap()
     }
@@ -207,7 +219,7 @@ mod tests {
     fn next(services: &Services) -> Event {
         loop {
             match services.recv_timeout(Duration::from_secs(5)) {
-                Some(Event::Settings(SettingsEvent::ReplayDirChecked { .. })) => {}
+                Some(Event::Settings(SettingsEvent::ReplayDirChecked { .. }) | Event::Index(_)) => {}
                 Some(e) => return e,
                 None => panic!("no settings event"),
             }
@@ -358,6 +370,7 @@ mod tests {
                     assert!(saw_loaded, "check before Loaded");
                     checked.insert(dir.path, status);
                 }
+                Event::Index(_) => {}
                 other => panic!("unexpected {other:?}"),
             }
         }
@@ -382,6 +395,7 @@ mod tests {
                 Event::Settings(SettingsEvent::ReplayDirChecked { dir, status }) => {
                     again.insert(dir.path, status);
                 }
+                Event::Index(_) => {}
                 other => panic!("unexpected {other:?}"),
             }
         }

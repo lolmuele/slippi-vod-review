@@ -26,15 +26,26 @@ pub fn walk_replays(
     recursive: bool,
     mut on_replay: impl FnMut(&Path),
 ) -> io::Result<WalkReport> {
+    walk(root, recursive, &mut HashSet::new(), &mut |p, _| on_replay(p))
+}
+
+/// The walk behind [`walk_replays`]. `visited` holds the real (canonical) folders already listed;
+/// sharing it between several roots lists every folder once. `on_replay` also gets the file's
+/// metadata (symlinks followed).
+fn walk(
+    root: &Path,
+    recursive: bool,
+    visited: &mut HashSet<PathBuf>,
+    on_replay: &mut dyn FnMut(&Path, &std::fs::Metadata),
+) -> io::Result<WalkReport> {
     let mut report = WalkReport::default();
-    let mut visited = HashSet::<PathBuf>::new();
     let mut stack = vec![root.to_path_buf()];
     let mut is_root = true;
     while let Some(dir) = stack.pop() {
-        if recursive
-            && let Ok(real) = std::fs::canonicalize(&dir)
+        if let Ok(real) = std::fs::canonicalize(&dir)
             && !visited.insert(real)
         {
+            is_root = false;
             continue;
         }
         let entries = match std::fs::read_dir(&dir) {
@@ -48,26 +59,72 @@ pub fn walk_replays(
         is_root = false;
         for entry in entries.flatten() {
             let path = entry.path();
-            let Ok(mut file_type) = entry.file_type() else {
+            let Ok(file_type) = entry.file_type() else {
                 continue;
             };
-            if file_type.is_symlink() {
+            let is_dir = if file_type.is_symlink() {
                 // Follow the link; a dangling one is skipped.
                 match std::fs::metadata(&path) {
-                    Ok(m) => file_type = m.file_type(),
+                    Ok(m) => m.is_dir(),
                     Err(_) => continue,
                 }
-            }
-            if file_type.is_dir() {
+            } else {
+                file_type.is_dir()
+            };
+            if is_dir {
                 if recursive {
                     stack.push(path);
                 }
-            } else if file_type.is_file() && is_replay_file(&path) {
-                on_replay(&path);
+            } else if is_replay_file(&path)
+                && let Ok(meta) = std::fs::metadata(&path)
+                && meta.is_file()
+            {
+                on_replay(&path, &meta);
             }
         }
     }
     Ok(report)
+}
+
+/// A replay file found on disk.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FoundReplay {
+    pub path: PathBuf,
+    pub size: u64,
+    /// Modification time, ms since the Unix epoch (0 if the platform has none).
+    pub mtime_ms: i64,
+}
+
+pub fn mtime_ms(meta: &std::fs::Metadata) -> i64 {
+    meta.modified()
+        .ok()
+        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+        .and_then(|d| i64::try_from(d.as_millis()).ok())
+        .unwrap_or(0)
+}
+
+/// Every replay in the configured folders, each file once even when folders overlap (nested, or
+/// the same folder through a symlink). Folders that can't be listed are skipped; the settings
+/// window shows their state.
+pub fn list_replays(dirs: &[ReplayDir]) -> Vec<FoundReplay> {
+    let mut visited = HashSet::new();
+    let mut found = Vec::new();
+    // Recursive folders first: a non-recursive folder inside one is then already listed, while
+    // the other order would mark it visited and hide its subfolders from the recursive walk.
+    let ordered = dirs
+        .iter()
+        .filter(|d| d.recursive)
+        .chain(dirs.iter().filter(|d| !d.recursive));
+    for dir in ordered {
+        let _ = walk(&dir.path, dir.recursive, &mut visited, &mut |p, meta| {
+            found.push(FoundReplay {
+                path: p.to_path_buf(),
+                size: meta.len(),
+                mtime_ms: mtime_ms(meta),
+            });
+        });
+    }
+    found
 }
 
 /// Count the replays in a configured folder and say what state it's in.
@@ -198,5 +255,57 @@ mod tests {
                 }
             );
         }
+    }
+
+    #[test]
+    fn list_replays_lists_overlapping_folders_once() {
+        let t = tempfile::tempdir().unwrap();
+        let r = t.path();
+        touch(&r.join("a.slp"));
+        touch(&r.join("sub/b.slp"));
+        touch(&r.join("sub/deeper/c.slp"));
+        let dir = |p: PathBuf, recursive| ReplayDir { path: p, recursive };
+        // The nested non-recursive folder comes first in the settings: its subfolder must still
+        // be found through the recursive parent.
+        let dirs = [
+            dir(r.join("sub"), false),
+            dir(r.to_path_buf(), true),
+            dir(r.to_path_buf(), true),
+        ];
+        let mut names: Vec<_> = list_replays(&dirs)
+            .into_iter()
+            .map(|f| {
+                f.path
+                    .strip_prefix(r)
+                    .unwrap()
+                    .to_string_lossy()
+                    .replace('\\', "/")
+            })
+            .collect();
+        names.sort();
+        assert_eq!(names, ["a.slp", "sub/b.slp", "sub/deeper/c.slp"]);
+        let one = &list_replays(&[dir(r.join("sub"), false)])[0];
+        assert_eq!(one.size, 0);
+        assert!(one.mtime_ms > 1_600_000_000_000);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn list_replays_dedupes_symlinked_folders() {
+        let t = tempfile::tempdir().unwrap();
+        let r = t.path();
+        touch(&r.join("real/a.slp"));
+        std::os::unix::fs::symlink(r.join("real"), r.join("link")).unwrap();
+        let dirs = [
+            ReplayDir {
+                path: r.join("real"),
+                recursive: true,
+            },
+            ReplayDir {
+                path: r.join("link"),
+                recursive: true,
+            },
+        ];
+        assert_eq!(list_replays(&dirs).len(), 1);
     }
 }

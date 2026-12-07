@@ -46,7 +46,7 @@ It is written so that independent agents can each pick up one step, finish it, a
 | R2  | Research: 2D renderer assets (animations, stages) | — | todo |
 | R3  | Research: player take-over approaches | — | todo |
 | 1.1 | Replay directories settings UI | 0.2 | done |
-| 1.2 | Replay indexer (thread pool + cache + file watching) | 0.2, 0.4 | todo |
+| 1.2 | Replay indexer (thread pool + cache + file watching) | 0.2, 0.4 | done |
 | 1.3 | Replay browser list (players, result, stock diff, filters) | 1.1, 1.2 | todo |
 | 1.4 | Replay details panel (full stats) | 1.3, 5.0, 5.1 (soft) | todo |
 | 2.1 | Playback controller (frame clock, speed, commands) | 0.2 | todo |
@@ -120,6 +120,7 @@ but they aren't tested), live spectating of games in progress.
 | 2026-12-07 | ~~Electron + TypeScript + React + Vite~~ (Tauri measured and rejected, see [R0](docs/research/R0-desktop-framework.md)) | **Superseded the same day by the next row.** R0 only compared two ways of shipping a web page, and was measured on a different machine |
 | 2026-12-07 | **Rust native: eframe/egui (glow) + libmpv (render API) + peppi**, one Cargo workspace (see [R0b](docs/research/R0b-rust-native-desktop.md)) | Measured on the main machine (Hyprland/Wayland, NVIDIA): frame-exact seeks 20/20 (~20 ms), ±1 frame steps 60/60, playback with a heavy overlay showed every frame; Chromium also passed, so video was a tie. Native wins on: no browser in the app, files played straight from disk, no timer quirks, small app, one language. Costs accepted: port slippi-js stats to Rust (5.0), a lenient replay reader because peppi rejects ~2.8 % of real replays that slippi-js reads (0.4), hand-built UI widgets |
 | 2026-12-07 | Lenient replay reading **without forking peppi**: `crates/replay` pre-scans the event stream with peppi's own rules (event sizes, frame-id and port checks), cuts damaged replays after the last complete frame, and gives peppi a repaired copy | Same result as a fork (every replay readable, no panics) with stock peppi 2.1.2; nothing to maintain or upstream. On the owner's 25,941 replays: 0 unreadable (was 730) |
+| 2026-12-07 | Library index reads only each replay's **start and last ~16 KB** (Game Start, Game End, metadata, last frame's post-frame updates); damaged files get the full lenient read. Content hashes are computed lazily (4.1) | Winner and stock difference need the final stocks, which header-only reads lack; reading whole files means 68 GB for the owner's library. 32k replays index in 2.3 s warm, cached start 0.14 s |
 | 2026-12-07 | Step backwards with an **exact seek to frame N−1**, never mpv's `frame-back-step` | `frame-back-step` stalled on 6/30 back-steps in R0b; exact seeks were 100 % exact and fast |
 | 2026-12-07 | **Take-over is staged**: research first, then the simplest working approach (savestate / TM CE), then optionally a patched playback Dolphin | Smooth take-over probably needs C++/ASM changes to Slippi; it shouldn't block the rest of the app |
 | 2026-12-07 | Session files reference replays by **path + content hash**, never by path alone | Lets missing replays be relinked, and keeps portable sessions possible later |
@@ -358,16 +359,18 @@ Goal: at frame N of a replay, hand control of port X to a real controller with t
 ### 1.2 Replay indexer
 - **Touches:** `crates/indexer/`, `crates/core/src/types.rs` (`ReplaySummary`)
 - **Do:**
-  - [ ] Scan the configured directories for `*.slp`; parse header-only with `crates/replay` on a `rayon` pool so the UI never blocks (R0b: ~26k replays in under 1 s warm).
-  - [ ] `ReplaySummary`: path, size, mtime, date played, stage, duration, players (port,
+  - [x] Scan the configured directories for `*.slp`; parse header-only with `crates/replay` on a `rayon` pool so the UI never blocks (R0b: ~26k replays in under 1 s warm).
+  - [x] `ReplaySummary`: path, size, mtime, date played, stage, duration, players (port,
         character, color, display name, connect code, tag), **winner**, **stock difference**,
         end method (KO/time/LRAS + who quit), replay version, ranked/unranked/direct if available.
         Winner: use `gameEnd` placements when present; otherwise the LRAS initiator loses; otherwise
         compare last-frame stocks and percent.
-  - [ ] Cache in SQLite (`rusqlite` with the `bundled` feature) keyed by path + size + mtime;
-        only re-parse changed files. Store the slp content hash for session references.
-  - [ ] Watch directories (`notify`) for new or removed files; push `Event`s to the UI.
-  - [ ] Truncated files show up as playable but flagged "incomplete"; truly unreadable files as "unreadable", never as crashes.
+  - [x] Cache in SQLite (`rusqlite` with the `bundled` feature) keyed by path + size + mtime;
+        only re-parse changed files. ~~Store the slp content hash for session references.~~ Moved to
+        4.1: hashing needs the whole file (68 GB for the owner's library), so it's computed when a
+        session first references a replay.
+  - [x] Watch directories (`notify`) for new or removed files; push `Event`s to the UI.
+  - [x] Truncated files show up as playable but flagged "incomplete"; truly unreadable files as "unreadable", never as crashes.
 - **Done when:** first-time indexing of 25,000 replays doesn't freeze the UI and progress is
   shown; a second launch loads in under 2 s from cache; unit tests run on the fixtures.
 
@@ -546,6 +549,8 @@ Goal: at frame N of a replay, hand control of port X to a real controller with t
 - **Touches:** `crates/core/src/session/` (schema, migrations, I/O), `crates/app/src/session/`
 - **Do:**
   - [ ] `SessionFile` (see §4) via serde; `schema_version` plus migrations on `serde_json::Value` from day one.
+  - [ ] Compute a replay's SHA-256 for `ReplayRef` when a session first references it (moved here from 1.2),
+        on a background thread; cache it (e.g. a `sha256` column in the indexer's cache, keyed by path + size + mtime).
   - [ ] Extension `.svrsession` (JSON); Save / Save As / Open; recent sessions list on the Library tab.
   - [ ] A session holds 1..N tabs; "save just this tab as a session" is also possible.
   - [ ] Autosave to an app-data recovery file every 30 s and on close; offer recovery after a crash.
@@ -820,3 +825,35 @@ _(Append here: gotchas, deviations from the plan, things the next agent must kno
   - Verified in the app with a scratch `HOME`: first run opens the window with the suggestion; counts,
     "folder not found" and "not a folder" show correctly. The native picker itself was not clicked in
     testing (it would take focus); it runs on its own thread so it can't block the UI.
+- **2026-12-07 · 1.2** — `crates/indexer` (`svr-indexer`), run by the app on the `svc-index` thread.
+  - `svr_replay::read_overview(path)` (new): summary plus last complete frame and each player's stocks and
+    percent. Sound files: peppi's start/end read plus the last 16 KB (`… post-frame updates, Frame Bookend,
+    Game End`, every step checked). Damaged, unfinished or pre-3.0 files: the full lenient scan, which now
+    records the end state at each bookend.
+  - `summary.rs`: `ReplaySummary` (core `types.rs`: `LibraryEntry`, `ReplaySummary`, `PlayerSummary`,
+    `GameEndKind`, `MatchMode`, `DamageKind`). Winners follow slippi-js 9.1.3 `getWinners` exactly (tested
+    against it), plus two extensions where slippi-js gives none: KO without placements (< 3.13) and files
+    without a Game End use the last frame (an unfinished game shows who was ahead). Stock difference =
+    winning side's stocks − best other side's (negative after an LRAS while behind).
+  - **Mid-file corruption isn't detected by the index**: the fast path doesn't walk the frames, so such
+    a replay shows its real result and length and is flagged `Corrupt` only when opened (`read_frames`).
+    Truncated/unfinished files are flagged in the list (`damaged: Truncated`).
+  - Cache: `<cache dir>/slippi-vod-review/library.sqlite3` (`~/.cache` on Linux), JSON per row, `PRAGMA
+    user_version` = `cache::CACHE_VERSION`. **Bump `CACHE_VERSION` whenever `ReplaySummary` or the summary
+    logic changes**; the cache is then rebuilt. Rows of folders that are no longer configured are kept
+    (re-adding is instant); files of a folder that is missing right now (unplugged drive) are not dropped.
+  - Messages: `IndexCommand::{SetDirs, Rescan}`, `IndexEvent::{Reset, Upserted, Removed, Progress, Warning}`.
+    The settings service sends `SetDirs` itself when the folder list changes. `Reset` comes at the start of
+    each scan with all cached entries, then `Upserted` batches of 256 with `Progress`; a new command
+    interrupts a scan between batches.
+  - Watching (`notify` 9): a file is read once it has been quiet for 1.5 s (Slippi writes during the whole
+    game). Created/removed/renamed folders trigger a rescan that only sends what changed.
+  - The app keeps the library in `library::Library` (`entries`, `progress`, `generation` for 1.3's cached
+    sorting); the top bar shows the count, incomplete/unreadable counts and progress.
+  - Measured: owner's library + friends' replays (32,152 files): first index 2.3 s (warm OS cache; cold disk
+    takes longer but the UI stays live), cached start 0.14 s, 0 unreadable. In the app the video kept
+    playing while indexing.
+  - Dev tools: `cargo run --release -p svr-indexer --example index_dir -- <cache> <folder>...`,
+    `cargo run --release -p svr-replay --example overview_dir -- <folder>`.
+  - The app can no longer be cross-checked for Windows from Linux (`rusqlite`'s bundled SQLite and peppi's
+    C deps need MSVC); CI's Windows job covers it.
