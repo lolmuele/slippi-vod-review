@@ -20,6 +20,8 @@ svr-takeover = { path = "crates/takeover" }
 
 eframe = { version = "0.38.0", default-features = false, features = ["glow", "wayland", "x11", "default_fonts"] }
 libmpv2 = "7.0.1"
+peppi = "2.1.2"
+rayon = "1.12"
 crossbeam-channel = "0.5"
 directories = "6"
 serde = { version = "1", features = ["derive"] }

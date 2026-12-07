@@ -39,7 +39,7 @@ It is written so that independent agents can each pick up one step, finish it, a
 | 0.1 | Project scaffold (Rust workspace, eframe/egui + libmpv, clippy, tests, CI) | — | done (CI not run yet, see notes) |
 | 0.2 | Core types, UI ⇄ service message contract, settings store | 0.1 | done |
 | 0.3 | Test fixtures (sample replays) | 0.1 | done |
-| 0.4 | Replay reader: peppi + lenient fallback for truncated/corrupt replays | 0.1, 0.3 | todo |
+| 0.4 | Replay reader: peppi + lenient fallback for truncated/corrupt replays | 0.1, 0.3 | done |
 | R0  | Research: Electron vs Tauri, measured ([report](docs/research/R0-desktop-framework.md)); superseded by R0b | — | done |
 | R0b | Research: Rust native (egui + libmpv) video vs Chromium, peppi on a real library, on the main machine ([report](docs/research/R0b-rust-native-desktop.md)) | — | done |
 | R1  | Research: driving Slippi playback Dolphin + frame dumping | — | todo |
@@ -119,6 +119,7 @@ but they aren't tested), live spectating of games in progress.
 | 2026-12-07 | **Hybrid rendering**: a built-in 2D renderer (instant, fully controllable) plus optional "HQ" video pre-rendered through Slippi playback Dolphin, both driven by the same frame clock | Slippi Dolphin is hard to control from outside (frame step, overlays, binding markers); pure 2D doesn't look like the real game |
 | 2026-12-07 | ~~Electron + TypeScript + React + Vite~~ (Tauri measured and rejected, see [R0](docs/research/R0-desktop-framework.md)) | **Superseded the same day by the next row.** R0 only compared two ways of shipping a web page, and was measured on a different machine |
 | 2026-12-07 | **Rust native: eframe/egui (glow) + libmpv (render API) + peppi**, one Cargo workspace (see [R0b](docs/research/R0b-rust-native-desktop.md)) | Measured on the main machine (Hyprland/Wayland, NVIDIA): frame-exact seeks 20/20 (~20 ms), ±1 frame steps 60/60, playback with a heavy overlay showed every frame; Chromium also passed, so video was a tie. Native wins on: no browser in the app, files played straight from disk, no timer quirks, small app, one language. Costs accepted: port slippi-js stats to Rust (5.0), a lenient replay reader because peppi rejects ~2.8 % of real replays that slippi-js reads (0.4), hand-built UI widgets |
+| 2026-12-07 | Lenient replay reading **without forking peppi**: `crates/replay` pre-scans the event stream with peppi's own rules (event sizes, frame-id and port checks), cuts damaged replays after the last complete frame, and gives peppi a repaired copy | Same result as a fork (every replay readable, no panics) with stock peppi 2.1.2; nothing to maintain or upstream. On the owner's 25,941 replays: 0 unreadable (was 730) |
 | 2026-12-07 | Step backwards with an **exact seek to frame N−1**, never mpv's `frame-back-step` | `frame-back-step` stalled on 6/30 back-steps in R0b; exact seeks were 100 % exact and fast |
 | 2026-12-07 | **Take-over is staged**: research first, then the simplest working approach (savestate / TM CE), then optionally a patched playback Dolphin | Smooth take-over probably needs C++/ASM changes to Slippi; it shouldn't block the rest of the app |
 | 2026-12-07 | Session files reference replays by **path + content hash**, never by path alone | Lets missing replays be relinked, and keeps portable sessions possible later |
@@ -272,13 +273,14 @@ All of these derive `Serialize, Deserialize` (serde, `#[serde(tag = "kind")]` fo
   bytes mid-file, 23 that **panic** inside peppi, 5 with game-end methods 4/9 that peppi rejects.
   slippi-js read all 730 (up to the damage).
 - **Do:**
-  - [ ] Wrap peppi: `read_summary(path)` (header-only, `skip_frames`) and `read_frames(path)` (full).
-  - [ ] Every call under `std::panic::catch_unwind`; a panic becomes an error, never a crash.
-  - [ ] Lenient mode: on EOF or an unknown event, stop and return the frames parsed so far, flagged
-        `truncated: true`; accept unknown game-end methods as `Unknown(u8)`. Implement as a small
-        patch to peppi (MIT) via `[patch.crates-io]` to a fork, and offer it upstream.
-  - [ ] Expose frame data as column arrays (peppi's arrow layout) for the 2D renderer and analysis.
-  - [ ] Regression test: on the fixtures, frame counts match slippi-js (`getFrames()`), including the broken ones.
+  - [x] Wrap peppi: `read_summary(path)` (header-only, `skip_frames`) and `read_frames(path)` (full).
+  - [x] Every call under `std::panic::catch_unwind`; a panic becomes an error, never a crash.
+  - [x] Lenient mode: on EOF or an unknown event, stop and return the frames parsed so far, flagged
+        `truncated: true`; accept unknown game-end methods as `Unknown(u8)`. ~~Implement as a small
+        patch to peppi (MIT) via `[patch.crates-io]` to a fork, and offer it upstream.~~ Done without a
+        fork: a pre-scan repairs the bytes before peppi sees them (see the decision log).
+  - [x] Expose frame data as column arrays (peppi's arrow layout) for the 2D renderer and analysis.
+  - [x] Regression test: on the fixtures, frame counts match slippi-js (`getFrames()`), including the broken ones.
 - **Done when:** all fixtures parse, none panic, and the counts match slippi-js. Optional dev check:
   `docs/research/R0b-rust-native-test/peppi-check` over a real replay folder reports ≈ 0 unreadable files.
 
@@ -777,4 +779,25 @@ _(Append here: gotchas, deviations from the plan, things the next agent must kno
   - First run prefills replay folders (`rootSlpPath` + `extraSlpPaths`) and the ISO from Slippi Launcher's
     `Settings` file; it never reads the Launcher's `accounts` section.
   - The UI shows the replay folder count and any service warning in the top bar (placeholder until 1.1).
+- **2026-12-07 · 0.4** — `crates/replay` (`svr-replay`): `read_summary(path)`, `read_frames(path)`,
+  `read_frames_from_bytes`. Re-exports `peppi` so consumers use the same version.
+  - `scan.rs` walks the raw stream before peppi does and checks what peppi `assert`s on (frame ids vs the
+    open frame, used ports, ICs follower flag, splitter size, version-gated events). A damaged replay is cut
+    after its last complete frame (Frame Bookend) and parsed from a repaired copy; `report.damage` says
+    `Truncated` or `Corrupt { at_byte, reason }`. Unknown game-end methods become `EndMethod::Unknown(n)`.
+    `catch_unwind` remains around every peppi call as a last resort.
+  - **Rollbacks:** `Replay::frames` keeps peppi's rows (including rolled-back ones); always go through
+    `Replay::row(frame)`, which maps each frame index to its last row like slippi-js. `frame_count()`,
+    `first_frame()`, `last_frame()` count distinct frames.
+  - Frames match slippi-js's *complete* frames on every fixture (`completeFrames` / `lastCompleteFrame` in
+    `test/fixtures/expected/slippi-js-summary.json`). Deliberate difference: slippi-js also lists the partial
+    frame at a damage point and garbage frame numbers; we drop both.
+  - `read_summary` reads only the start and end of a sound file (`report.frames_checked == false`). If a
+    replay's middle is corrupt but its Game End is intact, the summary has the real result while
+    `read_frames` (like slippi-js) has `end: None`. 1.2 can use the summary's result for the list.
+  - Dev check: `cargo run --release -p svr-replay --example check_dir -- <folder>`. Owner's library
+    (25,941 replays): summaries in 0.9 s, full reads in 15.2 s, **0 unreadable** (462 truncated and 264
+    corrupt ones are read up to the damage).
+  - peppi pulls in `lz4-sys`/`zstd-sys` (C, via arrow2); they need a C compiler (MSVC on Windows) and can't be
+    cross-checked from Linux.
 
