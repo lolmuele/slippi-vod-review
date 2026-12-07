@@ -36,7 +36,7 @@ It is written so that independent agents can each pick up one step, finish it, a
 
 | ID  | Step | Depends on | Status |
 |-----|------|------------|--------|
-| 0.1 | Project scaffold (Rust workspace, eframe/egui + libmpv, clippy, tests, CI) | — | in progress |
+| 0.1 | Project scaffold (Rust workspace, eframe/egui + libmpv, clippy, tests, CI) | — | done (CI not run yet, see notes) |
 | 0.2 | Core types, UI ⇄ service message contract, settings store | 0.1 | todo |
 | 0.3 | Test fixtures (sample replays) | 0.1 | todo |
 | 0.4 | Replay reader: peppi + lenient fallback for truncated/corrupt replays | 0.1, 0.3 | todo |
@@ -222,16 +222,16 @@ All of these derive `Serialize, Deserialize` (serde, `#[serde(tag = "kind")]` fo
 - **Goal:** an empty app that starts on Linux and Windows, with tooling that every later step relies on.
 - **Touches:** repo root (`Cargo.toml` workspace, `rust-toolchain.toml`, `.cargo/`), `crates/*/` skeletons, `crates/app/src/main.rs`, `.github/workflows/`
 - **Do:**
-  - [ ] Cargo workspace with the crates from §4 (empty libs). `eframe` with the **glow** backend
+  - [x] Cargo workspace with the crates from §4 (empty libs). `eframe` with the **glow** backend
         (libmpv's render API needs OpenGL), `libmpv2` in `app`.
-  - [ ] Show a test video through libmpv in the window, reusing the R0b spike's FBO → egui texture code,
+  - [x] Show a test video through libmpv in the window, reusing the R0b spike's FBO → egui texture code,
         so the hardest integration is proven in CI-built code from day one.
-  - [ ] `rustfmt`, `clippy` (`-D warnings`), `cargo test`; `#![forbid(unsafe_code)]` in every crate
+  - [x] `rustfmt`, `clippy` (`-D warnings`), `cargo test`; `#![forbid(unsafe_code)]` in every crate
         except the libmpv glue module.
-  - [ ] GitHub Actions CI: fmt + clippy + test on `ubuntu-latest` (install `libmpv-dev`) and
+  - [x] GitHub Actions CI: fmt + clippy + test on `ubuntu-latest` (install `libmpv-dev`) and
         `windows-latest` (download a pinned libmpv dev build, e.g. shinchiro's `mpv-dev-x86_64`, for
         `mpv.lib` + `libmpv-2.dll`).
-  - [ ] Pick and add a LICENSE. Note: distributed libmpv/ffmpeg builds are usually GPL, and R2 may
+  - [x] Pick and add a LICENSE. Note: distributed libmpv/ffmpeg builds are usually GPL, and R2 may
         reuse GPL data, so GPL-3.0 is the likely choice.
 - **Done when:** `cargo run -p app` opens a window showing "slippi-vod-review" and a test video on both OSes; CI is green.
 
@@ -735,3 +735,22 @@ _(Append here: gotchas, deviations from the plan, things the next agent must kno
   - peppi panics on some corrupt replays: always go through `crates/replay` (0.4), never call peppi directly.
   - Hyprland 0.57 uses a Lua config: `hyprctl dispatch exec "[workspace 2 silent] …"` no longer parses,
     so placing test windows on a given monitor needs the new syntax.
+- **2026-12-07 · 0.1** — Scaffold done.
+  - Package names are `svr-core`, `svr-replay`, `svr-analysis`, `svr-indexer`, `svr-dolphin`, `svr-takeover`
+    (directories as in §4; a package called `core` would shadow Rust's `core`). The app package is `app`,
+    its binary `slippi-vod-review`.
+  - `unsafe` is forbidden in every library crate; `app` has `#![deny(unsafe_code)]` and only
+    `viewer/sources/video/mpv_gl.rs` allows it (a crate-level `forbid` can't be relaxed per module).
+  - The video glue (`MpvGl`) owns `Mpv` through a raw pointer and drops the render context first, so
+    nothing is leaked. Its texture is registered with egui once; when the video size changes only the
+    texture storage is reallocated. It must be dropped with the GL context current (`App::on_exit`).
+  - Clippy warns on `unwrap`/`expect` outside tests (workspace lints), enforcing the AGENTS.md rule.
+  - `cargo run -p app -- --smoke-test` checks the libmpv → GL → egui path on real pixels (passes on
+    the main machine: nvdec, Hyprland, NVIDIA). Without a GPU/display it can't run in CI.
+  - **CI has not run yet:** GitHub Actions shows no runs for this repo (probably disabled in the repo's
+    Settings → Actions; only the owner can change that). Locally verified instead: fmt, clippy and
+    test on Linux, and clippy for `x86_64-pc-windows-msvc` (compile only, not linked). The Windows
+    job builds `mpv.lib` from `libmpv-2.dll`'s exports, since shinchiro's archive has no `.def`; that
+    script is untested until Actions runs.
+  - Open a test window on another monitor without stealing focus (Hyprland 0.57):
+    `hyprctl dispatch "hl.dsp.exec_cmd('<cmd>', { workspace = '2 silent', no_initial_focus = true })"`.
