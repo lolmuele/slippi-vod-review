@@ -5,8 +5,24 @@ from several folders, scrub frame by frame, draw on the replay, set markers that
 drawings, auto-mark game events (stocks taken, long punishes, edgeguards, …), save prepared review
 sessions, and take over a player's position to show the options they had.
 
-**Status:** planning. See [plan.md](plan.md) for the step-by-step implementation plan, and
+**Status:** early development. See [plan.md](plan.md) for the step-by-step implementation plan, and
 [AGENTS.md](AGENTS.md) for how contributors (human or AI) pick up work.
+
+## Building
+
+Rust (the version in `rust-toolchain.toml`) and libmpv are needed:
+
+- **Linux:** install libmpv's development package (`libmpv-dev` on Debian/Ubuntu, `mpv` on Arch).
+- **Windows (MSVC):** download a libmpv dev build (e.g. shinchiro's `mpv-dev-x86_64-*.7z`), create
+  `mpv.lib` from `libmpv-2.dll` (see `.github/workflows/ci.yml`), add its folder to `LIB` and `PATH`.
+
+```sh
+cargo run -p app                    # opens the app (currently plays test/media/test-pattern.mp4)
+cargo run -p app -- --smoke-test    # renders 30 video frames, checks the pixels, exits 0/1
+cargo fmt --check && cargo clippy --all-targets -- -D warnings && cargo test
+```
+
+Licensed under the GNU GPL v3 or later (see [LICENSE](LICENSE)).
 
 Requires a Melee NTSC 1.02 ISO and Slippi (Launcher / playback Dolphin) for the HQ video and
 take-over features. Neither is included.

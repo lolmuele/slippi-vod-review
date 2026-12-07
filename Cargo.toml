@@ -1,0 +1,34 @@
+[workspace]
+resolver = "3"
+members = ["crates/*"]
+# The research spikes under docs/ are standalone crates with their own lockfiles.
+exclude = ["docs"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.99"
+license = "GPL-3.0-or-later"
+
+[workspace.dependencies]
+svr-core = { path = "crates/core" }
+svr-replay = { path = "crates/replay" }
+svr-analysis = { path = "crates/analysis" }
+svr-indexer = { path = "crates/indexer" }
+svr-dolphin = { path = "crates/dolphin" }
+svr-takeover = { path = "crates/takeover" }
+
+eframe = { version = "0.38.0", default-features = false, features = ["glow", "wayland", "x11", "default_fonts"] }
+libmpv2 = "7.0.1"
+
+[workspace.lints.rust]
+unsafe_op_in_unsafe_fn = "deny"
+
+[workspace.lints.clippy]
+# AGENTS.md: no unwrap()/expect() on data from files or the network outside tests.
+unwrap_used = "warn"
+expect_used = "warn"
+
+[profile.dev.package."*"]
+# Dependencies (egui, image decoding, later peppi/arrow) are much faster optimised; our code stays debuggable.
+opt-level = 2

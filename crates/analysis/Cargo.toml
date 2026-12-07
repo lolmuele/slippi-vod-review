@@ -1,0 +1,13 @@
+[package]
+name = "svr-analysis"
+description = "Pure game analysis: stats (plan step 5.0) and event detection (plan step 5.1)."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+
+[lints]
+workspace = true

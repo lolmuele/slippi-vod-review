@@ -36,7 +36,7 @@ It is written so that independent agents can each pick up one step, finish it, a
 
 | ID  | Step | Depends on | Status |
 |-----|------|------------|--------|
-| 0.1 | Project scaffold (Rust workspace, eframe/egui + libmpv, clippy, tests, CI) | — | todo |
+| 0.1 | Project scaffold (Rust workspace, eframe/egui + libmpv, clippy, tests, CI) | — | in progress |
 | 0.2 | Core types, UI ⇄ service message contract, settings store | 0.1 | todo |
 | 0.3 | Test fixtures (sample replays) | 0.1 | todo |
 | 0.4 | Replay reader: peppi + lenient fallback for truncated/corrupt replays | 0.1, 0.3 | todo |
