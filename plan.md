@@ -38,7 +38,7 @@ It is written so that independent agents can each pick up one step, finish it, a
 |-----|------|------------|--------|
 | 0.1 | Project scaffold (Rust workspace, eframe/egui + libmpv, clippy, tests, CI) | — | done (CI not run yet, see notes) |
 | 0.2 | Core types, UI ⇄ service message contract, settings store | 0.1 | todo |
-| 0.3 | Test fixtures (sample replays) | 0.1 | todo |
+| 0.3 | Test fixtures (sample replays) | 0.1 | done |
 | 0.4 | Replay reader: peppi + lenient fallback for truncated/corrupt replays | 0.1, 0.3 | todo |
 | R0  | Research: Electron vs Tauri, measured ([report](docs/research/R0-desktop-framework.md)); superseded by R0b | — | done |
 | R0b | Research: Rust native (egui + libmpv) video vs Chromium, peppi on a real library, on the main machine ([report](docs/research/R0b-rust-native-desktop.md)) | — | done |
@@ -254,13 +254,13 @@ All of these derive `Serialize, Deserialize` (serde, `#[serde(tag = "kind")]` fo
 - **Goal:** realistic replays for tests.
 - **Touches:** `test/fixtures/`, `test/fixtures/README.md`
 - **Do:**
-  - [ ] Collect about 6–10 `.slp` files covering: a normal stocked game, an LRAS quit, a timeout,
+  - [x] Collect about 6–10 `.slp` files covering: a normal stocked game, an LRAS quit, a timeout,
         doubles (to make sure it doesn't crash, even if unsupported), an old replay version (< 3.0),
         a new replay version, and various stages and characters. **Ask the repo owner to supply
         them**; don't download random people's replays.
-  - [ ] README listing each file and what it's good for (e.g. "edgeguard at frame 5310").
-  - [ ] Keep the total size small (< 20 MB); large personal sets go in a gitignored `test/fixtures/local/`.
-  - [ ] Include at least one replay of each failure class from R0b (truncated / unfinished,
+  - [x] README listing each file and what it's good for (e.g. "edgeguard at frame 5310").
+  - [x] Keep the total size small (< 20 MB); large personal sets go in a gitignored `test/fixtures/local/`.
+  - [x] Include at least one replay of each failure class from R0b (truncated / unfinished,
         corrupt bytes mid-file, unknown game-end method), so 0.4 has test cases.
 - **Done when:** fixtures are committed and documented.
 
@@ -754,3 +754,13 @@ _(Append here: gotchas, deviations from the plan, things the next agent must kno
     script is untested until Actions runs.
   - Open a test window on another monitor without stealing focus (Hyprland 0.57):
     `hyprctl dispatch "hl.dsp.exec_cmd('<cmd>', { workspace = '2 silent', no_initial_focus = true })"`.
+- **2026-12-07 · 0.3** — 9 fixtures (16 MB) from the owner's folder, **anonymized** because the repo is
+  public (owner's choice): `test/fixtures/tools/anonymize_slp.py` replaces names, connect codes, user IDs
+  and nametags in the Game Start event and the metadata and verifies nothing is left. Use it for every
+  new fixture. There is **no replay older than 3.0** (the owner's library is 3.19–3.20 only); listed as a gap.
+  - `test/fixtures/expected/slippi-js-summary.json` holds what slippi-js reads per fixture (generator:
+    `test/fixtures/tools/slippi_js_summary.mjs`); step 0.4 compares against it.
+  - **For 0.4:** peppi's frame arrays include **rollback re-sends** on netplay replays (timeout fixture:
+    peppi 29,278 frames vs slippi-js 28,924 = frames −123…28800). slippi-js keeps the last version of
+    each frame index. `crates/replay` must do the same (dedupe by frame index, last one wins) before
+    the counts can match, and every consumer must see one frame per index.
