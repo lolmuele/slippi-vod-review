@@ -50,7 +50,7 @@ It is written so that independent agents can each pick up one step, finish it, a
 | 1.3 | Replay browser list (players, result, stock diff, filters) | 1.1, 1.2 | done |
 | 1.4 | Replay details panel (full stats) | 1.3, 5.0, 5.1 (soft) | todo |
 | 2.1 | Playback controller (frame clock, speed, commands) | 0.2 | done |
-| 2.2 | 2D renderer v1 (shapes-based) | 0.2, 0.4, R2 (soft) | todo |
+| 2.2 | 2D renderer v1 (shapes-based) | 0.2, 0.4, R2 (soft) | done |
 | 2.3 | Viewer tab shell + transport controls | 2.1, 2.2 | todo |
 | 2.4 | Keybinding system | 2.1 | todo |
 | 2.5 | Timeline (scrubber, zoom, tracks framework) | 2.1 | todo |
@@ -126,6 +126,7 @@ but they aren't tested), live spectating of games in progress.
 | 2026-12-07 | **Take-over is staged**: research first, then the simplest working approach (savestate / TM CE), then optionally a patched playback Dolphin | Smooth take-over probably needs C++/ASM changes to Slippi; it shouldn't block the rest of the app |
 | 2026-12-07 | Session files reference replays by **path + content hash**, never by path alone | Lets missing replays be relinked, and keeps portable sessions possible later |
 | 2026-12-07 | Internal time unit is the **Slippi frame index** (integer, starts at −123) everywhere: markers, events, drawings, video sync | One unit, no float drift; matches peppi and slippi-js |
+| 2026-12-07 | 2D renderer v1 draws **shapes only** (port-coloured bodies, measured stage geometry), and its camera and picture are a **pure function of the frame** (follow camera = players' box averaged over the last 20 frames) | No assets or licences needed before R2; seeking is as cheap as playing and gives exactly the picture playback would |
 
 ---
 
@@ -421,12 +422,14 @@ Goal: at frame N of a replay, hand control of port X to a real controller with t
 ### 2.2 2D renderer v1
 - **Touches:** `crates/app/src/viewer/sources/twod/`
 - **Do:**
-  - [ ] egui `Painter` (meshes for anything heavy). Draw the stage geometry, both players (ECB
+  - [x] egui `Painter` (meshes for anything heavy). Draw the stage geometry, both players (ECB
         diamond or the approach R2 recommends, colored by port/costume), facing direction, shield
         bubble, invincibility/intangibility tint, and projectiles/items if cheap.
-  - [ ] HUD: percent, stocks, current action-state name (toggle), frame counter.
-  - [ ] Fixed camera that frames the whole stage, plus an optional "follow" camera.
-  - [ ] Implements the source adapter from 2.1. Frame data is loaded once per replay on a
+        _Replays carry no ECB, so players are port-coloured ellipses sized per character (R2 hadn't run);
+        items are dots in the owner's colour._
+  - [x] HUD: percent, stocks, current action-state name (toggle), frame counter.
+  - [x] Fixed camera that frames the whole stage, plus an optional "follow" camera.
+  - [x] Implements the source adapter from 2.1. Frame data is loaded once per replay on a
         background thread (`crates/replay::read_frames`, column arrays).
 - **Done when:** every fixture plays at 60 fps at 1×, and seeking anywhere is instant.
 
@@ -903,3 +906,36 @@ _(Append here: gotchas, deviations from the plan, things the next agent must kno
     waiting time is dropped, not caught up.
   - `FrameSource::render_frame` is called on every tick with the current frame (sources skip repeated frames);
     `on_seek` once after any jump, on the next tick. `set_last_frame` handles replays that grow while recorded.
+- **2026-12-07 · 2.2** — 2D renderer in `crates/app/src/viewer/sources/twod/` (`TwoDSource`, implements 2.1's `FrameSource`).
+  - `frames.rs`: `GameFrames::from_replay` copies what's drawn into one `PlayerState` per character per frame (Nana is
+    her own track, `follower: true`), items per frame, and FoD platform heights per frame. Gaps in damaged files
+    repeat the previous frame. `TwoDSource::open` runs `svr_replay::read_frames` + this on a `twod-load` thread and
+    wakes egui; `poll()` picks the result up. (A plain thread + channel, not a `msg.rs` service: the result is an
+    app-only type that `svr-core` can't name.) Release: the 8-minute fixture loads in 69 ms; the slowest frame
+    paints in 3 ms.
+  - peppi doesn't re-export arrow2, so columns are read with the `at!`/`opt_at!` macros in `frames.rs` (types
+    inferred) instead of adding an `arrow2` dependency.
+  - `stages.rs`: geometry of the 6 legal stages, **measured from replays** (where grounded players stand, ledge-hang
+    x) on the fixtures plus the owner's library; anything else gets a fallback without geometry (players only).
+    **Fountain of Dreams:** platform event `0` = right, `1` = left; the standing surface is exactly
+    `0.75 × event height + 1.125` (151 games), and every game starts at event heights 20 (left) and 28 (right).
+    Newer replays carry an empty FoD column on every stage, so FoD is detected by stage id. Not drawn yet:
+    Stadium transformations, Yoshi's sloped edges, Randall, Whispy.
+  - `camera.rs`: `Transform` (world → screen, uniform scale, letterboxed). `CameraMode::Follow` is computed from
+    the frame alone (no state), so seeking can't change the picture.
+  - `paint.rs`: players are ellipses sized per character (`body_height`, rough), with a facing nose. Crouch and
+    lying poses squash them, shield states draw a bubble scaled by shield health, intangible/invulnerable is a
+    pale tint, hitlag a white outline, and off-screen players an edge arrow. The HUD band at the bottom is
+    excluded from the world area, so it never covers a player. Action names live in core:
+    `svr_core::melee::action_state_name` (0–340, checked against libmelee's list; ≥ 341 are character
+    specials, shown as "special N"), and `external_character` maps the post-frame internal id (changes on
+    Zelda ⇄ Sheik) to the external one.
+  - **Until 2.3:** `twod/preview.rs` is a stand-in replay window (transport buttons, speed, slider, option checkboxes,
+    Space / `,` / `.`) driving a real `PlaybackController`. The library's Open action and `--replay <file>`
+    open it. 2.3 should replace it with the viewer tab and can delete it.
+  - Dev check without a display: `xvfb-run -a cargo run -p app -- --replay <slp> --frame <n> --screenshot out.ppm`
+    (with a scratch `HOME` so the settings and index cache aren't touched). Checked this way on FD, FoD, DL, BF and
+    PS fixtures, both cameras. Playback at 1× wasn't watched by eye on a real display (paint and tick costs are
+    far below a frame).
+  - Building on a machine with only the runtime `libmpv.so.2` (no `libmpv-dev`): `LIBRARY_PATH=<dir with a libmpv.so
+    symlink to libmpv.so.2>` makes the app link without installing anything.

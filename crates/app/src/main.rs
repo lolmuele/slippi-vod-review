@@ -1,9 +1,11 @@
 //! slippi-vod-review: a desktop app for reviewing Slippi replays with students.
 //!
-//! Usage: `slippi-vod-review [--video <file>] [--smoke-test]`
+//! Usage: `slippi-vod-review [--video <file>] [--smoke-test] [--replay <file.slp> [--frame <n>] [--screenshot <out.ppm>]]`
 //!
 //! The main view is the replay library. `--video` plays a video file in a test window (the
-//! libmpv path that HQ renders will use, 6.3). `--smoke-test` plays the video (by default the
+//! libmpv path that HQ renders will use, 6.3). `--replay` opens a replay in the 2D preview
+//! window (optionally at frame `n`); with `--screenshot` the app saves a screenshot of the
+//! window once that frame is drawn and exits (a dev check for the 2D renderer). `--smoke-test` plays the video (by default the
 //! test clip in `test/media/`) until 30 frames were rendered with real pixels, prints a
 //! summary and exits with 0 (or 1 after a 15 s timeout). It checks the libmpv → GL → egui path.
 
@@ -19,12 +21,14 @@ use library::Library;
 use library::browser::{Browser, BrowserAction};
 use library::settings::{ReplayDirsWindow, format_count};
 use services::{ServiceConfig, Services};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
+use svr_core::Frame;
 use svr_core::msg::{Command, Event, SettingsCommand, SettingsEvent};
 use svr_core::settings::Settings;
+use viewer::sources::twod::preview::ReplayPreview;
 use viewer::sources::video::{GetProcAddress, VideoPlayer};
 
 const APP_NAME: &str = "slippi-vod-review";
@@ -40,24 +44,47 @@ fn default_test_video() -> Option<PathBuf> {
 struct Args {
     video: Option<PathBuf>,
     smoke_test: bool,
+    replay: Option<PathBuf>,
+    frame: Option<Frame>,
+    screenshot: Option<PathBuf>,
 }
+
+const USAGE: &str = "usage: slippi-vod-review [--video <file>] [--smoke-test] [--replay <file.slp> [--frame <n>] [--screenshot <out.ppm>]]";
 
 fn parse_args() -> Result<Args, String> {
     let mut args = Args {
         video: None,
         smoke_test: false,
+        replay: None,
+        frame: None,
+        screenshot: None,
     };
     let mut it = std::env::args_os().skip(1);
     while let Some(a) = it.next() {
         match a.to_str() {
             Some("--video") => args.video = Some(it.next().ok_or("--video needs a path")?.into()),
             Some("--smoke-test") => args.smoke_test = true,
+            Some("--replay") => args.replay = Some(it.next().ok_or("--replay needs a path")?.into()),
+            Some("--frame") => {
+                let n = it.next().ok_or("--frame needs a number")?;
+                let n = n
+                    .to_str()
+                    .and_then(|n| n.parse().ok())
+                    .ok_or("--frame needs a number")?;
+                args.frame = Some(n);
+            }
+            Some("--screenshot") => {
+                args.screenshot = Some(it.next().ok_or("--screenshot needs a path")?.into())
+            }
             Some("-h" | "--help") => {
-                println!("usage: {APP_NAME} [--video <file>] [--smoke-test]");
+                println!("{USAGE}");
                 std::process::exit(0);
             }
             _ => return Err(format!("unknown argument {a:?} (try --help)")),
         }
+    }
+    if args.screenshot.is_some() && args.replay.is_none() {
+        return Err("--screenshot needs --replay".into());
     }
     if args.smoke_test && args.video.is_none() {
         args.video = default_test_video();
@@ -77,6 +104,16 @@ struct SmokeTest {
     good_frames: u64,
 }
 
+/// `--screenshot`: save the window once the preview shows the requested frame, then quit.
+struct ScreenshotJob {
+    path: PathBuf,
+    /// The frame to capture (`--frame`); any frame when `None`.
+    frame: Option<Frame>,
+    requested: bool,
+    started: Instant,
+    ok: Arc<AtomicBool>,
+}
+
 struct SvrApp {
     gpa: Option<GetProcAddress>,
     video: Option<PathBuf>,
@@ -91,6 +128,9 @@ struct SvrApp {
     browser: Browser,
     /// Short-lived message in the status bar.
     status: Option<String>,
+    /// Replay windows (2D renderer) until the viewer tabs exist (2.3 / 2.6).
+    previews: Vec<ReplayPreview>,
+    screenshot: Option<ScreenshotJob>,
 }
 
 impl SvrApp {
@@ -118,6 +158,51 @@ impl SvrApp {
                 }
             }
         }
+    }
+
+    fn open_preview(&mut self, ctx: &egui::Context, path: PathBuf, frame: Option<Frame>) {
+        if let Some(p) = self.previews.iter_mut().find(|p| p.path() == path) {
+            p.open = true;
+            return;
+        }
+        self.previews.push(ReplayPreview::new(path, ctx, frame));
+    }
+
+    fn check_screenshot(&mut self, ui: &egui::Ui) {
+        let Some(job) = &mut self.screenshot else { return };
+        let ctx = ui.ctx();
+        if job.requested {
+            return; // The callback saves the image and closes the window.
+        }
+        let preview = self.previews.first();
+        if let Some(e) = preview.and_then(ReplayPreview::error) {
+            eprintln!("screenshot failed: {e}");
+            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            return;
+        }
+        let shown = preview.and_then(ReplayPreview::shown_frame);
+        let ready = shown.is_some() && (job.frame.is_none() || shown == job.frame);
+        // Give the window a moment to settle (layout, fonts) before capturing.
+        if ready && job.started.elapsed() > Duration::from_millis(500) {
+            job.requested = true;
+            let (path, ok, close) = (job.path.clone(), job.ok.clone(), ctx.clone());
+            let callback = egui::ScreenshotCallback::new(move |image| {
+                match write_ppm(&path, &image) {
+                    Ok(()) => {
+                        println!("screenshot saved to {}", path.display());
+                        ok.store(true, Ordering::SeqCst);
+                    }
+                    Err(e) => eprintln!("couldn't save the screenshot: {e}"),
+                }
+                close.send_viewport_cmd(egui::ViewportCommand::Close);
+                close.request_repaint();
+            });
+            ctx.send_viewport_cmd(egui::ViewportCommand::Screenshot(callback));
+        } else if job.started.elapsed() > SMOKE_TIMEOUT {
+            eprintln!("screenshot failed: the replay wasn't shown after {SMOKE_TIMEOUT:?}");
+            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+        }
+        ctx.request_repaint();
     }
 
     fn start_player(&mut self, ui: &egui::Ui, frame: &mut eframe::Frame) {
@@ -284,14 +369,8 @@ impl eframe::App for SvrApp {
         egui::CentralPanel::default().show(ui, |ui| {
             for action in self.browser.show(ui, &self.library, self.settings.as_ref()) {
                 match action {
-                    BrowserAction::Open(path) => {
-                        let name = path
-                            .file_name()
-                            .map(|f| f.to_string_lossy().into_owned())
-                            .unwrap_or_default();
-                        // Viewer tabs come with steps 2.3 / 2.6.
-                        self.status = Some(format!("Opening {name}: the replay viewer isn't built yet"));
-                    }
+                    // A preview window until the viewer tabs exist (2.3 / 2.6).
+                    BrowserAction::Open(path) => self.open_preview(ui.ctx(), path, None),
                     BrowserAction::SaveSettings(s) => {
                         if let Some(services) = &self.services {
                             services.send(Command::Settings(SettingsCommand::Update(s)));
@@ -301,6 +380,11 @@ impl eframe::App for SvrApp {
                 }
             }
         });
+        for preview in &mut self.previews {
+            preview.show(ui.ctx());
+        }
+        self.previews.retain(|p| p.open);
+        self.check_screenshot(ui);
     }
 
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
@@ -326,6 +410,16 @@ fn main() -> std::process::ExitCode {
         passed: passed.clone(),
         good_frames: 0,
     });
+
+    let screenshot_ok = Arc::new(AtomicBool::new(false));
+    let screenshot = args.screenshot.clone().map(|path| ScreenshotJob {
+        path,
+        frame: args.frame,
+        requested: false,
+        started: Instant::now(),
+        ok: screenshot_ok.clone(),
+    });
+    let wants_screenshot = screenshot.is_some();
 
     let options = eframe::NativeOptions {
         // libmpv's render API needs OpenGL, so always use the glow renderer.
@@ -354,6 +448,11 @@ fn main() -> std::process::ExitCode {
             if let Some(s) = &services {
                 s.send(Command::Settings(SettingsCommand::Get));
             }
+            let previews = args
+                .replay
+                .map(|path| ReplayPreview::new(path, &cc.egui_ctx, args.frame))
+                .into_iter()
+                .collect();
             Ok(Box::new(SvrApp {
                 gpa: cc.get_proc_address.clone(),
                 video: args.video,
@@ -366,6 +465,8 @@ fn main() -> std::process::ExitCode {
                 library: Library::default(),
                 browser: Browser::default(),
                 status: None,
+                previews,
+                screenshot,
             }))
         }),
     );
@@ -376,5 +477,19 @@ fn main() -> std::process::ExitCode {
     if args.smoke_test && !passed.load(Ordering::SeqCst) {
         return std::process::ExitCode::FAILURE;
     }
+    if wants_screenshot && !screenshot_ok.load(Ordering::SeqCst) {
+        return std::process::ExitCode::FAILURE;
+    }
     std::process::ExitCode::SUCCESS
+}
+
+/// Save an image as binary PPM (no image-encoding dependency needed for a dev check).
+fn write_ppm(path: &Path, image: &egui::ColorImage) -> std::io::Result<()> {
+    let [w, h] = image.resolution();
+    let mut out = format!("P6\n{w} {h}\n255\n").into_bytes();
+    out.reserve(w * h * 3);
+    for px in image.pixels() {
+        out.extend_from_slice(&[px.r(), px.g(), px.b()]);
+    }
+    std::fs::write(path, out)
 }
