@@ -36,7 +36,7 @@ It is written so that independent agents can each pick up one step, finish it, a
 
 | ID  | Step | Depends on | Status |
 |-----|------|------------|--------|
-| 0.1 | Project scaffold (Rust workspace, eframe/egui + libmpv, clippy, tests, CI) | — | done (CI not run yet, see notes) |
+| 0.1 | Project scaffold (Rust workspace, eframe/egui + libmpv, clippy, tests, CI) | — | done |
 | 0.2 | Core types, UI ⇄ service message contract, settings store | 0.1 | done |
 | 0.3 | Test fixtures (sample replays) | 0.1 | done |
 | 0.4 | Replay reader: peppi + lenient fallback for truncated/corrupt replays | 0.1, 0.3 | done |
@@ -749,11 +749,11 @@ _(Append here: gotchas, deviations from the plan, things the next agent must kno
   - Clippy warns on `unwrap`/`expect` outside tests (workspace lints), enforcing the AGENTS.md rule.
   - `cargo run -p app -- --smoke-test` checks the libmpv → GL → egui path on real pixels (passes on
     the main machine: nvdec, Hyprland, NVIDIA). Without a GPU/display it can't run in CI.
-  - **CI has not run yet:** GitHub Actions shows no runs for this repo (probably disabled in the repo's
-    Settings → Actions; only the owner can change that). Locally verified instead: fmt, clippy and
-    test on Linux, and clippy for `x86_64-pc-windows-msvc` (compile only, not linked). The Windows
-    job builds `mpv.lib` from `libmpv-2.dll`'s exports, since shinchiro's archive has no `.def`; that
-    script is untested until Actions runs.
+  - **CI runs and passes** on `ubuntu-latest` and `windows-latest` (fmt, clippy `-D warnings`, tests),
+    on every step PR and on `main` after each merge (e.g. run 47904857949 for 596ed42). Actions only
+    started picking up runs some time after the first pushes; before that the repo showed no runs.
+    The Windows job's `mpv.lib` generation from `libmpv-2.dll`'s exports (shinchiro's archive has no
+    `.def`) works, and peppi's C dependencies (`lz4-sys`/`zstd-sys`) build with MSVC there.
   - Open a test window on another monitor without stealing focus (Hyprland 0.57):
     `hyprctl dispatch "hl.dsp.exec_cmd('<cmd>', { workspace = '2 silent', no_initial_focus = true })"`.
 - **2026-12-07 · 0.3** — 9 fixtures (16 MB) from the owner's folder, **anonymized** because the repo is
