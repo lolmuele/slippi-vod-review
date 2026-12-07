@@ -45,7 +45,7 @@ It is written so that independent agents can each pick up one step, finish it, a
 | R1  | Research: driving Slippi playback Dolphin + frame dumping | — | todo |
 | R2  | Research: 2D renderer assets (animations, stages) | — | todo |
 | R3  | Research: player take-over approaches | — | todo |
-| 1.1 | Replay directories settings UI | 0.2 | todo |
+| 1.1 | Replay directories settings UI | 0.2 | done |
 | 1.2 | Replay indexer (thread pool + cache + file watching) | 0.2, 0.4 | todo |
 | 1.3 | Replay browser list (players, result, stock diff, filters) | 1.1, 1.2 | todo |
 | 1.4 | Replay details panel (full stats) | 1.3, 5.0, 5.1 (soft) | todo |
@@ -350,9 +350,9 @@ Goal: at frame N of a replay, hand control of port X to a real controller with t
 ### 1.1 Replay directories settings UI
 - **Touches:** `crates/app/src/library/settings/`, settings messages
 - **Do:**
-  - [ ] Add/remove directories (native folder picker via `rfd`), a "recursive" toggle per directory, and
+  - [x] Add/remove directories (native folder picker via `rfd`), a "recursive" toggle per directory, and
         a sensible default suggestion (the Slippi default `~/Slippi` / `Documents\Slippi`).
-  - [ ] Show each directory's file count and an error state if it's missing.
+  - [x] Show each directory's file count and an error state if it's missing.
 - **Done when:** directories persist across restarts and changes trigger a re-index (1.2).
 
 ### 1.2 Replay indexer
@@ -800,4 +800,23 @@ _(Append here: gotchas, deviations from the plan, things the next agent must kno
     corrupt ones are read up to the damage).
   - peppi pulls in `lz4-sys`/`zstd-sys` (C, via arrow2); they need a C compiler (MSVC on Windows) and can't be
     cross-checked from Linux.
-
+- **2026-12-07 · 1.1** — "Replay folders" window (`crates/app/src/library/settings/`), opened from the top
+  bar button (which shows the replay total) and by itself on a start with no folders.
+  - Add by native picker (`rfd` 0.18, xdg-portal on Linux, no GTK), by typed path (`~` expanded, quotes
+    stripped), or from the suggested Slippi default folders that exist. Remove, and toggle "subfolders"
+    per folder. `Settings::add_replay_dir` (core, tested) refuses relative paths and folders already
+    covered (same folder, or inside a recursive one: `ReplayDir::covers`).
+  - Counting: new `SettingsCommand::CheckReplayDirs` / `SettingsEvent::ReplayDirChecked { dir, status }`
+    (additive core change). The settings service checks every folder on a short-lived thread after each
+    `Loaded` and on request. Status: count, missing, not a folder, unreadable, unreadable subfolders.
+  - **For 1.2:** the walk lives in `svr_indexer::walk` (`walk_replays`, `is_replay_file`,
+    `check_replay_dir`); reuse it so the count and the index agree. `*.slp` any case, symlinked folders
+    followed, each real folder once. Owner's library: 25,941 replays counted in 20 ms warm
+    (`cargo run --release -p svr-indexer --example count_dir -- <folder>`).
+  - **Re-index on change (for 1.2):** there is no indexer yet. Every settings change is echoed as
+    `SettingsEvent::Loaded`; the indexer should take the folder list from there (the router can forward
+    it to the indexer's channel). Folders can overlap through symlinks (`covers` compares paths, not real
+    paths), so the indexer must dedupe files by canonical path.
+  - Verified in the app with a scratch `HOME`: first run opens the window with the suggestion; counts,
+    "folder not found" and "not a folder" show correctly. The native picker itself was not clicked in
+    testing (it would take focus); it runs on its own thread so it can't block the UI.

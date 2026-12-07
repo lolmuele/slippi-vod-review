@@ -8,10 +8,12 @@
 // Unsafe code is only allowed in the libmpv glue module (viewer::sources::video::mpv_gl).
 #![deny(unsafe_code)]
 
+mod library;
 mod services;
 mod viewer;
 
 use eframe::egui;
+use library::settings::{ReplayDirsWindow, format_count};
 use services::{ServiceConfig, Services};
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -80,6 +82,7 @@ struct SvrApp {
     settings: Option<Settings>,
     /// Latest problem reported by a service, shown in the top bar.
     service_warning: Option<String>,
+    replay_dirs: ReplayDirsWindow,
 }
 
 impl SvrApp {
@@ -88,6 +91,7 @@ impl SvrApp {
         for event in services.poll() {
             match event {
                 Event::Settings(SettingsEvent::Loaded { settings, warnings }) => {
+                    self.replay_dirs.on_loaded(&settings);
                     self.settings = Some(settings);
                     if let Some(w) = warnings.into_iter().next() {
                         self.service_warning = Some(w);
@@ -95,6 +99,9 @@ impl SvrApp {
                 }
                 Event::Settings(SettingsEvent::SaveFailed(e)) => {
                     self.service_warning = Some(format!("Settings not saved: {e}"));
+                }
+                Event::Settings(SettingsEvent::ReplayDirChecked { dir, status }) => {
+                    self.replay_dirs.on_checked(dir, status);
                 }
             }
         }
@@ -184,14 +191,36 @@ impl eframe::App for SvrApp {
                 };
                 ui.separator();
                 match &self.settings {
-                    Some(s) => ui.label(format!("{} replay folder(s)", s.replay_dirs.len())),
-                    None => ui.label("loading settings…"),
-                };
+                    Some(s) => {
+                        let text = match (s.replay_dirs.len(), self.replay_dirs.total_replays(s)) {
+                            (0, _) => "Add replay folders…".to_string(),
+                            (n, Some(total)) => format!("{} replays in {n} folder(s)", format_count(total)),
+                            (n, None) => format!("{n} replay folder(s)"),
+                        };
+                        if ui
+                            .button(text)
+                            .on_hover_text("Choose where replays are listed from")
+                            .clicked()
+                        {
+                            self.replay_dirs.open = true;
+                        }
+                    }
+                    None => {
+                        ui.label("loading settings…");
+                    }
+                }
                 if let Some(w) = &self.service_warning {
                     ui.colored_label(ui.visuals().warn_fg_color, w);
                 }
             });
         });
+        if let Some(settings) = &self.settings {
+            for command in self.replay_dirs.show(ui.ctx(), settings) {
+                if let Some(services) = &self.services {
+                    services.send(Command::Settings(command));
+                }
+            }
+        }
         egui::CentralPanel::default().show(ui, |ui| {
             if let Player::Running(p) = &self.player
                 && let Some(size) = p.video_size()
@@ -264,6 +293,7 @@ fn main() -> std::process::ExitCode {
                 services,
                 settings: None,
                 service_warning,
+                replay_dirs: ReplayDirsWindow::default(),
             }))
         }),
     );
