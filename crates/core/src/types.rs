@@ -1,0 +1,303 @@
+//! The shared data model (plan §4). Steps 3.4 and 4.1 extend it; keep changes backwards compatible
+//! (new fields get `#[serde(default)]`).
+
+use serde::{Deserialize, Serialize};
+use std::path::PathBuf;
+use uuid::Uuid;
+
+/// A Slippi frame index. −123 is the first frame of every replay. The only time unit we store.
+pub type Frame = i32;
+
+/// A reference to a replay file: path plus content hash, so moved files can be found again (4.2).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReplayRef {
+    pub path: PathBuf,
+    /// Lower-case hex SHA-256 of the whole file.
+    pub sha256: String,
+    pub size: u64,
+}
+
+/// sRGB colour with alpha, 0–255 per channel.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Rgba(pub [u8; 4]);
+
+impl Rgba {
+    pub const WHITE: Rgba = Rgba([255, 255, 255, 255]);
+    pub const RED: Rgba = Rgba([230, 50, 50, 255]);
+}
+
+/// A point in viewport-normalised coordinates: (0, 0) top-left, (1, 1) bottom-right of the
+/// source's aspect-ratio box, so drawings survive window resizes (3.1).
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct NPoint {
+    pub x: f32,
+    pub y: f32,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Marker {
+    pub id: Uuid,
+    pub frame: Frame,
+    pub label: String,
+    pub color: Rgba,
+    #[serde(default)]
+    pub note: Option<String>,
+    /// Run when playback reaches the frame (never on seeks), in order.
+    #[serde(default)]
+    pub actions: Vec<MarkerAction>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub enum MarkerAction {
+    Pause { auto_resume_after_ms: Option<u32> },
+    ShowLayer { layer_id: Uuid },
+    HideLayer { layer_id: Uuid },
+    SetSpeed { speed: f32 },
+}
+
+/// Which view a layer was drawn over (camera framing differs between 2D and video).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum LayerSource {
+    #[default]
+    Any,
+    TwoD,
+    Video,
+}
+
+/// When a layer is shown (3.2).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub enum Visibility {
+    Manual { visible: bool },
+    Range { from: Frame, to: Frame },
+    Marker { marker_id: Uuid, until: VisibleUntil },
+}
+
+impl Default for Visibility {
+    fn default() -> Self {
+        Visibility::Manual { visible: true }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub enum VisibleUntil {
+    /// Hidden again when playback resumes.
+    Resume,
+    NextMarker,
+    Frame {
+        frame: Frame,
+    },
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Stroke {
+    pub color: Rgba,
+    /// Width in viewport-normalised units (fraction of the viewport height).
+    pub width: f32,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub enum Shape {
+    Pen {
+        points: Vec<NPoint>,
+        stroke: Stroke,
+    },
+    Line {
+        from: NPoint,
+        to: NPoint,
+        stroke: Stroke,
+    },
+    Arrow {
+        from: NPoint,
+        to: NPoint,
+        stroke: Stroke,
+    },
+    Rect {
+        min: NPoint,
+        max: NPoint,
+        stroke: Stroke,
+    },
+    Ellipse {
+        min: NPoint,
+        max: NPoint,
+        stroke: Stroke,
+    },
+    Text {
+        at: NPoint,
+        text: String,
+        color: Rgba,
+        size: f32,
+    },
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct AnnotationLayer {
+    pub id: Uuid,
+    pub name: String,
+    #[serde(default)]
+    pub source: LayerSource,
+    #[serde(default)]
+    pub visibility: Visibility,
+    #[serde(default)]
+    pub shapes: Vec<Shape>,
+}
+
+/// What the viewer shows: the built-in 2D renderer or the pre-rendered HQ video.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum SourceKind {
+    #[default]
+    TwoD,
+    Video,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ViewState {
+    pub frame: Frame,
+    pub speed: f32,
+    #[serde(default)]
+    pub source: SourceKind,
+    /// Event type ids (5.1 registry) shown in the timeline.
+    #[serde(default)]
+    pub enabled_event_types: Vec<String>,
+}
+
+impl Default for ViewState {
+    fn default() -> Self {
+        Self {
+            frame: crate::consts::FIRST_FRAME,
+            speed: 1.0,
+            source: SourceKind::TwoD,
+            enabled_event_types: Vec::new(),
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ViewerTabState {
+    pub id: Uuid,
+    pub title: String,
+    pub replay: ReplayRef,
+    #[serde(default)]
+    pub markers: Vec<Marker>,
+    #[serde(default)]
+    pub layers: Vec<AnnotationLayer>,
+    #[serde(default)]
+    pub view: ViewState,
+}
+
+/// A saved review session (`.svrsession`, plan 4.1 adds I/O and migrations).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct SessionFile {
+    pub schema_version: u32,
+    pub name: String,
+    pub tabs: Vec<ViewerTabState>,
+    /// RFC 3339 timestamps.
+    pub created_at: String,
+    pub updated_at: String,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sample_tab() -> ViewerTabState {
+        let marker_id = Uuid::new_v4();
+        let layer_id = Uuid::new_v4();
+        let stroke = Stroke {
+            color: Rgba::RED,
+            width: 0.004,
+        };
+        ViewerTabState {
+            id: Uuid::new_v4(),
+            title: "Fox vs Puff – FoD".into(),
+            replay: ReplayRef {
+                path: "a/b.slp".into(),
+                sha256: "ab".repeat(32),
+                size: 123,
+            },
+            markers: vec![Marker {
+                id: marker_id,
+                frame: 1200,
+                label: "edgeguard".into(),
+                color: Rgba::WHITE,
+                note: Some("look at the ledge".into()),
+                actions: vec![
+                    MarkerAction::Pause {
+                        auto_resume_after_ms: None,
+                    },
+                    MarkerAction::ShowLayer { layer_id },
+                    MarkerAction::SetSpeed { speed: 0.25 },
+                ],
+            }],
+            layers: vec![AnnotationLayer {
+                id: layer_id,
+                name: "arrows".into(),
+                source: LayerSource::TwoD,
+                visibility: Visibility::Marker {
+                    marker_id,
+                    until: VisibleUntil::Resume,
+                },
+                shapes: vec![
+                    Shape::Arrow {
+                        from: NPoint { x: 0.1, y: 0.2 },
+                        to: NPoint { x: 0.5, y: 0.5 },
+                        stroke,
+                    },
+                    Shape::Text {
+                        at: NPoint { x: 0.5, y: 0.1 },
+                        text: "DI out".into(),
+                        color: Rgba::WHITE,
+                        size: 0.04,
+                    },
+                ],
+            }],
+            view: ViewState {
+                frame: 1200,
+                speed: 0.5,
+                source: SourceKind::Video,
+                enabled_event_types: vec!["edgeguard".into()],
+            },
+        }
+    }
+
+    #[test]
+    fn session_round_trips_through_json() {
+        let s = SessionFile {
+            schema_version: 1,
+            name: "lesson 1".into(),
+            tabs: vec![sample_tab()],
+            created_at: "2026-12-07T20:00:00Z".into(),
+            updated_at: "2026-12-07T20:00:00Z".into(),
+        };
+        let json = serde_json::to_string(&s).unwrap();
+        assert_eq!(serde_json::from_str::<SessionFile>(&json).unwrap(), s);
+    }
+
+    #[test]
+    fn enums_are_tagged_with_kind() {
+        let json = serde_json::to_value(MarkerAction::Pause {
+            auto_resume_after_ms: Some(2000),
+        })
+        .unwrap();
+        assert_eq!(
+            json,
+            serde_json::json!({"kind": "pause", "auto_resume_after_ms": 2000})
+        );
+    }
+
+    #[test]
+    fn optional_fields_default_when_missing() {
+        let json = serde_json::json!({
+            "id": Uuid::nil(), "title": "t",
+            "replay": {"path": "x.slp", "sha256": "00", "size": 1}
+        });
+        let tab: ViewerTabState = serde_json::from_value(json).unwrap();
+        assert!(tab.markers.is_empty() && tab.layers.is_empty());
+        assert_eq!(tab.view, ViewState::default());
+    }
+}

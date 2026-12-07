@@ -8,13 +8,17 @@
 // Unsafe code is only allowed in the libmpv glue module (viewer::sources::video::mpv_gl).
 #![deny(unsafe_code)]
 
+mod services;
 mod viewer;
 
 use eframe::egui;
+use services::{ServiceConfig, Services};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
+use svr_core::msg::{Command, Event, SettingsCommand, SettingsEvent};
+use svr_core::settings::Settings;
 use viewer::sources::video::{GetProcAddress, VideoPlayer};
 
 const APP_NAME: &str = "slippi-vod-review";
@@ -72,9 +76,30 @@ struct SvrApp {
     video: Option<PathBuf>,
     player: Player,
     smoke: Option<SmokeTest>,
+    services: Option<Services>,
+    settings: Option<Settings>,
+    /// Latest problem reported by a service, shown in the top bar.
+    service_warning: Option<String>,
 }
 
 impl SvrApp {
+    fn handle_events(&mut self) {
+        let Some(services) = &self.services else { return };
+        for event in services.poll() {
+            match event {
+                Event::Settings(SettingsEvent::Loaded { settings, warnings }) => {
+                    self.settings = Some(settings);
+                    if let Some(w) = warnings.into_iter().next() {
+                        self.service_warning = Some(w);
+                    }
+                }
+                Event::Settings(SettingsEvent::SaveFailed(e)) => {
+                    self.service_warning = Some(format!("Settings not saved: {e}"));
+                }
+            }
+        }
+    }
+
     fn start_player(&mut self, ui: &egui::Ui, frame: &mut eframe::Frame) {
         let Some(path) = self.video.clone() else {
             self.player = Player::Failed("no video given (--video <file>)".into());
@@ -138,6 +163,7 @@ impl SvrApp {
 
 impl eframe::App for SvrApp {
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
+        self.handle_events();
         if matches!(self.player, Player::NotStarted) {
             self.start_player(ui, frame);
         }
@@ -156,6 +182,14 @@ impl eframe::App for SvrApp {
                     Player::Failed(e) => ui.colored_label(ui.visuals().error_fg_color, e),
                     Player::NotStarted => ui.label("starting…"),
                 };
+                ui.separator();
+                match &self.settings {
+                    Some(s) => ui.label(format!("{} replay folder(s)", s.replay_dirs.len())),
+                    None => ui.label("loading settings…"),
+                };
+                if let Some(w) = &self.service_warning {
+                    ui.colored_label(ui.visuals().warn_fg_color, w);
+                }
             });
         });
         egui::CentralPanel::default().show(ui, |ui| {
@@ -174,6 +208,9 @@ impl eframe::App for SvrApp {
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
         // mpv's render context must be freed while the GL context is still current.
         self.player = Player::NotStarted;
+        if let Some(services) = self.services.take() {
+            services.shutdown();
+        }
     }
 }
 
@@ -205,11 +242,28 @@ fn main() -> std::process::ExitCode {
         APP_NAME,
         options,
         Box::new(move |cc| {
+            let ctx = cc.egui_ctx.clone();
+            let (services, service_warning) = match ServiceConfig::platform_default() {
+                None => (
+                    None,
+                    Some("No home/config folder found; settings can't be stored.".to_string()),
+                ),
+                Some(config) => match Services::start(config, Arc::new(move || ctx.request_repaint())) {
+                    Ok(s) => (Some(s), None),
+                    Err(e) => (None, Some(format!("Couldn't start background services: {e}"))),
+                },
+            };
+            if let Some(s) = &services {
+                s.send(Command::Settings(SettingsCommand::Get));
+            }
             Ok(Box::new(SvrApp {
                 gpa: cc.get_proc_address.clone(),
                 video: args.video,
                 player: Player::NotStarted,
                 smoke,
+                services,
+                settings: None,
+                service_warning,
             }))
         }),
     );

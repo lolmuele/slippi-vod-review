@@ -37,7 +37,7 @@ It is written so that independent agents can each pick up one step, finish it, a
 | ID  | Step | Depends on | Status |
 |-----|------|------------|--------|
 | 0.1 | Project scaffold (Rust workspace, eframe/egui + libmpv, clippy, tests, CI) | — | done (CI not run yet, see notes) |
-| 0.2 | Core types, UI ⇄ service message contract, settings store | 0.1 | todo |
+| 0.2 | Core types, UI ⇄ service message contract, settings store | 0.1 | done |
 | 0.3 | Test fixtures (sample replays) | 0.1 | done |
 | 0.4 | Replay reader: peppi + lenient fallback for truncated/corrupt replays | 0.1, 0.3 | todo |
 | R0  | Research: Electron vs Tauri, measured ([report](docs/research/R0-desktop-framework.md)); superseded by R0b | — | done |
@@ -239,14 +239,14 @@ All of these derive `Serialize, Deserialize` (serde, `#[serde(tag = "kind")]` fo
 - **Goal:** the contracts other lanes code against.
 - **Touches:** `crates/core/`, `crates/app/src/services/`
 - **Do:**
-  - [ ] `crates/core/src/types.rs` with the data model from §4 (it can grow later).
-  - [ ] `crates/core/src/msg.rs`: `Command` enums (UI → service) and `Event` enums (service → UI),
+  - [x] `crates/core/src/types.rs` with the data model from §4 (it can grow later).
+  - [x] `crates/core/src/msg.rs`: `Command` enums (UI → service) and `Event` enums (service → UI),
         one per service, sent over `crossbeam-channel`. Services wake the UI with `egui::Context::request_repaint`.
-  - [ ] Settings store (replay directories, Dolphin path, ISO path, keybind overrides, render cache
+  - [x] Settings store (replay directories, Dolphin path, ISO path, keybind overrides, render cache
         dir, event thresholds) with serde defaults, validation, and atomic writes to the platform config
         dir (`directories` crate). Prefill replay dirs and ISO from Slippi Launcher's `Settings` file
         (`rootSlpPath`, `isoPath`) when present.
-  - [ ] Constants: `FPS = 60`, `FIRST_FRAME = -123`, `FIRST_PLAYABLE_FRAME = -39`, skip sizes.
+  - [x] Constants: `FPS = 60`, `FIRST_FRAME = -123`, `FIRST_PLAYABLE_FRAME = -39`, skip sizes.
 - **Done when:** a dummy `settings` round trip (UI sends `Command::GetSettings`, receives `Event::Settings`)
   works; there are unit tests for settings defaults, validation and migration.
 
@@ -764,3 +764,17 @@ _(Append here: gotchas, deviations from the plan, things the next agent must kno
     peppi 29,278 frames vs slippi-js 28,924 = frames −123…28800). slippi-js keeps the last version of
     each frame index. `crates/replay` must do the same (dedupe by frame index, last one wins) before
     the counts can match, and every consumer must see one frame per index.
+- **2026-12-07 · 0.2** — Contracts in `crates/core`: `types.rs` (§4 model; enums serialise as `{"kind": "camelCase", …}`),
+  `consts.rs` (incl. `format_frame_time` → `m:ss.ff` from the first playable frame), `msg.rs`, `settings.rs`.
+  - Messages are nested per service: `Command::Settings(SettingsCommand::Get)` → `Event::Settings(SettingsEvent::Loaded { settings, warnings })`.
+    A new service adds one variant to `Command` and `Event`, its own `*Command`/`*Event` enums, a thread in
+    `crates/app/src/services/`, and a match arm in the router (`services/mod.rs`). Services send through
+    `EventSink`, which also wakes egui.
+  - Settings: `~/.config/slippi-vod-review/settings.json` (Linux), `%APPDATA%\slippi-vod-review\config\settings.json`
+    (Windows). Loaded on the first command, migrated (`svr_core::settings::migrate`, on `serde_json::Value`),
+    sanitized, saved atomically (temp file + fsync + rename). A corrupt file is renamed to
+    `settings.json.corrupt-<unix time>` and defaults are used; a file from a newer schema is never overwritten.
+  - First run prefills replay folders (`rootSlpPath` + `extraSlpPaths`) and the ISO from Slippi Launcher's
+    `Settings` file; it never reads the Launcher's `accounts` section.
+  - The UI shows the replay folder count and any service warning in the top bar (placeholder until 1.1).
+

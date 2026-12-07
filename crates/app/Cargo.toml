@@ -16,6 +16,12 @@ path = "src/main.rs"
 eframe.workspace = true
 libmpv2.workspace = true
 svr-core.workspace = true
+crossbeam-channel.workspace = true
+directories.workspace = true
+serde_json.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
 
 [lints]
 workspace = true

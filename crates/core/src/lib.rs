@@ -1,3 +1,10 @@
 //! Pure types, constants and the UI ⇄ service message contract. No UI, no I/O threads.
 
 #![forbid(unsafe_code)]
+
+pub mod consts;
+pub mod msg;
+pub mod settings;
+pub mod types;
+
+pub use types::Frame;
