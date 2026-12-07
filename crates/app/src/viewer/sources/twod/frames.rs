@@ -61,6 +61,11 @@ impl PlayerTrack {
     pub fn at(&self, i: usize) -> Option<&PlayerState> {
         self.states.get(i).filter(|s| s.present)
     }
+
+    /// The first frame this character is in the game (its starting character, port colour).
+    pub fn first_state(&self) -> Option<&PlayerState> {
+        self.states.iter().find(|s| s.present)
+    }
 }
 
 /// An item or projectile on one frame (Slippi ≥ 3.0).

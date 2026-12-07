@@ -10,7 +10,6 @@
 pub mod camera;
 pub mod frames;
 pub mod paint;
-pub mod preview;
 pub mod stages;
 
 use crate::viewer::playback::FrameSource;

@@ -2,10 +2,10 @@
 //!
 //! Usage: `slippi-vod-review [--video <file>] [--smoke-test] [--replay <file.slp> [--frame <n>] [--screenshot <out.ppm>]]`
 //!
-//! The main view is the replay library. `--video` plays a video file in a test window (the
-//! libmpv path that HQ renders will use, 6.3). `--replay` opens a replay in the 2D preview
-//! window (optionally at frame `n`); with `--screenshot` the app saves a screenshot of the
-//! window once that frame is drawn and exits (a dev check for the 2D renderer). `--smoke-test` plays the video (by default the
+//! The main view is the replay library; opening a replay shows it in the viewer. `--video` plays
+//! a video file in a test window (the libmpv path that HQ renders will use, 6.3). `--replay`
+//! opens a replay in the viewer (optionally at frame `n`); with `--screenshot` the app saves a
+//! screenshot of the window once that frame is drawn and exits (a dev check for the viewer). `--smoke-test` plays the video (by default the
 //! test clip in `test/media/`) until 30 frames were rendered with real pixels, prints a
 //! summary and exits with 0 (or 1 after a 15 s timeout). It checks the libmpv → GL → egui path.
 
@@ -28,8 +28,8 @@ use std::time::{Duration, Instant};
 use svr_core::Frame;
 use svr_core::msg::{Command, Event, SettingsCommand, SettingsEvent};
 use svr_core::settings::Settings;
-use viewer::sources::twod::preview::ReplayPreview;
 use viewer::sources::video::{GetProcAddress, VideoPlayer};
+use viewer::tab::ViewerTab;
 
 const APP_NAME: &str = "slippi-vod-review";
 const SMOKE_FRAMES: u64 = 30;
@@ -104,7 +104,7 @@ struct SmokeTest {
     good_frames: u64,
 }
 
-/// `--screenshot`: save the window once the preview shows the requested frame, then quit.
+/// `--screenshot`: save the window once the viewer shows the requested frame, then quit.
 struct ScreenshotJob {
     path: PathBuf,
     /// The frame to capture (`--frame`); any frame when `None`.
@@ -112,6 +112,13 @@ struct ScreenshotJob {
     requested: bool,
     started: Instant,
     ok: Arc<AtomicBool>,
+}
+
+/// What fills the window below the top bar.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum MainView {
+    Library,
+    Viewer,
 }
 
 struct SvrApp {
@@ -128,8 +135,9 @@ struct SvrApp {
     browser: Browser,
     /// Short-lived message in the status bar.
     status: Option<String>,
-    /// Replay windows (2D renderer) until the viewer tabs exist (2.3 / 2.6).
-    previews: Vec<ReplayPreview>,
+    /// The open replay; one at a time until the tab bar (2.6).
+    viewer: Option<ViewerTab>,
+    view: MainView,
     screenshot: Option<ScreenshotJob>,
 }
 
@@ -160,12 +168,40 @@ impl SvrApp {
         }
     }
 
-    fn open_preview(&mut self, ctx: &egui::Context, path: PathBuf, frame: Option<Frame>) {
-        if let Some(p) = self.previews.iter_mut().find(|p| p.path() == path) {
-            p.open = true;
-            return;
+    /// Show `path` in the viewer; it replaces the replay that was open (until 2.6's tabs).
+    fn open_replay(&mut self, ctx: &egui::Context, path: PathBuf) {
+        if self.viewer.as_ref().is_none_or(|v| v.path() != path) {
+            self.viewer = Some(ViewerTab::open(path, ctx, None));
         }
-        self.previews.push(ReplayPreview::new(path, ctx, frame));
+        self.view = MainView::Viewer;
+    }
+
+    fn close_replay(&mut self, ctx: &egui::Context) {
+        ViewerTab::leave_fullscreen(ctx);
+        self.viewer = None;
+        self.view = MainView::Library;
+    }
+
+    /// The Library / replay switch at the start of the top bar.
+    fn view_switch(&mut self, ui: &mut egui::Ui) {
+        if ui
+            .selectable_label(self.view == MainView::Library, "Library")
+            .clicked()
+        {
+            self.view = MainView::Library;
+        }
+        let mut close = false;
+        if let Some(v) = &self.viewer {
+            let r = ui.selectable_label(self.view == MainView::Viewer, v.title());
+            if r.on_hover_text(v.path().display().to_string()).clicked() {
+                self.view = MainView::Viewer;
+            }
+            close = ui.small_button("x").on_hover_text("Close the replay").clicked();
+        }
+        if close {
+            self.close_replay(ui.ctx());
+        }
+        ui.separator();
     }
 
     fn check_screenshot(&mut self, ui: &egui::Ui) {
@@ -174,13 +210,13 @@ impl SvrApp {
         if job.requested {
             return; // The callback saves the image and closes the window.
         }
-        let preview = self.previews.first();
-        if let Some(e) = preview.and_then(ReplayPreview::error) {
+        let viewer = self.viewer.as_ref();
+        if let Some(e) = viewer.and_then(ViewerTab::error) {
             eprintln!("screenshot failed: {e}");
             ctx.send_viewport_cmd(egui::ViewportCommand::Close);
             return;
         }
-        let shown = preview.and_then(ReplayPreview::shown_frame);
+        let shown = viewer.and_then(ViewerTab::shown_frame);
         let ready = shown.is_some() && (job.frame.is_none() || shown == job.frame);
         // Give the window a moment to settle (layout, fonts) before capturing.
         if ready && job.started.elapsed() > Duration::from_millis(500) {
@@ -276,64 +312,78 @@ impl eframe::App for SvrApp {
             _ => false,
         };
         self.check_smoke_test(ui, new_frame);
+        if self.viewer.is_none() {
+            self.view = MainView::Library;
+        }
+        let in_viewer = self.view == MainView::Viewer;
+        if !in_viewer && let Some(v) = &mut self.viewer {
+            v.pause(); // a hidden replay doesn't keep playing
+        }
+        // Fullscreen shows only the viewer.
+        let chrome = !(in_viewer && ViewerTab::is_fullscreen(ui.ctx()));
 
-        egui::Panel::top("title").show(ui, |ui| {
-            ui.horizontal(|ui| {
-                ui.heading(APP_NAME);
-                ui.separator();
-                match &self.player {
-                    Player::Running(p) => {
-                        ui.label(format!("video: {} frames rendered", p.frames_rendered()));
-                        ui.separator();
-                    }
-                    Player::Failed(e) => {
-                        ui.colored_label(ui.visuals().error_fg_color, e);
-                        ui.separator();
-                    }
-                    Player::NotStarted => {}
-                };
-                match &self.settings {
-                    Some(s) => {
-                        let text = match (s.replay_dirs.len(), self.replay_dirs.total_replays(s)) {
-                            (0, _) => "Add replay folders…".to_string(),
-                            (n, Some(total)) => format!("{} replays in {n} folder(s)", format_count(total)),
-                            (n, None) => format!("{n} replay folder(s)"),
-                        };
-                        if ui
-                            .button(text)
-                            .on_hover_text("Choose where replays are listed from")
-                            .clicked()
-                        {
-                            self.replay_dirs.open = true;
+        if chrome {
+            egui::Panel::top("title").show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    ui.heading(APP_NAME);
+                    ui.separator();
+                    self.view_switch(ui);
+                    match &self.player {
+                        Player::Running(p) => {
+                            ui.label(format!("video: {} frames rendered", p.frames_rendered()));
+                            ui.separator();
+                        }
+                        Player::Failed(e) => {
+                            ui.colored_label(ui.visuals().error_fg_color, e);
+                            ui.separator();
+                        }
+                        Player::NotStarted => {}
+                    };
+                    match &self.settings {
+                        Some(s) => {
+                            let text = match (s.replay_dirs.len(), self.replay_dirs.total_replays(s)) {
+                                (0, _) => "Add replay folders…".to_string(),
+                                (n, Some(total)) => {
+                                    format!("{} replays in {n} folder(s)", format_count(total))
+                                }
+                                (n, None) => format!("{n} replay folder(s)"),
+                            };
+                            if ui
+                                .button(text)
+                                .on_hover_text("Choose where replays are listed from")
+                                .clicked()
+                            {
+                                self.replay_dirs.open = true;
+                            }
+                        }
+                        None => {
+                            ui.label("loading settings…");
                         }
                     }
-                    None => {
-                        ui.label("loading settings…");
+                    ui.separator();
+                    let (replays, damaged, unreadable) = self.library.counts();
+                    let mut text = format!("library: {} replays", format_count(replays as u64));
+                    if damaged > 0 {
+                        text += &format!(", {} incomplete", format_count(damaged as u64));
                     }
-                }
-                ui.separator();
-                let (replays, damaged, unreadable) = self.library.counts();
-                let mut text = format!("library: {} replays", format_count(replays as u64));
-                if damaged > 0 {
-                    text += &format!(", {} incomplete", format_count(damaged as u64));
-                }
-                if unreadable > 0 {
-                    text += &format!(", {} unreadable", format_count(unreadable as u64));
-                }
-                ui.label(text);
-                if let Some((done, total)) = self.library.progress {
-                    ui.spinner();
-                    ui.label(format!(
-                        "reading {} / {}",
-                        format_count(done as u64),
-                        format_count(total as u64)
-                    ));
-                }
-                if let Some(w) = &self.service_warning {
-                    ui.colored_label(ui.visuals().warn_fg_color, w);
-                }
+                    if unreadable > 0 {
+                        text += &format!(", {} unreadable", format_count(unreadable as u64));
+                    }
+                    ui.label(text);
+                    if let Some((done, total)) = self.library.progress {
+                        ui.spinner();
+                        ui.label(format!(
+                            "reading {} / {}",
+                            format_count(done as u64),
+                            format_count(total as u64)
+                        ));
+                    }
+                    if let Some(w) = &self.service_warning {
+                        ui.colored_label(ui.visuals().warn_fg_color, w);
+                    }
+                });
             });
-        });
+        }
         if let Some(settings) = &self.settings {
             for command in self.replay_dirs.show(ui.ctx(), settings) {
                 if let Some(services) = &self.services {
@@ -341,20 +391,22 @@ impl eframe::App for SvrApp {
                 }
             }
         }
-        egui::Panel::bottom("status").show(ui, |ui| {
-            ui.horizontal(|ui| {
-                match self.browser.selected().and_then(|p| self.library.get(p)) {
-                    Some(row) => ui
-                        .label(row.status_line())
-                        .on_hover_text(row.entry.path.display().to_string()),
-                    None => ui.weak("Click a replay to select it; double-click or Enter opens it."),
-                };
-                if let Some(s) = &self.status {
-                    ui.separator();
-                    ui.label(s);
-                }
+        if !in_viewer {
+            egui::Panel::bottom("status").show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    match self.browser.selected().and_then(|p| self.library.get(p)) {
+                        Some(row) => ui
+                            .label(row.status_line())
+                            .on_hover_text(row.entry.path.display().to_string()),
+                        None => ui.weak("Click a replay to select it; double-click or Enter opens it."),
+                    };
+                    if let Some(s) = &self.status {
+                        ui.separator();
+                        ui.label(s);
+                    }
+                });
             });
-        });
+        }
         if let Player::Running(p) = &self.player
             && let Some(size) = p.video_size()
         {
@@ -366,24 +418,23 @@ impl eframe::App for SvrApp {
                     ui.add(image.maintain_aspect_ratio(true));
                 });
         }
-        egui::CentralPanel::default().show(ui, |ui| {
-            for action in self.browser.show(ui, &self.library, self.settings.as_ref()) {
-                match action {
-                    // A preview window until the viewer tabs exist (2.3 / 2.6).
-                    BrowserAction::Open(path) => self.open_preview(ui.ctx(), path, None),
-                    BrowserAction::SaveSettings(s) => {
-                        if let Some(services) = &self.services {
-                            services.send(Command::Settings(SettingsCommand::Update(s)));
+        if in_viewer && let Some(v) = &mut self.viewer {
+            v.show(ui);
+        } else {
+            egui::CentralPanel::default().show(ui, |ui| {
+                for action in self.browser.show(ui, &self.library, self.settings.as_ref()) {
+                    match action {
+                        BrowserAction::Open(path) => self.open_replay(ui.ctx(), path),
+                        BrowserAction::SaveSettings(s) => {
+                            if let Some(services) = &self.services {
+                                services.send(Command::Settings(SettingsCommand::Update(s)));
+                            }
                         }
+                        BrowserAction::EditFolders => self.replay_dirs.open = true,
                     }
-                    BrowserAction::EditFolders => self.replay_dirs.open = true,
                 }
-            }
-        });
-        for preview in &mut self.previews {
-            preview.show(ui.ctx());
+            });
         }
-        self.previews.retain(|p| p.open);
         self.check_screenshot(ui);
     }
 
@@ -448,11 +499,14 @@ fn main() -> std::process::ExitCode {
             if let Some(s) = &services {
                 s.send(Command::Settings(SettingsCommand::Get));
             }
-            let previews = args
+            let viewer = args
                 .replay
-                .map(|path| ReplayPreview::new(path, &cc.egui_ctx, args.frame))
-                .into_iter()
-                .collect();
+                .map(|path| ViewerTab::open(path, &cc.egui_ctx, args.frame));
+            let view = if viewer.is_some() {
+                MainView::Viewer
+            } else {
+                MainView::Library
+            };
             Ok(Box::new(SvrApp {
                 gpa: cc.get_proc_address.clone(),
                 video: args.video,
@@ -465,7 +519,8 @@ fn main() -> std::process::ExitCode {
                 library: Library::default(),
                 browser: Browser::default(),
                 status: None,
-                previews,
+                viewer,
+                view,
                 screenshot,
             }))
         }),
