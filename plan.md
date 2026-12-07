@@ -49,7 +49,7 @@ It is written so that independent agents can each pick up one step, finish it, a
 | 1.2 | Replay indexer (thread pool + cache + file watching) | 0.2, 0.4 | done |
 | 1.3 | Replay browser list (players, result, stock diff, filters) | 1.1, 1.2 | done |
 | 1.4 | Replay details panel (full stats) | 1.3, 5.0, 5.1 (soft) | todo |
-| 2.1 | Playback controller (frame clock, speed, commands) | 0.2 | todo |
+| 2.1 | Playback controller (frame clock, speed, commands) | 0.2 | done |
 | 2.2 | 2D renderer v1 (shapes-based) | 0.2, 0.4, R2 (soft) | todo |
 | 2.3 | Viewer tab shell + transport controls | 2.1, 2.2 | todo |
 | 2.4 | Keybinding system | 2.1 | todo |
@@ -406,15 +406,15 @@ Goal: at frame N of a replay, hand control of port X to a real controller with t
 ### 2.1 Playback controller
 - **Touches:** `crates/app/src/viewer/playback/` (pure logic, no egui types in the core)
 - **Do:**
-  - [ ] A single source of truth per tab: `frame`, `playing`, `speed`, `firstFrame`, `lastFrame`.
-  - [ ] Clock driven by the UI frame (`Instant` deltas) accumulating real time × speed → integer frame
+  - [x] A single source of truth per tab: `frame`, `playing`, `speed`, `firstFrame`, `lastFrame`.
+  - [x] Clock driven by the UI frame (`Instant` deltas) accumulating real time × speed → integer frame
         steps (no float frames are exposed). Call `request_repaint()` while playing.
-  - [ ] Time is injected (a `Clock` trait) so tests can drive it deterministically; marker auto-resume (3.4) uses the same clock.
-  - [ ] Commands: `play`, `pause`, `toggle`, `seek(frame)`, `step(±n)`, `skipSeconds(±s)`,
+  - [x] Time is injected (a `Clock` trait) so tests can drive it deterministically; marker auto-resume (3.4) uses the same clock.
+  - [x] Commands: `play`, `pause`, `toggle`, `seek(frame)`, `step(±n)`, `skipSeconds(±s)`,
         `setSpeed(x)` (presets 0.1, 0.25, 0.5, 0.75, 1, 1.5, 2).
-  - [ ] Emits `frameChanged`, plus `crossedFrames(from, to)` so marker actions (3.4) can fire even
+  - [x] Emits `frameChanged`, plus `crossedFrames(from, to)` so marker actions (3.4) can fire even
         when playback skips past a frame at high speed. Seeking does **not** fire marker actions.
-  - [ ] A source adapter trait: `render_frame(frame)`, `on_seek(frame)`, `is_ready(frame)`. The
+  - [x] A source adapter trait: `render_frame(frame)`, `on_seek(frame)`, `is_ready(frame)`. The
         clock waits (buffering state) when a source isn't ready, which the video source needs.
 - **Done when:** unit tests cover speed math, clamping at both ends, step/skip, and crossed-frame reporting.
 
@@ -887,3 +887,19 @@ _(Append here: gotchas, deviations from the plan, things the next agent must kno
     "ended (3)"; it is now `GameEndKind::Ko`. `CACHE_VERSION` is 2, so caches rebuild once.
   - Without `--video` the test clip no longer plays; `--video <file>` shows it in a "Video test" window and
     `--smoke-test` still uses `test/media/test-pattern.mp4`.
+- **2026-12-07 · 2.1** — `crates/app/src/viewer/playback/` (`PlaybackController<C: Clock>`), pure and unit-tested
+  (14 tests); not used by the UI until 2.3 (the module is `allow(dead_code)` until then).
+  - Use: send commands (`play`, `pause`, `toggle`, `seek`, `step(n)`, `skip_seconds(s)`, `set_speed`, `faster`,
+    `slower`), call `tick(&mut source)` once per UI frame, then `take_events()`. Request a repaint while
+    `is_animating()`. Events: `FrameChanged`, `Crossed { from, to }` (frames `from+1..=to` reached by playing),
+    `PlayingChanged`, `SpeedChanged`, `Buffering`, `ReachedEnd`.
+  - **Only playback crosses frames**: `seek`, `step` and `skip_seconds` never emit `Crossed`, so markers (3.4) fire
+    only while playing. Pausing on a marker's frame and playing again doesn't fire it again (crossing starts at
+    the next frame).
+  - `step` pauses first (the `,` / `.` keys); `seek` and `skip_seconds` keep playing. Playing at the last frame
+    starts over from the first. Speed is clamped to the preset range (0.1–2×).
+  - Real time per tick is capped at 250 ms (`MAX_TICK`): after a stall playback goes on instead of jumping. While
+    the source isn't ready for the next frame (`FrameSource::is_ready`), playback holds (`Buffering(true)`) and the
+    waiting time is dropped, not caught up.
+  - `FrameSource::render_frame` is called on every tick with the current frame (sources skip repeated frames);
+    `on_seek` once after any jump, on the next tick. `set_last_frame` handles replays that grow while recorded.
