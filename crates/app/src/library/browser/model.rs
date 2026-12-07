@@ -689,9 +689,10 @@ pub(crate) mod tests {
         assert_eq!(r.stage_name, "FD");
         assert_eq!(r.duration, "3:25");
         let sep = std::path::MAIN_SEPARATOR;
+        // The rest of the path is shown as stored (Windows keeps the test's `/`).
         assert_eq!(
             r.folder,
-            format!("~{sep}Slippi/2025-12").replace('/', &sep.to_string())
+            format!("~{sep}{}", Path::new("Slippi/2025-12").display())
         );
         assert_eq!(r.file_name, "Game_1.slp");
         assert_eq!(r.players[0].label, "NameAAA (AAA#1)");
