@@ -2,7 +2,9 @@
 //!
 //! Usage: `slippi-vod-review [--video <file>] [--smoke-test]`
 //!
-//! `--smoke-test` plays the video until 30 frames were rendered with real pixels, prints a
+//! The main view is the replay library. `--video` plays a video file in a test window (the
+//! libmpv path that HQ renders will use, 6.3). `--smoke-test` plays the video (by default the
+//! test clip in `test/media/`) until 30 frames were rendered with real pixels, prints a
 //! summary and exits with 0 (or 1 after a 15 s timeout). It checks the libmpv → GL → egui path.
 
 // Unsafe code is only allowed in the libmpv glue module (viewer::sources::video::mpv_gl).
@@ -14,6 +16,7 @@ mod viewer;
 
 use eframe::egui;
 use library::Library;
+use library::browser::{Browser, BrowserAction};
 use library::settings::{ReplayDirsWindow, format_count};
 use services::{ServiceConfig, Services};
 use std::path::PathBuf;
@@ -56,7 +59,7 @@ fn parse_args() -> Result<Args, String> {
             _ => return Err(format!("unknown argument {a:?} (try --help)")),
         }
     }
-    if args.video.is_none() {
+    if args.smoke_test && args.video.is_none() {
         args.video = default_test_video();
     }
     Ok(args)
@@ -85,6 +88,9 @@ struct SvrApp {
     service_warning: Option<String>,
     replay_dirs: ReplayDirsWindow,
     library: Library,
+    browser: Browser,
+    /// Short-lived message in the status bar.
+    status: Option<String>,
 }
 
 impl SvrApp {
@@ -116,7 +122,6 @@ impl SvrApp {
 
     fn start_player(&mut self, ui: &egui::Ui, frame: &mut eframe::Frame) {
         let Some(path) = self.video.clone() else {
-            self.player = Player::Failed("no video given (--video <file>)".into());
             return;
         };
         let Some(gpa) = self.gpa.clone() else {
@@ -192,11 +197,16 @@ impl eframe::App for SvrApp {
                 ui.heading(APP_NAME);
                 ui.separator();
                 match &self.player {
-                    Player::Running(p) => ui.label(format!("video: {} frames rendered", p.frames_rendered())),
-                    Player::Failed(e) => ui.colored_label(ui.visuals().error_fg_color, e),
-                    Player::NotStarted => ui.label("starting…"),
+                    Player::Running(p) => {
+                        ui.label(format!("video: {} frames rendered", p.frames_rendered()));
+                        ui.separator();
+                    }
+                    Player::Failed(e) => {
+                        ui.colored_label(ui.visuals().error_fg_color, e);
+                        ui.separator();
+                    }
+                    Player::NotStarted => {}
                 };
-                ui.separator();
                 match &self.settings {
                     Some(s) => {
                         let text = match (s.replay_dirs.len(), self.replay_dirs.total_replays(s)) {
@@ -246,15 +256,49 @@ impl eframe::App for SvrApp {
                 }
             }
         }
-        egui::CentralPanel::default().show(ui, |ui| {
-            if let Player::Running(p) = &self.player
-                && let Some(size) = p.video_size()
-            {
-                ui.centered_and_justified(|ui| {
+        egui::Panel::bottom("status").show(ui, |ui| {
+            ui.horizontal(|ui| {
+                match self.browser.selected().and_then(|p| self.library.get(p)) {
+                    Some(row) => ui
+                        .label(row.status_line())
+                        .on_hover_text(row.entry.path.display().to_string()),
+                    None => ui.weak("Click a replay to select it; double-click or Enter opens it."),
+                };
+                if let Some(s) = &self.status {
+                    ui.separator();
+                    ui.label(s);
+                }
+            });
+        });
+        if let Player::Running(p) = &self.player
+            && let Some(size) = p.video_size()
+        {
+            egui::Window::new("Video test")
+                .default_size([480.0, 270.0])
+                .show(ui.ctx(), |ui| {
                     let image =
                         egui::Image::new((p.texture_id(), size)).fit_to_exact_size(ui.available_size());
                     ui.add(image.maintain_aspect_ratio(true));
                 });
+        }
+        egui::CentralPanel::default().show(ui, |ui| {
+            for action in self.browser.show(ui, &self.library, self.settings.as_ref()) {
+                match action {
+                    BrowserAction::Open(path) => {
+                        let name = path
+                            .file_name()
+                            .map(|f| f.to_string_lossy().into_owned())
+                            .unwrap_or_default();
+                        // Viewer tabs come with steps 2.3 / 2.6.
+                        self.status = Some(format!("Opening {name}: the replay viewer isn't built yet"));
+                    }
+                    BrowserAction::SaveSettings(s) => {
+                        if let Some(services) = &self.services {
+                            services.send(Command::Settings(SettingsCommand::Update(s)));
+                        }
+                    }
+                    BrowserAction::EditFolders => self.replay_dirs.open = true,
+                }
             }
         });
     }
@@ -320,6 +364,8 @@ fn main() -> std::process::ExitCode {
                 service_warning,
                 replay_dirs: ReplayDirsWindow::default(),
                 library: Library::default(),
+                browser: Browser::default(),
+                status: None,
             }))
         }),
     );

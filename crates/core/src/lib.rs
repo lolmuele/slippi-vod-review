@@ -3,6 +3,7 @@
 #![forbid(unsafe_code)]
 
 pub mod consts;
+pub mod melee;
 pub mod msg;
 pub mod settings;
 pub mod types;

@@ -23,6 +23,8 @@ pub struct Settings {
     /// Where HQ renders go; `None` = the platform cache dir (6.2).
     pub render_cache_dir: Option<PathBuf>,
     pub events: EventThresholds,
+    /// Players the browser offers as one-click filters (1.3): connect codes (`ABCD#123`) or names.
+    pub pinned_players: Vec<String>,
 }
 
 impl Default for Settings {
@@ -35,6 +37,7 @@ impl Default for Settings {
             keybind_overrides: BTreeMap::new(),
             render_cache_dir: None,
             events: EventThresholds::default(),
+            pinned_players: Vec::new(),
         }
     }
 }
@@ -175,8 +178,8 @@ impl Settings {
         issues
     }
 
-    /// Fix every issue that has an obvious fix: drop empty and duplicate folders and empty
-    /// keybinds, reset out-of-range thresholds to their defaults.
+    /// Fix every issue that has an obvious fix: drop empty and duplicate folders, empty
+    /// keybinds and empty or duplicate pinned players, reset out-of-range thresholds to their defaults.
     pub fn sanitize(mut self) -> Self {
         let mut seen = Vec::<PathBuf>::new();
         self.replay_dirs.retain(|d| {
@@ -187,6 +190,14 @@ impl Settings {
             keep
         });
         self.keybind_overrides.retain(|_, k| !k.trim().is_empty());
+        let mut pinned = Vec::<String>::new();
+        for p in std::mem::take(&mut self.pinned_players) {
+            let p = p.trim();
+            if !p.is_empty() && !pinned.iter().any(|q| q.eq_ignore_ascii_case(p)) {
+                pinned.push(p.to_string());
+            }
+        }
+        self.pinned_players = pinned;
         let def = EventThresholds::default();
         for issue in self.validate() {
             if let SettingsIssue::ThresholdOutOfRange { field } = issue {
@@ -436,6 +447,21 @@ mod tests {
         let s =
             migrate(json!({"schema_version": 1, "replay_dirs": [{"path": "/a"}, {"path": "/a"}]})).unwrap();
         assert_eq!(s.replay_dirs.len(), 1);
+    }
+
+    #[test]
+    fn pinned_players_are_trimmed_and_deduped() {
+        let s = migrate(json!({"schema_version": 1,
+            "pinned_players": [" ABC#1 ", "abc#1", "", "Coach", "  "]}))
+        .unwrap();
+        assert_eq!(s.pinned_players, vec!["ABC#1".to_string(), "Coach".to_string()]);
+        // Files from before 1.3 have none.
+        assert!(
+            migrate(json!({"schema_version": 1}))
+                .unwrap()
+                .pinned_players
+                .is_empty()
+        );
     }
 
     #[test]

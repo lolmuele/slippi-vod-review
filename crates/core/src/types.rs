@@ -363,7 +363,7 @@ pub struct PlayerSummary {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "camelCase")]
 pub enum GameEndKind {
-    /// Someone lost all stocks.
+    /// Someone (or a whole team) lost all stocks.
     Ko,
     Time,
     /// LRAS: `quitter` (port) pressed L+R+A+Start, if known.
@@ -372,7 +372,7 @@ pub enum GameEndKind {
     },
     /// No Game End event: the recording stops (crash, disconnect, still being written).
     Unfinished,
-    /// Game End with another method (e.g. "unresolved", or values only special modes write).
+    /// Game End with another method ("unresolved", or values only special modes write).
     Other {
         method: u8,
     },

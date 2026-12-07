@@ -66,6 +66,19 @@ pub fn winners(end: Option<&GameEnd>, sides: &[Side], is_teams: bool) -> Vec<u8>
     Vec::new()
 }
 
+/// How the game ended. "Resolved" (3) is a normal finish: Slippi writes it for team games that
+/// ended by elimination, and before 2.0 for every finished game; the winners come from placements.
+fn end_kind(end: Option<&GameEnd>) -> GameEndKind {
+    match end.map(|e| (e.method, e.lras_initiator)) {
+        None => GameEndKind::Unfinished,
+        Some((EndMethod::Game | EndMethod::Resolved, _)) => GameEndKind::Ko,
+        Some((EndMethod::Time, _)) => GameEndKind::Time,
+        Some((EndMethod::NoContest, quitter)) => GameEndKind::Quit { quitter },
+        Some((EndMethod::Unresolved, _)) => GameEndKind::Other { method: 0 },
+        Some((EndMethod::Unknown(m), _)) => GameEndKind::Other { method: m },
+    }
+}
+
 /// Better = more stocks, then lower percent.
 fn better(a: (u32, f32), b: (u32, f32)) -> std::cmp::Ordering {
     b.0.cmp(&a.0).then(a.1.total_cmp(&b.1))
@@ -272,15 +285,7 @@ pub fn summarize(o: &Overview) -> ReplaySummary {
     let end = o.summary.end.as_ref();
     let winners = winners(end, &sides, start.is_teams);
     let stock_diff = stock_diff(&winners, &sides, start.is_teams);
-    let end_kind = match end.map(|e| (e.method, e.lras_initiator)) {
-        None => GameEndKind::Unfinished,
-        Some((EndMethod::Game, _)) => GameEndKind::Ko,
-        Some((EndMethod::Time, _)) => GameEndKind::Time,
-        Some((EndMethod::NoContest, quitter)) => GameEndKind::Quit { quitter },
-        Some((EndMethod::Unresolved, _)) => GameEndKind::Other { method: 0 },
-        Some((EndMethod::Resolved, _)) => GameEndKind::Other { method: 3 },
-        Some((EndMethod::Unknown(m), _)) => GameEndKind::Other { method: m },
-    };
+    let end_kind = end_kind(end);
     let played_at_ms = o
         .summary
         .metadata
@@ -375,6 +380,16 @@ mod tests {
         assert_eq!(stock_diff(&[1], &sides, false), Some(3));
         let without = end(EndMethod::Game, None, None);
         assert_eq!(winners(Some(&without), &sides, false), [1]);
+        assert_eq!(end_kind(Some(&with)), GameEndKind::Ko);
+        assert_eq!(
+            end_kind(Some(&end(EndMethod::Resolved, None, None))),
+            GameEndKind::Ko
+        );
+        assert_eq!(
+            end_kind(Some(&end(EndMethod::NoContest, Some(1), None))),
+            GameEndKind::Quit { quitter: Some(1) }
+        );
+        assert_eq!(end_kind(None), GameEndKind::Unfinished);
         // Unknown methods go by placements, like slippi-js.
         let odd = end(EndMethod::Unknown(9), None, Some(vec![(0, 0), (1, 1)]));
         assert_eq!(winners(Some(&odd), &sides, false), [0]);

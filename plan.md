@@ -47,7 +47,7 @@ It is written so that independent agents can each pick up one step, finish it, a
 | R3  | Research: player take-over approaches | — | todo |
 | 1.1 | Replay directories settings UI | 0.2 | done |
 | 1.2 | Replay indexer (thread pool + cache + file watching) | 0.2, 0.4 | done |
-| 1.3 | Replay browser list (players, result, stock diff, filters) | 1.1, 1.2 | todo |
+| 1.3 | Replay browser list (players, result, stock diff, filters) | 1.1, 1.2 | done |
 | 1.4 | Replay details panel (full stats) | 1.3, 5.0, 5.1 (soft) | todo |
 | 2.1 | Playback controller (frame clock, speed, commands) | 0.2 | todo |
 | 2.2 | 2D renderer v1 (shapes-based) | 0.2, 0.4, R2 (soft) | todo |
@@ -121,6 +121,7 @@ but they aren't tested), live spectating of games in progress.
 | 2026-12-07 | **Rust native: eframe/egui (glow) + libmpv (render API) + peppi**, one Cargo workspace (see [R0b](docs/research/R0b-rust-native-desktop.md)) | Measured on the main machine (Hyprland/Wayland, NVIDIA): frame-exact seeks 20/20 (~20 ms), ±1 frame steps 60/60, playback with a heavy overlay showed every frame; Chromium also passed, so video was a tie. Native wins on: no browser in the app, files played straight from disk, no timer quirks, small app, one language. Costs accepted: port slippi-js stats to Rust (5.0), a lenient replay reader because peppi rejects ~2.8 % of real replays that slippi-js reads (0.4), hand-built UI widgets |
 | 2026-12-07 | Lenient replay reading **without forking peppi**: `crates/replay` pre-scans the event stream with peppi's own rules (event sizes, frame-id and port checks), cuts damaged replays after the last complete frame, and gives peppi a repaired copy | Same result as a fork (every replay readable, no panics) with stock peppi 2.1.2; nothing to maintain or upstream. On the owner's 25,941 replays: 0 unreadable (was 730) |
 | 2026-12-07 | Library index reads only each replay's **start and last ~16 KB** (Game Start, Game End, metadata, last frame's post-frame updates); damaged files get the full lenient read. Content hashes are computed lazily (4.1) | Winner and stock difference need the final stocks, which header-only reads lack; reading whole files means 68 GB for the owner's library. 32k replays index in 2.3 s warm, cached start 0.14 s |
+| 2026-12-07 | Dates and times in the UI use **`jiff`** (system time zone on Linux and Windows) | Needed for local dates in the list and the date filter; `std` has no time zones. Smaller API surface than `chrono`, tz database handled on both OSes |
 | 2026-12-07 | Step backwards with an **exact seek to frame N−1**, never mpv's `frame-back-step` | `frame-back-step` stalled on 6/30 back-steps in R0b; exact seeks were 100 % exact and fast |
 | 2026-12-07 | **Take-over is staged**: research first, then the simplest working approach (savestate / TM CE), then optionally a patched playback Dolphin | Smooth take-over probably needs C++/ASM changes to Slippi; it shouldn't block the rest of the app |
 | 2026-12-07 | Session files reference replays by **path + content hash**, never by path alone | Lets missing replays be relinked, and keeps portable sessions possible later |
@@ -377,11 +378,14 @@ Goal: at frame N of a replay, hand control of port X to a real controller with t
 ### 1.3 Replay browser list
 - **Touches:** `crates/app/src/library/`
 - **Do:**
-  - [ ] Virtualised table (`egui_extras::TableBuilder`, only visible rows are laid out): date, stage, P1 (character icon, name/code) vs P2,
+  - [x] Virtualised table (`egui_extras::TableBuilder`, only visible rows are laid out): date, stage, P1 (character icon, name/code) vs P2,
         result (winner highlighted), stock difference (e.g. "+2"), duration, directory.
-  - [ ] Sort by any column; filter by player name/code, character, stage, and date range; free-text search.
-  - [ ] "Pinned players": quick filter for a student's connect code.
-  - [ ] Double-click or Enter opens the replay in a new viewer tab (2.6); single click selects and shows details (1.4).
+        _Character icons wait for R2 (assets); the list shows a port-coloured dot and the character's short name._
+  - [x] Sort by any column; filter by player name/code, character, stage, and date range; free-text search.
+  - [x] "Pinned players": quick filter for a student's connect code.
+  - [x] Double-click or Enter opens the replay in a new viewer tab (2.6); single click selects and shows details (1.4).
+        _The browser emits `BrowserAction::Open(path)`; until 2.3/2.6 the app only shows a status message. The status bar
+        shows a one-line summary of the selected replay until 1.4._
 - **Done when:** browsing and filtering 25,000 replays stays smooth.
 
 ### 1.4 Replay details panel
@@ -857,3 +861,29 @@ _(Append here: gotchas, deviations from the plan, things the next agent must kno
     `cargo run --release -p svr-replay --example overview_dir -- <folder>`.
   - The app can no longer be cross-checked for Windows from Linux (`rusqlite`'s bundled SQLite and peppi's
     C deps need MSVC); CI's Windows job covers it.
+- **2026-12-07 · 1.3** — Replay browser (`crates/app/src/library/browser/`): the library is now the app's main view.
+  - `model.rs` is the pure, tested part: `Row` (every column pre-formatted once per entry, when it arrives from the
+    indexer; `Library` stores rows instead of raw entries, `Library::get(path)` finds one), `Filter` → `CompiledFilter`,
+    `build_view` (filter + sort, ties by date then path; rows without a value in the sorted column go last).
+  - **Player perspective:** when the player filter matches exactly one player of a game, the result reads Win/Loss/Tie and
+    the stock difference is signed from their side (red when negative); that player's side is listed first. A filter
+    containing `#` is a connect code and matches exactly; other text matches part of a name, code or name tag. With
+    a character also picked, the same player must be on it.
+  - Free-text search: every word must appear in names, codes, tags, character names, stage names, the result text
+    ("lras", "time", "unfinished", "tie", "incomplete" for damaged files), the file name, folder or Slippi version.
+  - Date filter takes `YYYY`, `YYYY-MM` or `YYYY-MM-DD` (both ends inclusive, local time zone); "Hide < 30 s" drops
+    handwarmers and quick quits.
+  - Pinned players live in `Settings::pinned_players` (additive core change, `#[serde(default)]`, trimmed and
+    deduplicated by `sanitize`). Pin from the player field; click a pin to filter, right-click to unpin.
+  - Keyboard (when no text field has focus): ↑/↓, Page Up/Down, Home/End move the selection, Enter opens.
+  - New core module `svr_core::melee`: character and stage names (from slippi-js 9.1.3), for 1.4, 2.2 and later steps.
+  - The default egui fonts have **no emoji or arrow glyphs** (🔍, 📌, ⚠, ▼ render as boxes): use text or paint shapes.
+  - Measured (release): 32k synthetic rows, worst filter+sort 9 ms (sort by players), typical 1 ms; building the rows
+    once on start 56 ms. While indexing, the list is rebuilt at most every 300 ms. Checked in the app on the owner's
+    library (25,941 replays, with filters preset for the test): list, player perspective, search and the live
+    rebuild during a full re-index. Scrolling and typing weren't driven by hand (that would take focus from the
+    owner's desktop); only the visible rows are laid out, so scrolling costs the same at any size.
+  - Fixed in 1.2's summary: Game End method 3 ("resolved", written for team games won by elimination) was shown as
+    "ended (3)"; it is now `GameEndKind::Ko`. `CACHE_VERSION` is 2, so caches rebuild once.
+  - Without `--video` the test clip no longer plays; `--video <file>` shows it in a "Video test" window and
+    `--smoke-test` still uses `test/media/test-pattern.mp4`.

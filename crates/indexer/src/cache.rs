@@ -9,7 +9,7 @@ use svr_core::types::LibraryEntry;
 
 /// Bump when `LibraryEntry`/`ReplaySummary` or the way they are computed changes: old caches are
 /// then rebuilt instead of showing stale data.
-pub const CACHE_VERSION: i32 = 1;
+pub const CACHE_VERSION: i32 = 2;
 
 pub struct Cache {
     conn: Connection,
