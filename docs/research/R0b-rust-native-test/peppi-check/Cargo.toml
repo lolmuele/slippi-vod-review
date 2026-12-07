@@ -1,0 +1,8 @@
+[package]
+name = "peppi-check"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+peppi = "2.1.2"
+rayon = "1.12.0"

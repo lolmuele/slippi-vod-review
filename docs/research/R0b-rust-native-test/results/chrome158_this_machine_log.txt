@@ -1,0 +1,97 @@
+{"engine":"chrome_here","ua":"Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/158.0.0.0 Safari/537.36","hasRVFC":true,"hasPlaybackQuality":true,"canPlayH264":"probably","variants":[]}
+src http://127.0.0.1:8765/media/g30.mp4
+probe fetch 206 100 ct=video/mp4 cr=bytes 0-99/64160172 acao=*
+{
+ "name": "http_g30",
+ "src": "http://127.0.0.1:8765/media/g30.mp4",
+ "loadMs": 75,
+ "duration": 60,
+ "randomSeek": {
+  "n": 40,
+  "exact": 40,
+  "p50": 24.4,
+  "p95": 40.1,
+  "max": 43.1
+ },
+ "frameStep": {
+  "fwdExact": "90/90",
+  "backExact": "90/90",
+  "p50": 24.5,
+  "p95": 39.2,
+  "max": 42,
+  "mismatches": []
+ },
+ "play_x1": {
+  "expectedFrames": 480,
+  "wallMs": 8008,
+  "dateMs": 8008,
+  "mediaFrames": 478,
+  "rateSeen": 1,
+  "pixelSpotChecks": "15/15 ok",
+  "advanced": 477,
+  "presentedCallbacks": 478,
+  "repeats": 0,
+  "skips": 0,
+  "backwards": 0,
+  "droppedByEngine": 0,
+  "rafP50": 5,
+  "rafP95": 5.1,
+  "rafMax": 20,
+  "rafOver25ms": 0
+ },
+ "play_x1_overlay": {
+  "expectedFrames": 480,
+  "wallMs": 8001,
+  "dateMs": 8001,
+  "mediaFrames": 478,
+  "rateSeen": 1,
+  "pixelSpotChecks": "15/15 ok",
+  "advanced": 475,
+  "presentedCallbacks": 470,
+  "repeats": 0,
+  "skips": 5,
+  "backwards": 0,
+  "droppedByEngine": 4,
+  "rafP50": 5,
+  "rafP95": 10,
+  "rafMax": 60,
+  "rafOver25ms": 1
+ },
+ "play_x0.25_overlay": {
+  "expectedFrames": 60,
+  "wallMs": 4003,
+  "dateMs": 4003,
+  "mediaFrames": 58,
+  "rateSeen": 0.25,
+  "pixelSpotChecks": "1/1 ok",
+  "advanced": 56,
+  "presentedCallbacks": 57,
+  "repeats": 0,
+  "skips": 0,
+  "backwards": 0,
+  "droppedByEngine": 0,
+  "rafP50": 5,
+  "rafP95": 15,
+  "rafMax": 20.1,
+  "rafOver25ms": 0
+ },
+ "play_x2_overlay": {
+  "expectedFrames": 480,
+  "wallMs": 4001,
+  "dateMs": 4001,
+  "mediaFrames": 474,
+  "rateSeen": 2,
+  "pixelSpotChecks": "14/14 ok",
+  "advanced": 473,
+  "presentedCallbacks": 432,
+  "repeats": 0,
+  "skips": 2,
+  "backwards": 0,
+  "droppedByEngine": 0,
+  "rafP50": 5,
+  "rafP95": 5.1,
+  "rafMax": 5.1,
+  "rafOver25ms": 0
+ }
+}
+posted

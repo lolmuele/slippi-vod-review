@@ -18,8 +18,8 @@ It is written so that independent agents can each pick up one step, finish it, a
    commit of your branch). One agent per step.
 3. **Branch** `step/<id>-<short-name>` (e.g. `step/2.1-playback-clock`).
 4. **Stay inside the step's `Touches` paths.** If you must change something outside them —
-   especially `src/shared/` — keep the change minimal and backwards compatible, and say so in the PR.
-5. **Meet every acceptance criterion.** Add tests for all pure logic (`src/analysis`, `src/shared`,
+   especially `crates/core/` — keep the change minimal and backwards compatible, and say so in the PR.
+5. **Meet every acceptance criterion.** Add tests for all pure logic (`crates/analysis`, `crates/core`, `crates/replay`,
    the playback controller, the session schema).
 6. **Finish**: set the status to `done`, tick the step's checkboxes, and add notes under
    `Notes from implementers` if the next agent needs to know something. Open a PR to `main`.
@@ -36,19 +36,21 @@ It is written so that independent agents can each pick up one step, finish it, a
 
 | ID  | Step | Depends on | Status |
 |-----|------|------------|--------|
-| 0.1 | Project scaffold (Electron + Vite + React + TS, lint, tests, CI) | — | todo |
-| 0.2 | Shared types, IPC contract, settings store | 0.1 | todo |
+| 0.1 | Project scaffold (Rust workspace, eframe/egui + libmpv, clippy, tests, CI) | — | todo |
+| 0.2 | Core types, UI ⇄ service message contract, settings store | 0.1 | todo |
 | 0.3 | Test fixtures (sample replays) | 0.1 | todo |
-| R0  | Research: Electron vs Tauri, measured ([report](docs/research/R0-desktop-framework.md)) | — | done |
+| 0.4 | Replay reader: peppi + lenient fallback for truncated/corrupt replays | 0.1, 0.3 | todo |
+| R0  | Research: Electron vs Tauri, measured ([report](docs/research/R0-desktop-framework.md)); superseded by R0b | — | done |
+| R0b | Research: Rust native (egui + libmpv) video vs Chromium, peppi on a real library, on the main machine ([report](docs/research/R0b-rust-native-desktop.md)) | — | done |
 | R1  | Research: driving Slippi playback Dolphin + frame dumping | — | todo |
 | R2  | Research: 2D renderer assets (animations, stages) | — | todo |
 | R3  | Research: player take-over approaches | — | todo |
 | 1.1 | Replay directories settings UI | 0.2 | todo |
-| 1.2 | Replay indexer (worker + cache + file watching) | 0.2, 0.3 | todo |
+| 1.2 | Replay indexer (thread pool + cache + file watching) | 0.2, 0.4 | todo |
 | 1.3 | Replay browser list (players, result, stock diff, filters) | 1.1, 1.2 | todo |
-| 1.4 | Replay details panel (full stats) | 1.3, 5.1 (soft) | todo |
+| 1.4 | Replay details panel (full stats) | 1.3, 5.0, 5.1 (soft) | todo |
 | 2.1 | Playback controller (frame clock, speed, commands) | 0.2 | todo |
-| 2.2 | 2D renderer v1 (shapes-based) | 0.2, R2 (soft) | todo |
+| 2.2 | 2D renderer v1 (shapes-based) | 0.2, 0.4, R2 (soft) | todo |
 | 2.3 | Viewer tab shell + transport controls | 2.1, 2.2 | todo |
 | 2.4 | Keybinding system | 2.1 | todo |
 | 2.5 | Timeline (scrubber, zoom, tracks framework) | 2.1 | todo |
@@ -60,7 +62,8 @@ It is written so that independent agents can each pick up one step, finish it, a
 | 3.5 | Presentation mode | 3.4 | todo |
 | 4.1 | Session file format + save/load/autosave | 3.4, 2.6 | todo |
 | 4.2 | Missing-replay relinking + portability hooks | 4.1 | todo |
-| 5.1 | Game event detection library | 0.2, 0.3 | todo |
+| 5.0 | Stats library (port of slippi-js stats: conversions, combos, actions, overall) | 0.4 | todo |
+| 5.1 | Game event detection library | 5.0 | todo |
 | 5.2 | Event tracks in the timeline + toggles | 5.1, 2.5 | todo |
 | 5.3 | Event navigation + "event → marker" | 5.2, 3.3 | todo |
 | 6.1 | Dolphin + ISO locator and isolated Dolphin config | R1, 0.2 | todo |
@@ -77,9 +80,9 @@ It is written so that independent agents can each pick up one step, finish it, a
 **Parallel lanes once 0.x is done** (each lane can have its own agent):
 
 ```
-Lane A  Library   : 1.1 → 1.2 → 1.3 → 1.4
+Lane A  Library   : 0.4 → 1.1 → 1.2 → 1.3 → 1.4
 Lane B  Viewer    : 2.1 → 2.3 → 2.6        (2.2, 2.4 and 2.5 in parallel with 2.3)
-Lane C  Analysis  : 5.1 → 5.2 → 5.3
+Lane C  Analysis  : 5.0 → 5.1 → 5.2 → 5.3
 Lane D  Dolphin   : R1 → 6.1 → 6.2 → 6.3 → 6.4
 Lane E  Take-over : R3 → 7.1 → 7.2 → 7.3
 Lane F  Annotate  : 3.1 → 3.2 → 3.3 → 3.4 → 3.5 → 4.1 → 4.2   (starts once 2.3/2.5 land)
@@ -114,98 +117,102 @@ but they aren't tested), live spectating of games in progress.
 | Date | Decision | Why |
 |------|----------|-----|
 | 2026-12-07 | **Hybrid rendering**: a built-in 2D renderer (instant, fully controllable) plus optional "HQ" video pre-rendered through Slippi playback Dolphin, both driven by the same frame clock | Slippi Dolphin is hard to control from outside (frame step, overlays, binding markers); pure 2D doesn't look like the real game |
-| 2026-12-07 | **Electron + TypeScript + React + Vite** (Tauri measured and rejected, see [R0](docs/research/R0-desktop-framework.md)) | On the target Linux machine, Tauri's WebKitGTK couldn't play video through its asset protocol, starved `setTimeout` about 7× during rendering, presented fewer frames, and lost frame callbacks under the usual NVIDIA workaround. Chromium had none of these problems. Rust itself was not the issue |
+| 2026-12-07 | ~~Electron + TypeScript + React + Vite~~ (Tauri measured and rejected, see [R0](docs/research/R0-desktop-framework.md)) | **Superseded the same day by the next row.** R0 only compared two ways of shipping a web page, and was measured on a different machine |
+| 2026-12-07 | **Rust native: eframe/egui (glow) + libmpv (render API) + peppi**, one Cargo workspace (see [R0b](docs/research/R0b-rust-native-desktop.md)) | Measured on the main machine (Hyprland/Wayland, NVIDIA): frame-exact seeks 20/20 (~20 ms), ±1 frame steps 60/60, playback with a heavy overlay showed every frame; Chromium also passed, so video was a tie. Native wins on: no browser in the app, files played straight from disk, no timer quirks, small app, one language. Costs accepted: port slippi-js stats to Rust (5.0), a lenient replay reader because peppi rejects ~2.8 % of real replays that slippi-js reads (0.4), hand-built UI widgets |
+| 2026-12-07 | Step backwards with an **exact seek to frame N−1**, never mpv's `frame-back-step` | `frame-back-step` stalled on 6/30 back-steps in R0b; exact seeks were 100 % exact and fast |
 | 2026-12-07 | **Take-over is staged**: research first, then the simplest working approach (savestate / TM CE), then optionally a patched playback Dolphin | Smooth take-over probably needs C++/ASM changes to Slippi; it shouldn't block the rest of the app |
 | 2026-12-07 | Session files reference replays by **path + content hash**, never by path alone | Lets missing replays be relinked, and keeps portable sessions possible later |
-| 2026-12-07 | Internal time unit is the **Slippi frame index** (integer, starts at −123) everywhere: markers, events, drawings, video sync | One unit, no float drift; matches slippi-js |
+| 2026-12-07 | Internal time unit is the **Slippi frame index** (integer, starts at −123) everywhere: markers, events, drawings, video sync | One unit, no float drift; matches peppi and slippi-js |
 
 ---
 
 ## 4. Architecture overview
 
+One native process. The UI thread (egui) never blocks on I/O: slow work runs on background
+service threads that talk to the UI through typed message enums over channels.
+
 ```
-┌──────────────────────────── Electron main process ─────────────────────────────┐
-│ settings store │ replay indexer (worker threads + SQLite cache + fs watcher)    │
+┌──────────────────────── Background services (threads) ─────────────────────────┐
+│ settings store │ replay indexer (rayon pool + SQLite cache + notify watcher)    │
 │ session files  │ Dolphin manager (locate, launch, comm file, frame dump, ffmpeg)│
-│ take-over launcher                                                              │
+│ take-over launcher │ analysis jobs (stats, event detection)                     │
 └───────────────▲─────────────────────────────────────────────────────────────────┘
-                │ typed IPC (src/shared/ipc.ts) via preload contextBridge
-┌───────────────┴──────────────── Renderer (React) ───────────────────────────────┐
+                │ typed messages (crates/core/src/msg.rs): Command → service, Event → UI
+┌───────────────┴──────────────── UI thread (eframe/egui) ────────────────────────┐
 │ Library view: directory list, replay table, details panel                      │
 │ Viewer tabs: ┌───────────────────────────────────────────────┐                  │
 │              │ PlaybackController (frame clock, single truth) │                  │
 │              └──────┬──────────────┬───────────────┬──────────┘                  │
 │        Source: 2D renderer | HQ video   Overlay (drawings)   Timeline           │
-│                                         Markers + actions    (scrubber, markers, │
-│                                                               event tracks)      │
+│                (egui painter) (libmpv → GL texture)          (scrubber, markers, │
+│                                         Markers + actions     event tracks)      │
 └──────────────────────────────────────────────────────────────────────────────────┘
-src/analysis (pure TS, no Electron): stats, event detection — runs in a worker
+crates/analysis (pure Rust, no UI): stats, event detection — unit-tested
 ```
 
 ### Proposed source layout
 
 ```
-src/
-  main/                 Electron main process
-    index.ts
-    settings/           persistent settings (electron-store or JSON)
-    indexer/            replay scanning, parsing in worker_threads, SQLite cache
-    sessions/           read/write/autosave session files
-    dolphin/            locate Dolphin + ISO, comm file, launch, frame dump, ffmpeg
-    takeover/
-    ipc/                handlers implementing src/shared/ipc.ts
-  preload/              contextBridge exposing a typed API
-  renderer/
-    app/                routing, layout, global keybinds
-    library/            browser list + details
-    viewer/
-      playback/         PlaybackController + hooks
-      sources/2d/       2D renderer
-      sources/video/    HQ video source
-      overlay/          drawing canvas + tools
+Cargo.toml              workspace
+crates/
+  core/                 pure, no UI, no I/O threads: types, constants, msg.rs (UI ⇄ service
+                        messages), settings schema, session schema + migrations (serde)
+  replay/               peppi wrapper + lenient fallback reader → ReplaySummary / frame arrays (0.4)
+  analysis/             pure: stats (5.0), event detectors (5.1)
+  indexer/              scanning, rayon parsing, rusqlite cache, notify watcher
+  dolphin/              locate Dolphin + ISO, comm file, launch, frame dump, ffmpeg
+  takeover/
+  app/                  the eframe binary
+    src/main.rs
+    src/services/       spawns background services, routes messages
+    src/app/            tab bar, layout, global keybinds
+    src/library/        browser list + details
+    src/viewer/
+      playback/         PlaybackController (pure logic, unit-tested)
+      sources/twod/     2D renderer
+      sources/video/    libmpv render-API source (see R0b spike)
+      overlay/          drawing layer + tools
       timeline/
       markers/
-    session/            session state (zustand or similar), undo/redo
-  analysis/             pure TS: stats wrappers, event detectors (unit-tested)
-  shared/               types, IPC contract, session schema (zod), constants
-docs/research/          research reports (R1–R3)
+    src/session/        session state, undo/redo
+docs/research/          research reports
 test/fixtures/          sample .slp files
 ```
 
-### Core data model (lives in `src/shared/`, finalised in 0.2 / 3.4 / 4.1)
+### Core data model (lives in `crates/core/`, finalised in 0.2 / 3.4 / 4.1)
 
-```ts
-type Frame = number;                       // Slippi frame index, -123 = first frame
+```rust
+pub type Frame = i32;                       // Slippi frame index, -123 = first frame
 
-interface ReplayRef { path: string; sha256: string; size: number; }
+#[derive(Serialize, Deserialize)] pub struct ReplayRef { pub path: PathBuf, pub sha256: String, pub size: u64 }
 
-interface Marker {
-  id: string; frame: Frame; label: string; color: string; note?: string;
-  actions: MarkerAction[];                 // run when playback reaches the frame
+pub struct Marker {
+    pub id: Uuid, pub frame: Frame, pub label: String, pub color: Rgba, pub note: Option<String>,
+    pub actions: Vec<MarkerAction>,         // run when playback reaches the frame
 }
-type MarkerAction =
-  | { kind: 'pause'; autoResumeAfterMs?: number }
-  | { kind: 'showLayer'; layerId: string }
-  | { kind: 'hideLayer'; layerId: string }
-  | { kind: 'setSpeed'; speed: number };
-
-interface AnnotationLayer {
-  id: string; name: string; source: 'any' | '2d' | 'video';  // drawn over which view
-  visibility:
-    | { kind: 'manual'; visible: boolean }
-    | { kind: 'range'; from: Frame; to: Frame }
-    | { kind: 'marker'; markerId: string; until: 'resume' | 'nextMarker' | Frame };
-  shapes: Shape[];                         // coordinates normalised 0..1 to the viewport
+pub enum MarkerAction {
+    Pause { auto_resume_after_ms: Option<u32> },
+    ShowLayer { layer_id: Uuid },
+    HideLayer { layer_id: Uuid },
+    SetSpeed { speed: f32 },
 }
 
-interface ViewerTabState {
-  id: string; title: string; replay: ReplayRef;
-  markers: Marker[]; layers: AnnotationLayer[];
-  view: { frame: Frame; speed: number; source: '2d' | 'video'; enabledEventTypes: string[] };
+pub struct AnnotationLayer {
+    pub id: Uuid, pub name: String, pub source: LayerSource,   // Any | TwoD | Video: drawn over which view
+    pub visibility: Visibility,             // Manual { visible } | Range { from, to } | Marker { marker_id, until: Resume | NextMarker | Frame(Frame) }
+    pub shapes: Vec<Shape>,                 // coordinates normalised 0..1 to the viewport
 }
 
-interface SessionFile { schemaVersion: number; name: string; tabs: ViewerTabState[]; createdAt: string; updatedAt: string; }
+pub struct ViewerTabState {
+    pub id: Uuid, pub title: String, pub replay: ReplayRef,
+    pub markers: Vec<Marker>, pub layers: Vec<AnnotationLayer>,
+    pub view: ViewState,                    // frame, speed, source (TwoD | Video), enabled_event_types
+}
+
+pub struct SessionFile { pub schema_version: u32, pub name: String, pub tabs: Vec<ViewerTabState>, pub created_at: String, pub updated_at: String }
 ```
+
+All of these derive `Serialize, Deserialize` (serde, `#[serde(tag = "kind")]` for enums).
 
 ---
 
@@ -213,27 +220,35 @@ interface SessionFile { schemaVersion: number; name: string; tabs: ViewerTabStat
 
 ### 0.1 Project scaffold
 - **Goal:** an empty app that starts on Linux and Windows, with tooling that every later step relies on.
-- **Touches:** repo root, `src/main/index.ts`, `src/preload/`, `src/renderer/app/`, `.github/workflows/`
+- **Touches:** repo root (`Cargo.toml` workspace, `rust-toolchain.toml`, `.cargo/`), `crates/*/` skeletons, `crates/app/src/main.rs`, `.github/workflows/`
 - **Do:**
-  - [ ] Electron + Vite + React + TypeScript (strict). `electron-vite` or an equivalent template.
-  - [ ] ESLint + Prettier, Vitest for unit tests, Playwright (Electron mode) for one smoke test.
-  - [ ] `contextIsolation: true`, `nodeIntegration: false`, preload exposes a typed API only.
-  - [ ] Scripts: `dev`, `build`, `test`, `lint`, `typecheck`.
-  - [ ] GitHub Actions CI: lint + typecheck + test on `ubuntu-latest` and `windows-latest`.
-  - [ ] Pick and add a LICENSE (coordinate with R2: reusing GPL code/data forces GPL).
-- **Done when:** `npm run dev` opens a window showing "slippi-vod-review" on both OSes; CI is green.
+  - [ ] Cargo workspace with the crates from §4 (empty libs). `eframe` with the **glow** backend
+        (libmpv's render API needs OpenGL), `libmpv2` in `app`.
+  - [ ] Show a test video through libmpv in the window, reusing the R0b spike's FBO → egui texture code,
+        so the hardest integration is proven in CI-built code from day one.
+  - [ ] `rustfmt`, `clippy` (`-D warnings`), `cargo test`; `#![forbid(unsafe_code)]` in every crate
+        except the libmpv glue module.
+  - [ ] GitHub Actions CI: fmt + clippy + test on `ubuntu-latest` (install `libmpv-dev`) and
+        `windows-latest` (download a pinned libmpv dev build, e.g. shinchiro's `mpv-dev-x86_64`, for
+        `mpv.lib` + `libmpv-2.dll`).
+  - [ ] Pick and add a LICENSE. Note: distributed libmpv/ffmpeg builds are usually GPL, and R2 may
+        reuse GPL data, so GPL-3.0 is the likely choice.
+- **Done when:** `cargo run -p app` opens a window showing "slippi-vod-review" and a test video on both OSes; CI is green.
 
-### 0.2 Shared types, IPC contract, settings store
+### 0.2 Core types, UI ⇄ service message contract, settings store
 - **Goal:** the contracts other lanes code against.
-- **Touches:** `src/shared/`, `src/main/ipc/`, `src/main/settings/`, `src/preload/`
+- **Touches:** `crates/core/`, `crates/app/src/services/`
 - **Do:**
-  - [ ] `src/shared/types.ts` with the data model from §4 (it can grow later).
-  - [ ] `src/shared/ipc.ts`: one typed map of channel → request/response, plus a helper so main
-        handlers and renderer calls are type-checked from that single definition.
-  - [ ] Settings store in main (replay directories, Dolphin path, ISO path, keybind overrides,
-        render cache dir, event thresholds) with defaults and a schema (zod).
+  - [ ] `crates/core/src/types.rs` with the data model from §4 (it can grow later).
+  - [ ] `crates/core/src/msg.rs`: `Command` enums (UI → service) and `Event` enums (service → UI),
+        one per service, sent over `crossbeam-channel`. Services wake the UI with `egui::Context::request_repaint`.
+  - [ ] Settings store (replay directories, Dolphin path, ISO path, keybind overrides, render cache
+        dir, event thresholds) with serde defaults, validation, and atomic writes to the platform config
+        dir (`directories` crate). Prefill replay dirs and ISO from Slippi Launcher's `Settings` file
+        (`rootSlpPath`, `isoPath`) when present.
   - [ ] Constants: `FPS = 60`, `FIRST_FRAME = -123`, `FIRST_PLAYABLE_FRAME = -39`, skip sizes.
-- **Done when:** a dummy IPC call (`settings:get`) round-trips with types enforced at compile time; there are unit tests for the settings schema.
+- **Done when:** a dummy `settings` round trip (UI sends `Command::GetSettings`, receives `Event::Settings`)
+  works; there are unit tests for settings defaults, validation and migration.
 
 ### 0.3 Test fixtures
 - **Goal:** realistic replays for tests.
@@ -245,7 +260,27 @@ interface SessionFile { schemaVersion: number; name: string; tabs: ViewerTabStat
         them**; don't download random people's replays.
   - [ ] README listing each file and what it's good for (e.g. "edgeguard at frame 5310").
   - [ ] Keep the total size small (< 20 MB); large personal sets go in a gitignored `test/fixtures/local/`.
+  - [ ] Include at least one replay of each failure class from R0b (truncated / unfinished,
+        corrupt bytes mid-file, unknown game-end method), so 0.4 has test cases.
 - **Done when:** fixtures are committed and documented.
+
+### 0.4 Replay reader (peppi + lenient fallback)
+- **Goal:** every replay slippi-js can read, we can read too.
+- **Touches:** `crates/replay/`
+- **Why:** in R0b, peppi 2.1.2 fully parsed 25,211 of 25,941 real replays. The other 730 (2.8 %)
+  failed: 461 truncated (unfinished recordings, ~2 min of gameplay each on average), ~240 with corrupt
+  bytes mid-file, 23 that **panic** inside peppi, 5 with game-end methods 4/9 that peppi rejects.
+  slippi-js read all 730 (up to the damage).
+- **Do:**
+  - [ ] Wrap peppi: `read_summary(path)` (header-only, `skip_frames`) and `read_frames(path)` (full).
+  - [ ] Every call under `std::panic::catch_unwind`; a panic becomes an error, never a crash.
+  - [ ] Lenient mode: on EOF or an unknown event, stop and return the frames parsed so far, flagged
+        `truncated: true`; accept unknown game-end methods as `Unknown(u8)`. Implement as a small
+        patch to peppi (MIT) via `[patch.crates-io]` to a fork, and offer it upstream.
+  - [ ] Expose frame data as column arrays (peppi's arrow layout) for the 2D renderer and analysis.
+  - [ ] Regression test: on the fixtures, frame counts match slippi-js (`getFrames()`), including the broken ones.
+- **Done when:** all fixtures parse, none panic, and the counts match slippi-js. Optional dev check:
+  `docs/research/R0b-rust-native-test/peppi-check` over a real replay folder reports ≈ 0 unreadable files.
 
 ---
 
@@ -270,7 +305,7 @@ Questions to answer, **tested on Linux and Windows** where possible:
   Check for dropped or duplicated frames and lag frames; propose a verification (e.g. compare the
   frame count to `lastFrame - startFrame + 1`).
 - Re-encoding: an ffmpeg command for an H.264 MP4 with short keyframe intervals (e.g. `-g 30`)
-  for fast seeking in Chromium; size per minute of gameplay; whether to bundle `ffmpeg-static`.
+  for fast seeking in mpv; size per minute of gameplay; whether to bundle an ffmpeg binary or use the system one on Linux.
 - **Recommendation:** an exact launch recipe per OS, which 6.1 and 6.2 implement.
 
 ### R2 2D renderer assets
@@ -311,84 +346,83 @@ Goal: at frame N of a replay, hand control of port X to a real controller with t
 ## 7. Milestone 1 — Replay library (requirement 1)
 
 ### 1.1 Replay directories settings UI
-- **Touches:** `src/renderer/library/settings/`, settings IPC
+- **Touches:** `crates/app/src/library/settings/`, settings messages
 - **Do:**
-  - [ ] Add/remove directories (native folder picker), a "recursive" toggle per directory, and
+  - [ ] Add/remove directories (native folder picker via `rfd`), a "recursive" toggle per directory, and
         a sensible default suggestion (the Slippi default `~/Slippi` / `Documents\Slippi`).
   - [ ] Show each directory's file count and an error state if it's missing.
 - **Done when:** directories persist across restarts and changes trigger a re-index (1.2).
 
 ### 1.2 Replay indexer
-- **Touches:** `src/main/indexer/`, `src/shared/types.ts` (`ReplaySummary`)
+- **Touches:** `crates/indexer/`, `crates/core/src/types.rs` (`ReplaySummary`)
 - **Do:**
-  - [ ] Scan the configured directories for `*.slp`; parse in a `worker_threads` pool so the UI never blocks.
+  - [ ] Scan the configured directories for `*.slp`; parse header-only with `crates/replay` on a `rayon` pool so the UI never blocks (R0b: ~26k replays in under 1 s warm).
   - [ ] `ReplaySummary`: path, size, mtime, date played, stage, duration, players (port,
         character, color, display name, connect code, tag), **winner**, **stock difference**,
         end method (KO/time/LRAS + who quit), replay version, ranked/unranked/direct if available.
         Winner: use `gameEnd` placements when present; otherwise the LRAS initiator loses; otherwise
         compare last-frame stocks and percent.
-  - [ ] Cache in SQLite (`better-sqlite3`, rebuilt for Electron) keyed by path + size + mtime;
+  - [ ] Cache in SQLite (`rusqlite` with the `bundled` feature) keyed by path + size + mtime;
         only re-parse changed files. Store the slp content hash for session references.
-  - [ ] Watch directories (chokidar) for new or removed files; push updates to the renderer over IPC.
-  - [ ] Corrupt or incomplete files show up as "unreadable", not as crashes.
-- **Done when:** first-time indexing of 5,000 replays doesn't freeze the UI and progress is
+  - [ ] Watch directories (`notify`) for new or removed files; push `Event`s to the UI.
+  - [ ] Truncated files show up as playable but flagged "incomplete"; truly unreadable files as "unreadable", never as crashes.
+- **Done when:** first-time indexing of 25,000 replays doesn't freeze the UI and progress is
   shown; a second launch loads in under 2 s from cache; unit tests run on the fixtures.
 
 ### 1.3 Replay browser list
-- **Touches:** `src/renderer/library/`
+- **Touches:** `crates/app/src/library/`
 - **Do:**
-  - [ ] Virtualised table (thousands of rows): date, stage, P1 (character icon, name/code) vs P2,
+  - [ ] Virtualised table (`egui_extras::TableBuilder`, only visible rows are laid out): date, stage, P1 (character icon, name/code) vs P2,
         result (winner highlighted), stock difference (e.g. "+2"), duration, directory.
   - [ ] Sort by any column; filter by player name/code, character, stage, and date range; free-text search.
   - [ ] "Pinned players": quick filter for a student's connect code.
   - [ ] Double-click or Enter opens the replay in a new viewer tab (2.6); single click selects and shows details (1.4).
-- **Done when:** browsing and filtering 5,000 replays stays smooth.
+- **Done when:** browsing and filtering 25,000 replays stays smooth.
 
 ### 1.4 Replay details panel
-- **Touches:** `src/renderer/library/details/`, `src/analysis/stats.ts`
+- **Touches:** `crates/app/src/library/details/`
 - **Do:**
-  - [ ] Computed on demand in a worker (slippi-js `getStats()`), cached.
+  - [ ] Computed on demand on a background thread with `crates/analysis` stats (5.0), cached.
   - [ ] Per player: kills, damage done, openings per kill, damage per opening, neutral wins,
         counter-hits, trades, inputs per minute, L-cancel %, techs/missed techs, grabs,
-        ledge-grabs, wavedashes and dashdances (slippi-js action counts).
+        ledge-grabs, wavedashes and dashdances (action counts from 5.0).
   - [ ] Stock timeline: when each stock was lost, with the killing move (links into the viewer at that frame).
   - [ ] Event summary from 5.1 once it exists (counts of edgeguards, long punishes, …).
-- **Done when:** clicking a replay shows stats within ~1 s and every number matches slippi-js output on the fixtures.
+- **Done when:** clicking a replay shows stats within ~1 s and every number matches slippi-js output on the fixtures (5.0 provides the reference files).
 
 ---
 
 ## 8. Milestone 2 — Viewer core (requirement 2)
 
 ### 2.1 Playback controller
-- **Touches:** `src/renderer/viewer/playback/` (pure TS core plus React hooks)
+- **Touches:** `crates/app/src/viewer/playback/` (pure logic, no egui types in the core)
 - **Do:**
   - [ ] A single source of truth per tab: `frame`, `playing`, `speed`, `firstFrame`, `lastFrame`.
-  - [ ] Clock driven by `requestAnimationFrame` accumulating real time × speed → integer frame steps
-        (no float frames are exposed).
-  - [ ] All timing (including marker auto-resume in 3.4) uses `requestAnimationFrame` + `performance.now()`,
-        never `setTimeout`: timers are delayed heavily while the page renders continuously (see R0).
+  - [ ] Clock driven by the UI frame (`Instant` deltas) accumulating real time × speed → integer frame
+        steps (no float frames are exposed). Call `request_repaint()` while playing.
+  - [ ] Time is injected (a `Clock` trait) so tests can drive it deterministically; marker auto-resume (3.4) uses the same clock.
   - [ ] Commands: `play`, `pause`, `toggle`, `seek(frame)`, `step(±n)`, `skipSeconds(±s)`,
         `setSpeed(x)` (presets 0.1, 0.25, 0.5, 0.75, 1, 1.5, 2).
   - [ ] Emits `frameChanged`, plus `crossedFrames(from, to)` so marker actions (3.4) can fire even
         when playback skips past a frame at high speed. Seeking does **not** fire marker actions.
-  - [ ] A source adapter interface: `{ renderFrame(frame), onSeek(frame), isReady(frame) }`. The
+  - [ ] A source adapter trait: `render_frame(frame)`, `on_seek(frame)`, `is_ready(frame)`. The
         clock waits (buffering state) when a source isn't ready, which the video source needs.
 - **Done when:** unit tests cover speed math, clamping at both ends, step/skip, and crossed-frame reporting.
 
 ### 2.2 2D renderer v1
-- **Touches:** `src/renderer/viewer/sources/2d/`
+- **Touches:** `crates/app/src/viewer/sources/twod/`
 - **Do:**
-  - [ ] Canvas2D (or PixiJS if R2 recommends it). Draw the stage geometry, both players (ECB
+  - [ ] egui `Painter` (meshes for anything heavy). Draw the stage geometry, both players (ECB
         diamond or the approach R2 recommends, colored by port/costume), facing direction, shield
         bubble, invincibility/intangibility tint, and projectiles/items if cheap.
   - [ ] HUD: percent, stocks, current action-state name (toggle), frame counter.
   - [ ] Fixed camera that frames the whole stage, plus an optional "follow" camera.
-  - [ ] Implements the source adapter from 2.1. Frame data is preloaded once per replay
-        (`getFrames()` in a worker, transferred as typed arrays).
+  - [ ] Implements the source adapter from 2.1. Frame data is loaded once per replay on a
+        background thread (`crates/replay::read_frames`, column arrays).
 - **Done when:** every fixture plays at 60 fps at 1×, and seeking anywhere is instant.
 
 ### 2.3 Viewer tab shell + transport controls
-- **Touches:** `src/renderer/viewer/` (layout, controls)
+- **Touches:** `crates/app/src/viewer/` (layout, controls)
 - **Do:**
   - [ ] Layout: a large viewport (source + overlay stacked), transport bar, timeline (2.5) below,
         and a collapsible side panel (markers, layers, events).
@@ -397,7 +431,7 @@ Goal: at frame N of a replay, hand control of port X to a real controller with t
 - **Done when:** a fixture replay opens from the library and every control works with the mouse.
 
 ### 2.4 Keybinding system
-- **Touches:** `src/renderer/app/keybinds/`, settings
+- **Touches:** `crates/app/src/app/keybinds/`, settings
 - **Do:**
   - [ ] A central command registry (`viewer.togglePlay`, `draw.toggleMode`, …), so keys,
         buttons and menus all call the same commands.
@@ -431,17 +465,17 @@ Goal: at frame N of a replay, hand control of port X to a real controller with t
 - **Done when:** every default works, rebinding persists, and conflicts are detected and shown.
 
 ### 2.5 Timeline
-- **Touches:** `src/renderer/viewer/timeline/`
+- **Touches:** `crates/app/src/viewer/timeline/`
 - **Do:**
   - [ ] Scrubber with a playhead; click or drag to seek; zoom (Ctrl+scroll) and pan.
   - [ ] A **track framework**: a list of horizontal tracks, each rendering items `{frame | range,
         color, label, tooltip}`. The markers track (3.3) and event tracks (5.2) plug into this.
   - [ ] Stock-loss ticks per player always shown (cheap, from replay data).
   - [ ] Hover shows the frame and time.
-- **Done when:** the scrubber is smooth on an 8-minute replay at full zoom out, and tracks can be added from outside the component.
+- **Done when:** the scrubber is smooth on an 8-minute replay at full zoom out, and tracks can be added from outside the widget.
 
 ### 2.6 Multiple viewer tabs
-- **Touches:** `src/renderer/app/` (tab bar), `src/renderer/session/` (tab state store)
+- **Touches:** `crates/app/src/app/` (tab bar, `egui_dock` or a custom bar), `crates/app/src/session/` (tab state store)
 - **Do:**
   - [ ] Tab bar: Library tab (fixed) + N viewer tabs; each tab keeps its own playback controller and annotation state.
   - [ ] Only the active tab renders; background tabs pause.
@@ -453,18 +487,18 @@ Goal: at frame N of a replay, hand control of port X to a real controller with t
 ## 9. Milestone 3 — Annotation (requirement 2, continued)
 
 ### 3.1 Drawing layer
-- **Touches:** `src/renderer/viewer/overlay/`
+- **Touches:** `crates/app/src/viewer/overlay/`
 - **Do:**
-  - [ ] A transparent canvas (or SVG) over the source viewport. Coordinates are stored normalised
+  - [ ] An egui layer painted over the source viewport. Coordinates are stored normalised
         (0..1) to the viewport's aspect-ratio box, so resizing the window doesn't move drawings.
   - [ ] Tools: pen (smoothed), arrow, line, rectangle, ellipse, text, eraser (stroke-level).
         Color palette with port colors, and stroke width.
   - [ ] Undo/redo per tab.
   - [ ] Draw mode is a clear visual state (cursor + border), and pointer events only go to the overlay while it's on.
-- **Done when:** drawing with a mouse or pen tablet is lag-free, and drawings survive window resizes.
+- **Done when:** drawing with a mouse or pen tablet (as a pointer; pressure is optional) is lag-free, and drawings survive window resizes.
 
 ### 3.2 Annotation layers + show/hide
-- **Touches:** `src/renderer/viewer/overlay/layers/`, side panel
+- **Touches:** `crates/app/src/viewer/overlay/layers/`, side panel
 - **Do:**
   - [ ] Every drawing belongs to a layer; a new layer is created automatically when you start
         drawing on a frame with no active layer ("Drawing @ 1:23.14").
@@ -474,7 +508,7 @@ Goal: at frame N of a replay, hand control of port X to a real controller with t
 - **Done when:** layers can be toggled individually and globally, and each visibility rule type works.
 
 ### 3.3 Markers
-- **Touches:** `src/renderer/viewer/markers/`, timeline track
+- **Touches:** `crates/app/src/viewer/markers/`, timeline track
 - **Do:**
   - [ ] `M` adds a marker at the current frame; click a marker on the timeline to jump to it;
         drag it to move; double-click to edit the label, color and note.
@@ -482,7 +516,7 @@ Goal: at frame N of a replay, hand control of port X to a real controller with t
 - **Done when:** markers render on the timeline track and `N`/`Shift+N` navigation works.
 
 ### 3.4 Marker actions & bindings
-- **Touches:** `src/renderer/viewer/markers/actions/`, `src/shared/types.ts`
+- **Touches:** `crates/app/src/viewer/markers/actions/`, `crates/core/src/types.rs`
 - **Do:**
   - [ ] Marker editor: add actions — **pause** (optionally auto-resume after N s), **show layer X**,
         **hide layer X**, **set speed**.
@@ -496,7 +530,7 @@ Goal: at frame N of a replay, hand control of port X to a real controller with t
   slow to 0.25×) plays back correctly at 1× and 2×; actions are unit-tested against the controller.
 
 ### 3.5 Presentation mode
-- **Touches:** `src/renderer/viewer/` (mode flag)
+- **Touches:** `crates/app/src/viewer/` (mode flag)
 - **Do:**
   - [ ] Hides editing chrome (side panel, layer handles); a bigger viewport; markers armed.
   - [ ] `Space` on a pause-marker continues to the next marker; markers optionally show their note as a caption.
@@ -507,9 +541,9 @@ Goal: at frame N of a replay, hand control of port X to a real controller with t
 ## 10. Milestones 4–8
 
 ### 4.1 Session file format + save/load/autosave (requirement 3)
-- **Touches:** `src/shared/session-schema.ts`, `src/main/sessions/`, `src/renderer/session/`
+- **Touches:** `crates/core/src/session/` (schema, migrations, I/O), `crates/app/src/session/`
 - **Do:**
-  - [ ] `SessionFile` (see §4) validated with zod; `schemaVersion` plus a migrations array from day one.
+  - [ ] `SessionFile` (see §4) via serde; `schema_version` plus migrations on `serde_json::Value` from day one.
   - [ ] Extension `.svrsession` (JSON); Save / Save As / Open; recent sessions list on the Library tab.
   - [ ] A session holds 1..N tabs; "save just this tab as a session" is also possible.
   - [ ] Autosave to an app-data recovery file every 30 s and on close; offer recovery after a crash.
@@ -518,7 +552,7 @@ Goal: at frame N of a replay, hand control of port X to a real controller with t
   layers, event toggles); schema round-trip tests pass.
 
 ### 4.2 Missing-replay relinking + portability hooks
-- **Touches:** `src/main/sessions/`, `src/renderer/session/`
+- **Touches:** `crates/core/src/session/`, `crates/app/src/session/`
 - **Do:**
   - [ ] When opening a session, check each `ReplayRef`: path exists and hash matches → OK; otherwise
         search the indexed library by hash and relink automatically; otherwise ask the user to locate it.
@@ -526,28 +560,40 @@ Goal: at frame N of a replay, hand control of port X to a real controller with t
   - [ ] Keep the hooks for F.1 (bundling replays into a session archive) in mind; no UI needed yet.
 - **Done when:** moving a replay to another indexed directory doesn't break a session.
 
+### 5.0 Stats library (port of slippi-js stats)
+- **Goal:** the numbers slippi-js `getStats()` gives, in Rust, so 1.4 and 5.1 have them.
+- **Touches:** `crates/analysis/src/stats/`, `tools/slippi-js-reference/` (dev-only Node script)
+- **Do:**
+  - [ ] Port slippi-js's stats computers: stocks, conversions (openings, `openingType`), combos,
+        actions (wavedash, dashdance, L-cancel, techs, ledge grabs, grabs …), inputs, overall.
+        Keep slippi-js's names and thresholds so results are comparable. slippi-js is **LGPL-3.0-or-later**: the
+        port is a derivative work, so keep its notice in the file headers (fine under the GPL-3.0 planned in 0.1).
+  - [ ] `tools/slippi-js-reference/`: a dev-only Node script that writes slippi-js stats for each
+        fixture to JSON; the Rust tests compare against those files (Node isn't needed to build or run the app).
+- **Done when:** every stat matches slippi-js on every fixture (document any deliberate difference).
+
 ### 5.1 Game event detection library (requirement 5)
-- **Touches:** `src/analysis/events/` (pure TS, no DOM/Electron), `src/shared/types.ts` (`GameEvent`)
+- **Touches:** `crates/analysis/src/events/` (pure, no UI), `crates/core/src/types.rs` (`GameEvent`)
 - **Do:**
   - [ ] `GameEvent { type, frameStart, frameEnd?, actorPort, targetPort, label, data }`.
   - [ ] Detectors (each a separate module with tunable thresholds in settings):
     - `stockTaken`: frame of death, killer, killing move (from the last conversion).
-    - `punish` / `longPunish`: slippi-js conversions; "long" = ≥ N moves or ≥ X % (defaults 4 hits / 40 %).
+    - `punish` / `longPunish`: conversions from 5.0; "long" = ≥ N moves or ≥ X % (defaults 4 hits / 40 %).
     - `edgeguard`: target is offstage (beyond ledge x, or below the stage) with no double jump or in
       a recovery move, and the actor hits them or they die without touching the stage; result
       `success | fail`.
-    - `neutralWin` / `counterHit` / `trade` (slippi-js `openingType`).
+    - `neutralWin` / `counterHit` / `trade` (`openingType` from 5.0).
     - `techChase` (a tech or missed tech followed by a punish within N frames), `missedTech`.
     - `ledgeOption` (the getup option chosen from ledge: roll, getup attack, jump, drop, …).
     - `shieldPressure` (a sequence of hits on shield), `shieldBreak`.
     - `recovery` (back onstage after being offstage), `selfDestruct`.
   - [ ] Event type registry with display name, default color, and default enabled state.
-  - [ ] Runs in a worker; results are cached by replay hash.
+  - [ ] Runs on a background thread; results are cached by replay hash.
 - **Done when:** every detector has unit tests on fixtures with hand-verified frames
   (document them in `test/fixtures/README.md`).
 
 ### 5.2 Event tracks + toggles
-- **Touches:** `src/renderer/viewer/timeline/tracks/events/`, side panel "Events" section
+- **Touches:** `crates/app/src/viewer/timeline/tracks/events/`, side panel "Events" section
 - **Do:**
   - [ ] One timeline track per enabled event type (or one combined track with per-type colors, user choice).
   - [ ] Checkbox per event type (with counts); the defaults come from settings; per-tab state is saved in the session.
@@ -564,17 +610,17 @@ Goal: at frame N of a replay, hand control of port X to a real controller with t
 - **Done when:** a session can be prepared almost entirely from detected events.
 
 ### 6.1 Dolphin + ISO locator and isolated config
-- **Touches:** `src/main/dolphin/`
+- **Touches:** `crates/dolphin/`
 - **Do (following R1's recipe):**
-  - [ ] Auto-detect Slippi playback Dolphin and the ISO path from Slippi Launcher's install
+  - [ ] Auto-detect Slippi playback Dolphin and the ISO path from Slippi Launcher's install (its `Settings` file has `isoPath`)
         (Linux + Windows), with manual override in settings and validation (file exists, ISO hash is NTSC 1.02).
   - [ ] An app-owned Dolphin user directory (copied/initialised from defaults) so rendering and
         take-over settings never change the user's own Dolphin config.
-  - [ ] `launchPlayback({ replay, startFrame, endFrame, mode })` writing the comm file.
+  - [ ] `launch_playback(replay, start_frame, end_frame, mode)` writing the comm file.
 - **Done when:** "Open in Dolphin at this frame" works from the viewer on both OSes.
 
 ### 6.2 HQ render jobs
-- **Touches:** `src/main/dolphin/render/`, a render queue UI
+- **Touches:** `crates/dolphin/src/render/`, a render queue UI
 - **Do:**
   - [ ] A render queue (one job at a time): frame dump through playback Dolphin → ffmpeg re-encode
         to H.264 MP4 (short GOP) with audio, into a cache dir keyed by replay hash.
@@ -584,14 +630,16 @@ Goal: at frame N of a replay, hand control of port X to a real controller with t
 - **Done when:** a 3-minute replay renders unattended on both OSes and the sync check passes.
 
 ### 6.3 Video playback source with frame sync
-- **Touches:** `src/renderer/viewer/sources/video/`
-- **Do:**
-  - [ ] `<video>` source implementing the adapter from 2.1: seek with `currentTime = (frame −
-        startFrame + 0.5) / 60`, use `requestVideoFrameCallback` to confirm which frame is
-        shown, `playbackRate` = speed, and the clock waits while it's seeking.
-  - [ ] During playback the controller follows the video's presented frames (the video is the master
-        clock); when paused, the controller is the master.
-  - [ ] Frame stepping is exact (verified by burning a debug frame number into a test render).
+- **Touches:** `crates/app/src/viewer/sources/video/`
+- **Do (build on the R0b spike, `docs/research/R0b-rust-native-test/spike/`):**
+  - [ ] libmpv (`vo=libmpv`, `hwdec=auto-safe`, `hr-seek=yes`, `keep-open=yes`) rendering through the
+        render API into an FBO that egui shows as a native texture; implements the adapter from 2.1.
+  - [ ] Seek with `seek <(frame − startFrame)/60 + ε> absolute+exact`. **Step back with an exact seek
+        to N−1, not `frame-back-step`** (it stalled in R0b); step forward with `frame-step` or an exact seek.
+  - [ ] Confirm the shown frame from mpv (`estimated-frame-number` / `time-pos` after the render
+        update); ignore redraws of the previous frame (R0b harness bug). `speed` = playback speed; the clock waits while seeking.
+  - [ ] During playback the controller follows mpv's presented frames (mpv is the master clock); when paused, the controller is the master.
+  - [ ] Frame stepping is exact (verified by burning a debug frame number into a test render, as in R0b).
 - **Done when:** markers fire on the exact same frame in 2D and video modes; ±1 frame steps never skip or repeat.
 
 ### 6.4 Source switching
@@ -604,7 +652,7 @@ Goal: at frame N of a replay, hand control of port X to a real controller with t
 - **Done when:** switching mid-review keeps frame, playback state and markers.
 
 ### 7.1 Take-over stage A
-- **Touches:** `src/main/takeover/`
+- **Touches:** `crates/takeover/`
 - **Do:** implement the approach R3 recommends as "simplest that works". Expected shape:
   - [ ] Given `(replay, frame, port)`, prepare whatever state is needed (Dolphin savestate, TM CE
         Lab state, …) and launch the right Dolphin + ISO with as few manual steps as possible.
@@ -622,34 +670,33 @@ Goal: at frame N of a replay, hand control of port X to a real controller with t
 - **Done when:** a take-over point prepared in a session can be launched with one key during a review.
 
 ### 7.3 Take-over stage B: patched playback Dolphin (optional)
-- **Touches:** a separate fork repo (Dolphin and/or slippi-ssbm-asm) + `src/main/takeover/`
+- **Touches:** a separate fork repo (Dolphin and/or slippi-ssbm-asm) + `crates/takeover/`
 - **Do:** only if R3 judged it feasible: a playback build where, from frame N, port X's inputs come
   from a real controller. Build it in CI for Linux and Windows; the app downloads or locates it.
 - **Done when:** take-over happens in a single Dolphin launch with no manual steps.
 
 ### 8.1 Packaging
-- **Touches:** `electron-builder` config, CI
+- **Touches:** packaging config (`packaging/`), CI
 - **Do:**
-  - [ ] Linux AppImage (and optionally .deb); Windows NSIS installer; app icon.
-  - [ ] Native modules (`better-sqlite3`) rebuilt per platform; `ffmpeg-static` binaries included per platform.
+  - [ ] Linux AppImage (and optionally .deb); Windows installer (Inno Setup or `cargo-wix`); app icon.
+  - [ ] Bundle libmpv: on Windows ship `libmpv-2.dll` next to the exe; in the AppImage bundle libmpv
+        and its ffmpeg libs (`linuxdeploy`), with the `.deb` depending on the distro's `libmpv2`.
+        Bundle an `ffmpeg` binary for 6.2 on Windows; on Linux prefer the system one, falling back to a bundled one.
   - [ ] **Build Linux packages on an older base** (e.g. the `ubuntu-22.04` runner or an older container),
         never on the newest Ubuntu. The AppImage only runs on distros whose glibc is at least as new as
-        the build machine's.
-  - [ ] **AppArmor and Electron's sandbox:** Ubuntu 23.10+ (including 24.04) restricts unprivileged user
-        namespaces, so Electron apps can crash at startup with a sandbox / `chrome-sandbox` error.
-        - `.deb`: install an AppArmor profile for the app binary (`userns` allowed) in a post-install script.
-        - AppImage: detect the failure and show a clear message that names the fix (the AppArmor profile,
-          or the `--no-sandbox` launch flag as a last resort). Don't silently ship `--no-sandbox` by default.
-        - Test on a stock Ubuntu 24.04 VM.
+        the build machine's. This applies to the Rust binary and to every bundled library.
+  - [ ] **GL/EGL:** don't bundle `libGL`/`libEGL`/GPU driver libraries; they must come from the host
+        (NVIDIA especially). Test on Wayland (Hyprland/KDE) and X11, NVIDIA and Mesa.
   - [ ] **FUSE dependency:** older AppImage runtimes need `libfuse2`, which newer distros don't install by
-        default (Ubuntu 24.04 calls the package `libfuse2t64`). Check which runtime `electron-builder`
-        embeds. Prefer one that doesn't need `libfuse2`; otherwise document the package and the
-        `--appimage-extract-and-run` fallback in the README.
+        default (Ubuntu 24.04 calls the package `libfuse2t64`). Use the static type-2 runtime that doesn't
+        need `libfuse2`; otherwise document the package and the `--appimage-extract-and-run` fallback in the README.
+  - [ ] (The AppArmor / `chrome-sandbox` problem that the previous Electron plan had to handle doesn't apply
+        to a native binary.)
   - [ ] Flatpak is **out of scope** for now: launching the host's Slippi Dolphin needs `flatpak-spawn --host`,
         and watching arbitrary replay folders needs broad filesystem access, both of which work against the sandbox.
         Revisit only if someone asks for it.
-- **Done when:** installers built in CI start and index replays on a clean machine or VM for each OS,
-  including a stock Ubuntu 24.04 VM (AppArmor on, no `libfuse2`) and one older distro (e.g. Ubuntu 22.04
+- **Done when:** installers built in CI start, play a test video and index replays on a clean machine or VM
+  for each OS, including a stock Ubuntu 24.04 VM (no `libfuse2`) and one older distro (e.g. Ubuntu 22.04
   or Debian 12).
 
 ### 8.2 Release workflow + first-run setup
@@ -677,3 +724,14 @@ Goal: at frame N of a replay, hand control of port X to a real controller with t
 ## Notes from implementers
 
 _(Append here: gotchas, deviations from the plan, things the next agent must know. Date + step ID.)_
+
+- **2026-12-07 · R0b** — Framework switched to Rust native; see the decision log and
+  [R0b](docs/research/R0b-rust-native-desktop.md). Working code to start from:
+  `docs/research/R0b-rust-native-test/spike/` (eframe 0.38 + libmpv2 7.0.1: render API → FBO → egui native texture).
+  - eframe 0.38: `App::ui(&mut self, ui, frame)` replaced `update`; panels use `.show(ui, …)`; there is no
+    `NativeOptions::vsync`. `CreationContext::get_proc_address` gives libmpv its GL loader.
+  - `libmpv2::RenderContext` borrows `Mpv`; the spike leaks the `Mpv` (`Box::leak`) to store both. Do it properly in 6.3.
+  - mpv's render-update callback fires for redraws too; compare the frame number before treating it as new.
+  - peppi panics on some corrupt replays: always go through `crates/replay` (0.4), never call peppi directly.
+  - Hyprland 0.57 uses a Lua config: `hyprctl dispatch exec "[workspace 2 silent] …"` no longer parses,
+    so placing test windows on a given monitor needs the new syntax.

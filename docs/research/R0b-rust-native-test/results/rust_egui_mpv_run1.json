@@ -1,0 +1,73 @@
+{
+  "engine": "rust-egui-libmpv",
+  "frameStep": {
+    "exact": 60,
+    "max": 79.03729399999999,
+    "mismatches": [],
+    "n": 60,
+    "p50": 25.142357,
+    "p95": 70.04867800000001
+  },
+  "hwdecCurrent": "nvdec",
+  "play": [
+    {
+      "advanced": 240,
+      "backwards": 0,
+      "expectedFrames": 240.0,
+      "overlay": false,
+      "presented": 241,
+      "rate": 1.0,
+      "repeats": 0,
+      "seconds": 4.0,
+      "skips": 0,
+      "threadSleep4000ms_took": 4000.0602660000004,
+      "uiFps": 61.0,
+      "uiFrameMaxms": 28.920393,
+      "uiFrameP50ms": 16.669137,
+      "uiFrameP95ms": 16.911451,
+      "uiFramesOver25ms": 1
+    },
+    {
+      "advanced": 300,
+      "backwards": 0,
+      "expectedFrames": 300.0,
+      "overlay": true,
+      "presented": 301,
+      "rate": 1.0,
+      "repeats": 0,
+      "seconds": 5.0,
+      "skips": 0,
+      "threadSleep4000ms_took": 4000.0577579999995,
+      "uiFps": 60.4,
+      "uiFrameMaxms": 32.079085,
+      "uiFrameP50ms": 16.660301,
+      "uiFrameP95ms": 17.984936,
+      "uiFramesOver25ms": 1
+    },
+    {
+      "advanced": 359,
+      "backwards": 0,
+      "expectedFrames": 360.0,
+      "overlay": true,
+      "presented": 360,
+      "rate": 2.0,
+      "repeats": 0,
+      "seconds": 3.0,
+      "skips": 0,
+      "threadSleep4000ms_took": null,
+      "uiFps": 120.33333333333333,
+      "uiFrameMaxms": 24.674809999999997,
+      "uiFrameP50ms": 8.329562000000001,
+      "uiFrameP95ms": 8.633653,
+      "uiFramesOver25ms": 0
+    }
+  ],
+  "randomSeek": {
+    "exact": 20,
+    "max": 29.241206,
+    "n": 20,
+    "p50": 19.789902,
+    "p95": 25.178213000000003
+  },
+  "totalSeconds": 15.239276851
+}
