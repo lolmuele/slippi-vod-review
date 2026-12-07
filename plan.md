@@ -632,7 +632,25 @@ Goal: at frame N of a replay, hand control of port X to a real controller with t
 - **Do:**
   - [ ] Linux AppImage (and optionally .deb); Windows NSIS installer; app icon.
   - [ ] Native modules (`better-sqlite3`) rebuilt per platform; `ffmpeg-static` binaries included per platform.
-- **Done when:** installers built in CI start and index replays on a clean machine or VM for each OS.
+  - [ ] **Build Linux packages on an older base** (e.g. the `ubuntu-22.04` runner or an older container),
+        never on the newest Ubuntu. The AppImage only runs on distros whose glibc is at least as new as
+        the build machine's.
+  - [ ] **AppArmor and Electron's sandbox:** Ubuntu 23.10+ (including 24.04) restricts unprivileged user
+        namespaces, so Electron apps can crash at startup with a sandbox / `chrome-sandbox` error.
+        - `.deb`: install an AppArmor profile for the app binary (`userns` allowed) in a post-install script.
+        - AppImage: detect the failure and show a clear message that names the fix (the AppArmor profile,
+          or the `--no-sandbox` launch flag as a last resort). Don't silently ship `--no-sandbox` by default.
+        - Test on a stock Ubuntu 24.04 VM.
+  - [ ] **FUSE dependency:** older AppImage runtimes need `libfuse2`, which newer distros don't install by
+        default (Ubuntu 24.04 calls the package `libfuse2t64`). Check which runtime `electron-builder`
+        embeds. Prefer one that doesn't need `libfuse2`; otherwise document the package and the
+        `--appimage-extract-and-run` fallback in the README.
+  - [ ] Flatpak is **out of scope** for now: launching the host's Slippi Dolphin needs `flatpak-spawn --host`,
+        and watching arbitrary replay folders needs broad filesystem access, both of which work against the sandbox.
+        Revisit only if someone asks for it.
+- **Done when:** installers built in CI start and index replays on a clean machine or VM for each OS,
+  including a stock Ubuntu 24.04 VM (AppArmor on, no `libfuse2`) and one older distro (e.g. Ubuntu 22.04
+  or Debian 12).
 
 ### 8.2 Release workflow + first-run setup
 - **Do:**
