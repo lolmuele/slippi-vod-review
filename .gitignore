@@ -1,0 +1,11 @@
+node_modules/
+dist/
+out/
+release/
+*.log
+.env*
+.DS_Store
+test/fixtures/local/
+*.iso
+*.ciso
+*.gcm
