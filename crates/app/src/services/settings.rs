@@ -6,7 +6,7 @@ use crossbeam_channel::Receiver;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use svr_core::msg::{Event, SettingsCommand, SettingsEvent};
-use svr_core::settings::{MigrateError, Settings, migrate, parse_launcher_settings};
+use svr_core::settings::{MigrateError, ReplayDir, Settings, migrate, parse_launcher_settings};
 
 pub struct SettingsStore {
     path: PathBuf,
@@ -145,6 +145,12 @@ pub fn run(mut store: SettingsStore, commands: Receiver<SettingsCommand>, sink: 
                 }
                 current = Some(new);
             }
+            SettingsCommand::CheckReplayDirs => {
+                if let Some(settings) = &current {
+                    check_replay_dirs(settings.replay_dirs.clone(), &sink);
+                }
+                continue;
+            }
         }
         if let Some(settings) = &current {
             let warnings = std::mem::take(&mut pending_warnings);
@@ -152,7 +158,30 @@ pub fn run(mut store: SettingsStore, commands: Receiver<SettingsCommand>, sink: 
                 settings: settings.clone(),
                 warnings,
             }));
+            check_replay_dirs(settings.replay_dirs.clone(), &sink);
         }
+    }
+}
+
+/// Count the replays in each folder on a short-lived thread, so a slow or sleeping drive never
+/// holds up loading or saving. Results arrive one folder at a time.
+fn check_replay_dirs(dirs: Vec<ReplayDir>, sink: &EventSink) {
+    if dirs.is_empty() {
+        return;
+    }
+    let thread_sink = sink.clone();
+    let spawned = std::thread::Builder::new()
+        .name("svc-dircheck".into())
+        .spawn(move || {
+            for dir in dirs {
+                let status = svr_indexer::check_replay_dir(&dir);
+                thread_sink.send(Event::Settings(SettingsEvent::ReplayDirChecked { dir, status }));
+            }
+        });
+    if let Err(e) = spawned {
+        sink.send(Event::Settings(SettingsEvent::SaveFailed(format!(
+            "couldn't start the folder check: {e}"
+        ))));
     }
 }
 
@@ -163,7 +192,7 @@ mod tests {
     use std::sync::Arc;
     use std::time::Duration;
     use svr_core::msg::{Command, Event, SettingsCommand, SettingsEvent};
-    use svr_core::settings::{ReplayDir, Settings};
+    use svr_core::settings::{ReplayDir, ReplayDirStatus, Settings};
 
     fn start(dir: &std::path::Path) -> Services {
         let config = ServiceConfig {
@@ -173,11 +202,21 @@ mod tests {
         Services::start(config, Arc::new(|| {})).unwrap()
     }
 
+    /// The next event that isn't a folder check (those arrive in the background, see the
+    /// folder-check test).
+    fn next(services: &Services) -> Event {
+        loop {
+            match services.recv_timeout(Duration::from_secs(5)) {
+                Some(Event::Settings(SettingsEvent::ReplayDirChecked { .. })) => {}
+                Some(e) => return e,
+                None => panic!("no settings event"),
+            }
+        }
+    }
+
     fn get(services: &Services) -> Event {
         services.send(Command::Settings(SettingsCommand::Get));
-        services
-            .recv_timeout(Duration::from_secs(5))
-            .expect("no settings event")
+        next(services)
     }
 
     fn loaded(e: Event) -> (Settings, Vec<String>) {
@@ -218,7 +257,7 @@ mod tests {
             recursive: false,
         }); // sanitized away
         services.send(Command::Settings(SettingsCommand::Update(changed)));
-        let (s2, _) = loaded(services.recv_timeout(Duration::from_secs(5)).unwrap());
+        let (s2, _) = loaded(next(&services));
         assert_eq!(s2.replay_dirs.len(), 2);
         services.shutdown();
 
@@ -275,13 +314,84 @@ mod tests {
         assert_eq!(warnings.len(), 1);
         services.send(Command::Settings(SettingsCommand::Update(Settings::default())));
         assert!(matches!(
-            services.recv_timeout(Duration::from_secs(5)),
-            Some(Event::Settings(SettingsEvent::SaveFailed(_)))
+            next(&services),
+            Event::Settings(SettingsEvent::SaveFailed(_))
         ));
         services.shutdown();
         assert_eq!(
             std::fs::read_to_string(dir.path().join("cfg/settings.json")).unwrap(),
             newer
         );
+    }
+
+    #[test]
+    fn replay_folders_are_checked_after_load_and_on_request() {
+        let dir = tempfile::tempdir().unwrap();
+        let replays = dir.path().join("replays");
+        std::fs::create_dir_all(replays.join("2026-12")).unwrap();
+        std::fs::write(replays.join("2026-12/Game_1.slp"), b"").unwrap();
+        std::fs::write(replays.join("Game_2.slp"), b"").unwrap();
+        let services = start(dir.path());
+        let (mut s, _) = loaded(get(&services));
+        s.replay_dirs = vec![
+            ReplayDir {
+                path: replays.clone(),
+                recursive: true,
+            },
+            ReplayDir {
+                path: dir.path().join("unplugged"),
+                recursive: true,
+            },
+        ];
+        services.send(Command::Settings(SettingsCommand::Update(s)));
+
+        // Collect folder checks until both folders were reported (Loaded comes first).
+        let mut checked = std::collections::HashMap::new();
+        let mut saw_loaded = false;
+        while checked.len() < 2 {
+            match services
+                .recv_timeout(Duration::from_secs(5))
+                .expect("folder check")
+            {
+                Event::Settings(SettingsEvent::Loaded { .. }) => saw_loaded = true,
+                Event::Settings(SettingsEvent::ReplayDirChecked { dir, status }) => {
+                    assert!(saw_loaded, "check before Loaded");
+                    checked.insert(dir.path, status);
+                }
+                other => panic!("unexpected {other:?}"),
+            }
+        }
+        assert_eq!(
+            checked[&replays],
+            ReplayDirStatus::Ok {
+                replays: 2,
+                unreadable_subdirs: 0
+            }
+        );
+        assert_eq!(checked[&dir.path().join("unplugged")], ReplayDirStatus::Missing);
+
+        // An explicit check answers with checks only, no Loaded.
+        std::fs::write(replays.join("Game_3.slp"), b"").unwrap();
+        services.send(Command::Settings(SettingsCommand::CheckReplayDirs));
+        let mut again = std::collections::HashMap::new();
+        while again.len() < 2 {
+            match services
+                .recv_timeout(Duration::from_secs(5))
+                .expect("folder check")
+            {
+                Event::Settings(SettingsEvent::ReplayDirChecked { dir, status }) => {
+                    again.insert(dir.path, status);
+                }
+                other => panic!("unexpected {other:?}"),
+            }
+        }
+        assert_eq!(
+            again[&replays],
+            ReplayDirStatus::Ok {
+                replays: 3,
+                unreadable_subdirs: 0
+            }
+        );
+        services.shutdown();
     }
 }

@@ -50,6 +50,48 @@ fn default_true() -> bool {
     true
 }
 
+impl ReplayDir {
+    /// Whether replays in `path` are already found through this folder: the same folder, or a
+    /// subfolder when this one is recursive. Compares path components, so trailing separators
+    /// don't matter.
+    pub fn covers(&self, path: &Path) -> bool {
+        path == self.path || (self.recursive && path.starts_with(&self.path))
+    }
+}
+
+/// What checking a replay folder on disk found (shown next to the folder in 1.1).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ReplayDirStatus {
+    /// `replays` `.slp` files; `unreadable_subdirs` subfolders couldn't be listed and were skipped.
+    Ok { replays: u64, unreadable_subdirs: u32 },
+    /// The folder doesn't exist (deleted, renamed, or on a drive that isn't plugged in).
+    Missing,
+    /// The path exists but is a file.
+    NotAFolder,
+    /// The folder exists but can't be listed (e.g. no permission).
+    Unreadable(String),
+}
+
+/// Why [`Settings::add_replay_dir`] refused a folder.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum AddReplayDirError {
+    Empty,
+    /// Relative paths would depend on the working directory.
+    NotAbsolute,
+    /// Already listed, or inside a listed recursive folder (which one).
+    AlreadyCovered(PathBuf),
+}
+
+impl std::fmt::Display for AddReplayDirError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Empty => write!(f, "enter a folder path"),
+            Self::NotAbsolute => write!(f, "enter a full path (starting at the drive or /)"),
+            Self::AlreadyCovered(p) => write!(f, "already included through {}", p.display()),
+        }
+    }
+}
+
 /// Tunable thresholds for the event detectors (5.1) and event navigation (5.2).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -159,6 +201,24 @@ impl Settings {
         }
         self.schema_version = SETTINGS_SCHEMA_VERSION;
         self
+    }
+
+    /// Add a replay folder (recursive by default, like Slippi's monthly subfolders need).
+    pub fn add_replay_dir(&mut self, path: PathBuf) -> Result<(), AddReplayDirError> {
+        if path.as_os_str().is_empty() {
+            return Err(AddReplayDirError::Empty);
+        }
+        if !path.is_absolute() {
+            return Err(AddReplayDirError::NotAbsolute);
+        }
+        if let Some(d) = self.replay_dirs.iter().find(|d| d.covers(&path)) {
+            return Err(AddReplayDirError::AlreadyCovered(d.path.clone()));
+        }
+        self.replay_dirs.push(ReplayDir {
+            path,
+            recursive: true,
+        });
+        Ok(())
     }
 
     /// Fill empty fields from Slippi Launcher's settings (first run): replay folders and the ISO.
@@ -423,5 +483,43 @@ mod tests {
             parse_launcher_settings(r#"{"settings": {"rootSlpPath": 5, "isoPath": ""}}"#),
             Some(LauncherSettings::default())
         );
+    }
+
+    /// An absolute path on this platform (`/a/b` or `C:\a\b`).
+    fn abs(p: &str) -> PathBuf {
+        if cfg!(windows) {
+            PathBuf::from(format!("C:{}", p.replace('/', "\\")))
+        } else {
+            PathBuf::from(p)
+        }
+    }
+
+    #[test]
+    fn add_replay_dir_rejects_duplicates_and_covered_folders() {
+        let mut s = Settings::default();
+        assert_eq!(s.add_replay_dir(abs("/slp")), Ok(()));
+        assert!(s.replay_dirs[0].recursive);
+        // Same folder, also with a trailing separator.
+        let trailing = PathBuf::from(format!("{}{}", abs("/slp").display(), std::path::MAIN_SEPARATOR));
+        assert_eq!(
+            s.add_replay_dir(trailing),
+            Err(AddReplayDirError::AlreadyCovered(abs("/slp")))
+        );
+        // A subfolder of a recursive folder is already covered …
+        assert_eq!(
+            s.add_replay_dir(abs("/slp/2026-12")),
+            Err(AddReplayDirError::AlreadyCovered(abs("/slp")))
+        );
+        // … but not of a non-recursive one, and not a sibling with a common prefix.
+        s.replay_dirs[0].recursive = false;
+        assert_eq!(s.add_replay_dir(abs("/slp/2026-12")), Ok(()));
+        assert_eq!(s.add_replay_dir(abs("/slp2")), Ok(()));
+        assert_eq!(s.replay_dirs.len(), 3);
+        assert_eq!(s.add_replay_dir(PathBuf::new()), Err(AddReplayDirError::Empty));
+        assert_eq!(
+            s.add_replay_dir("relative/dir".into()),
+            Err(AddReplayDirError::NotAbsolute)
+        );
+        assert!(s.validate().is_empty());
     }
 }
