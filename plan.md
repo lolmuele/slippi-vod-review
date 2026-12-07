@@ -50,7 +50,7 @@ It is written so that independent agents can each pick up one step, finish it, a
 | 1.3 | Replay browser list (players, result, stock diff, filters) | 1.1, 1.2 | done |
 | 1.4 | Replay details panel (full stats) | 1.3, 5.0, 5.1 (soft) | todo |
 | 2.1 | Playback controller (frame clock, speed, commands) | 0.2 | done |
-| 2.2 | 2D renderer v1 (shapes-based) | 0.2, 0.4, R2 (soft) | todo |
+| 2.2 | 2D renderer v1 (shapes-based) | 0.2, 0.4, R2 (soft) | in progress |
 | 2.3 | Viewer tab shell + transport controls | 2.1, 2.2 | todo |
 | 2.4 | Keybinding system | 2.1 | todo |
 | 2.5 | Timeline (scrubber, zoom, tracks framework) | 2.1 | todo |
