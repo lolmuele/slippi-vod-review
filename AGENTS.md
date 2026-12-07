@@ -5,16 +5,19 @@ This repo is built step by step from [plan.md](plan.md). Before doing anything:
 1. Read `plan.md` §0 ("How to work on this plan") and the status table.
 2. Work on **one** step. Claim it by setting its status to `in progress`.
 3. Branch name: `step/<id>-<short-name>`. Open a PR to `main` when done.
-4. Stay inside the step's `Touches` paths. Changes to `src/shared/` must be minimal and backwards compatible.
-5. Tests are required for pure logic (`src/analysis`, `src/shared`, playback controller, session schema).
-   Run `npm run lint && npm run typecheck && npm test` before opening the PR (once step 0.1 exists).
+4. Stay inside the step's `Touches` paths. Changes to `crates/core/` must be minimal and backwards compatible.
+5. Tests are required for pure logic (`crates/analysis`, `crates/core`, `crates/replay`, playback controller, session schema).
+   Run `cargo fmt --check && cargo clippy --all-targets -- -D warnings && cargo test` before opening the PR (once step 0.1 exists).
 6. When finished: tick the step's checkboxes, set its status to `done`, and add anything the next agent
    needs under "Notes from implementers" at the bottom of `plan.md`.
 7. Record architecture decisions in plan.md §3 (Decision log).
 
 Conventions:
-- TypeScript strict; no `any` in `src/shared`.
+- Rust (stable), one Cargo workspace. `#![forbid(unsafe_code)]` everywhere except the libmpv glue module.
+  No `unwrap()`/`expect()` on data from files or the network outside tests.
 - Time is always an integer Slippi frame index (`-123` = first frame). Never store seconds.
-- The renderer process never touches the filesystem directly; it goes through the typed IPC in `src/shared/ipc.ts`.
-- Must work on Linux and Windows: use `path.join`, no shell-specific commands in npm scripts.
+- The UI thread never blocks on I/O or heavy work: it sends `Command`s to background services and
+  receives `Event`s (`crates/core/src/msg.rs`).
+- Read replays only through `crates/replay` (it catches peppi panics and handles broken files), never peppi directly.
+- Must work on Linux and Windows: use `Path`/`PathBuf`, no shell-specific commands in build scripts or CI steps that run on both.
 - Don't commit `.slp` files, ISOs, or Dolphin builds that the repo owner didn't supply for `test/fixtures/`.
