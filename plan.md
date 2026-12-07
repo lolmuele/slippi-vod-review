@@ -51,7 +51,7 @@ It is written so that independent agents can each pick up one step, finish it, a
 | 1.4 | Replay details panel (full stats) | 1.3, 5.0, 5.1 (soft) | todo |
 | 2.1 | Playback controller (frame clock, speed, commands) | 0.2 | done |
 | 2.2 | 2D renderer v1 (shapes-based) | 0.2, 0.4, R2 (soft) | done |
-| 2.3 | Viewer tab shell + transport controls | 2.1, 2.2 | in progress |
+| 2.3 | Viewer tab shell + transport controls | 2.1, 2.2 | done |
 | 2.4 | Keybinding system | 2.1 | todo |
 | 2.5 | Timeline (scrubber, zoom, tracks framework) | 2.1 | todo |
 | 2.6 | Multiple viewer tabs | 2.3 | todo |
@@ -122,6 +122,7 @@ but they aren't tested), live spectating of games in progress.
 | 2026-12-07 | Lenient replay reading **without forking peppi**: `crates/replay` pre-scans the event stream with peppi's own rules (event sizes, frame-id and port checks), cuts damaged replays after the last complete frame, and gives peppi a repaired copy | Same result as a fork (every replay readable, no panics) with stock peppi 2.1.2; nothing to maintain or upstream. On the owner's 25,941 replays: 0 unreadable (was 730) |
 | 2026-12-07 | Library index reads only each replay's **start and last ~16 KB** (Game Start, Game End, metadata, last frame's post-frame updates); damaged files get the full lenient read. Content hashes are computed lazily (4.1) | Winner and stock difference need the final stocks, which header-only reads lack; reading whole files means 68 GB for the owner's library. 32k replays index in 2.3 s warm, cached start 0.14 s |
 | 2026-12-07 | Dates and times in the UI use **`jiff`** (system time zone on Linux and Windows) | Needed for local dates in the list and the date filter; `std` has no time zones. Smaller API surface than `chrono`, tz database handled on both OSes |
+| 2026-12-08 | Viewer widgets only emit **`TransportAction`s**, applied in one place (`viewer::tab::transport::apply`) | Buttons, viewport clicks and keys already share it; 2.4's command registry maps its commands onto the same actions instead of calling the controller from each widget |
 | 2026-12-07 | Step backwards with an **exact seek to frame N−1**, never mpv's `frame-back-step` | `frame-back-step` stalled on 6/30 back-steps in R0b; exact seeks were 100 % exact and fast |
 | 2026-12-07 | **Take-over is staged**: research first, then the simplest working approach (savestate / TM CE), then optionally a patched playback Dolphin | Smooth take-over probably needs C++/ASM changes to Slippi; it shouldn't block the rest of the app |
 | 2026-12-07 | Session files reference replays by **path + content hash**, never by path alone | Lets missing replays be relinked, and keeps portable sessions possible later |
@@ -436,9 +437,10 @@ Goal: at frame N of a replay, hand control of port X to a real controller with t
 ### 2.3 Viewer tab shell + transport controls
 - **Touches:** `crates/app/src/viewer/` (layout, controls)
 - **Do:**
-  - [ ] Layout: a large viewport (source + overlay stacked), transport bar, timeline (2.5) below,
+  - [x] Layout: a large viewport (source + overlay stacked), transport bar, timeline (2.5) below,
         and a collapsible side panel (markers, layers, events).
-  - [ ] Buttons: ⏮ −10 s, ◀ −1 frame, ▶/⏸, ▶ +1 frame, ⏭ +10 s, speed dropdown, frame/time display
+        _A plain seek slider holds the timeline's place; the side panel also has replay info and the 2D display options._
+  - [x] Buttons: ⏮ −10 s, ◀ −1 frame, ▶/⏸, ▶ +1 frame, ⏭ +10 s, speed dropdown, frame/time display
         (`m:ss.ff` and the raw frame), fullscreen viewport.
 - **Done when:** a fixture replay opens from the library and every control works with the mouse.
 
@@ -939,3 +941,31 @@ _(Append here: gotchas, deviations from the plan, things the next agent must kno
     far below a frame).
   - Building on a machine with only the runtime `libmpv.so.2` (no `libmpv-dev`): `LIBRARY_PATH=<dir with a libmpv.so
     symlink to libmpv.so.2>` makes the app link without installing anything.
+- **2026-12-08 · 2.3** — Viewer tab in `crates/app/src/viewer/tab/` (`ViewerTab`); the 2.2 preview window is gone.
+  - `ViewerTab::show(ui)` fills the given `Ui`: right side panel (`Panel::show_collapsible`: replay info, display
+    options, placeholders for markers/layers/events), bottom panel (damage warning, transport bar, then the seek
+    slider standing in for the timeline), and the viewport as the central panel. The 3.1 overlay paints right after
+    `source.paint` in the viewport closure; 2.5's timeline replaces `transport::scrubber`.
+  - Every control produces a `TransportAction`; `transport::apply` runs the playback ones and returns `false` for
+    window ones (side panel, fullscreen), which the tab handles. Actions from the panels are applied **before** the
+    tick and the viewport paint, so a seek is drawn in the same frame. ±10 s uses `seek(frame ± SKIP_LARGE)` (whole
+    frames). Keys until 2.4: Space, `,` / `.`, Esc (leave fullscreen), only when no text field has focus.
+  - Mouse: click the view = play/pause; double-click = fullscreen, and it re-toggles playback so the first click of
+    the pair doesn't change it. Fullscreen is the OS window's (`ViewportCommand::Fullscreen`), read back from
+    `viewport().fullscreen`, so leaving it through the window manager also works; the app hides its top bar then.
+  - Transport icons are painted shapes (`transport::Icon`): the default fonts have no media glyphs. Each button has a
+    stable id (`transport::button_id(tab_id, action)`), which the tests use to click it; the 2.4 cheat sheet can too.
+  - egui's `Slider` ignores a press and release that arrive in the same pass (a quick tap, also what `xdotool click`
+    produces); `scrubber` handles that case itself.
+  - **For 2.6:** `main.rs` holds one `Option<ViewerTab>` and a `MainView` (Library / Viewer) switch in the top bar with a
+    close button; opening another replay replaces it. A hidden tab is paused. `title()` already gives
+    "Roy vs Puff – Pokémon Stadium" (more than two players: characters listed). `PlayerTrack::first_state` (new) gives
+    each port's starting character.
+  - Tests (headless egui): every transport button clicked through real pointer events, viewport click/double-click,
+    Esc, keys, scrubber tap, start frame, unreadable file. Headless gotchas: egui detects double clicks by
+    `RawInput::time`, not the wall clock, and advances animations by at most one `stable_dt` per pass (let ~30 passes
+    run after toggling the side panel before reading widget rects); clear `textures_delta` before dropping output.
+  - Checked in the real app on Xvfb with `xdotool` (scratch `HOME`): folder added through the folders window, a fixture
+    opened from the library by double-click, then every button, the speed dropdown, typing a frame, scrubber tap and
+    drag, side panel, fullscreen in and out (double-click, Esc, button), Library switch and close. Keys need
+    `xdotool windowfocus` first (no window manager). Not checked on Windows or by hand on the owner's desktop.
