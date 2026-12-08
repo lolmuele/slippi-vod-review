@@ -24,8 +24,15 @@ fn remember(ui: &Ui, key: Id, r: &egui::Response) {
     ui.ctx().data_mut(|d| d.insert_temp(key, r.rect));
 }
 
-/// The side panel's list: markers sorted by frame, each with jump, edit and delete.
-pub fn list(ui: &mut Ui, id: Id, markers: &Markers, add_key: Option<&str>) -> Vec<MarkerAction> {
+/// The side panel's list: markers sorted by frame, each with jump, edit and delete. `layers`
+/// (id, name) name the layers in the hover text's actions.
+pub fn list(
+    ui: &mut Ui,
+    id: Id,
+    markers: &Markers,
+    add_key: Option<&str>,
+    layers: &[(Uuid, String)],
+) -> Vec<MarkerAction> {
     let mut out = Vec::new();
     if markers.is_empty() {
         let hint = match add_key {
@@ -43,10 +50,17 @@ pub fn list(ui: &mut Ui, id: Id, markers: &Markers, add_key: Option<&str>) -> Ve
             let text = format!("{}  {}", format_frame_time(m.frame), m.label);
             let jump = ui.selectable_label(false, text);
             remember(ui, row_id(id, m.id, "jump"), &jump);
-            let jump = match m.note.as_deref().filter(|n| !n.is_empty()) {
-                Some(note) => jump.on_hover_text(note),
-                None => jump.on_hover_text("Jump here"),
-            };
+            let mut tip = m
+                .note
+                .clone()
+                .filter(|n| !n.is_empty())
+                .unwrap_or_else(|| "Jump here".into());
+            if !m.actions.is_empty() {
+                let name = |l: Uuid| layers.iter().find(|(i, _)| *i == l).map(|(_, n)| n.clone());
+                let what = super::actions::summary(&m.actions, name);
+                tip = format!("{tip}\nWhen reached: {what}");
+            }
+            let jump = jump.on_hover_text(tip);
             if jump.clicked() {
                 out.push(MarkerAction::Jump(m.frame));
             }
@@ -68,12 +82,13 @@ pub fn list(ui: &mut Ui, id: Id, markers: &Markers, add_key: Option<&str>) -> Ve
 }
 
 /// The editor window for marker `editing`; sets it to `None` when closed. Changes apply as
-/// they are typed.
+/// they are typed. `layers` (id, name; top first) are what show / hide actions can pick.
 pub fn editor(
     ctx: &egui::Context,
     id: Id,
     markers: &mut Markers,
     editing: &mut Option<Uuid>,
+    layers: &[(Uuid, String)],
 ) -> Vec<MarkerAction> {
     let mut out = Vec::new();
     let Some(marker_id) = *editing else {
@@ -90,7 +105,7 @@ pub fn editor(
         .open(&mut open)
         .collapsible(false)
         .resizable(false)
-        .default_width(280.0)
+        .default_width(320.0)
         .show(ctx, |ui| {
             egui::Grid::new(id.with("editor-grid"))
                 .num_columns(2)
@@ -120,6 +135,9 @@ pub fn editor(
             {
                 m.note = (!note.is_empty()).then_some(note);
             }
+            ui.separator();
+            super::actions::ui::section(ui, id.with("editor-actions"), m, layers);
+            ui.separator();
             ui.horizontal(|ui| {
                 if ui.button("Jump here").clicked() {
                     out.push(MarkerAction::Jump(m.frame));

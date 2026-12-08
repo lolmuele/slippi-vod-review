@@ -83,6 +83,8 @@ pub struct Overlay {
     /// The frame and view of the last pass, for layers made by drawing.
     frame: svr_core::Frame,
     source: LayerSource,
+    /// The marker new drawings are bound to this pass (3.4), if any.
+    bind_to: Option<types::Marker>,
     /// A layer name being edited in the panel.
     renaming: Option<(Uuid, String)>,
     tool: Tool,
@@ -107,6 +109,7 @@ impl Overlay {
             shown: Vec::new(),
             frame: 0,
             source: LayerSource::TwoD,
+            bind_to: None,
             renaming: None,
             tool: Tool::default(),
             color: tools::DEFAULT_COLOR,
@@ -140,7 +143,7 @@ impl Overlay {
         self.layers.iter().flat_map(|l| l.shapes.clone()).collect()
     }
 
-    #[cfg(test)]
+    /// Bottom layer first.
     pub fn layers(&self) -> &[AnnotationLayer] {
         &self.layers
     }
@@ -218,16 +221,29 @@ impl Overlay {
     }
 
     /// The layer a new shape goes into: the active one if its rule shows it on this frame,
-    /// otherwise a new one made here (which becomes active).
+    /// otherwise a new one made here (which becomes active). While bound to a marker (3.4) only
+    /// a layer bound to it until resume qualifies: the active one, else the top one shown, else
+    /// a new one.
     fn target_layer(&mut self) -> usize {
+        let bound = self.bind_to.as_ref().map(|m| m.id);
+        let fits = |l: &AnnotationLayer| bound.is_none_or(|m| layers::bound_until_resume(l, m));
         let active = self
             .active
             .and_then(|id| self.index(id))
-            .filter(|i| self.rule_shown.contains(i));
+            .filter(|i| self.rule_shown.contains(i) && fits(&self.layers[*i]));
         if let Some(i) = active {
             return i;
         }
-        let layer = layers::auto_layer(self.frame, self.source);
+        if bound.is_some()
+            && let Some(&i) = self.rule_shown.iter().rev().find(|&&i| fits(&self.layers[i]))
+        {
+            self.active = Some(self.layers[i].id);
+            return i;
+        }
+        let layer = match &self.bind_to {
+            Some(m) => layers::marker_layer(m, self.source),
+            None => layers::auto_layer(self.frame, self.source),
+        };
         self.active = Some(layer.id);
         self.layers.push(layer);
         self.layers.len() - 1
@@ -237,6 +253,10 @@ impl Overlay {
     fn update_shown(&mut self, scene: &Scene) {
         self.frame = scene.frame;
         self.source = scene.source;
+        self.bind_to = scene
+            .bind_to
+            .and_then(|id| scene.markers.iter().find(|m| m.id == id))
+            .cloned();
         self.rule_shown = (0..self.layers.len())
             .filter(|&i| layers::shown(&self.layers[i], scene))
             .collect();
@@ -653,8 +673,19 @@ impl Overlay {
                 egui::Frame::popup(ui.style())
                     .inner_margin(4.0)
                     .show(ui, |ui| {
-                        ui.horizontal(|ui| tools::toolbar(ui, self.id, &state, keys))
-                            .inner
+                        let actions = ui
+                            .horizontal(|ui| tools::toolbar(ui, self.id, &state, keys))
+                            .inner;
+                        if let Some(m) = &self.bind_to {
+                            ui.label(
+                                egui::RichText::new(format!(
+                                    "New drawings show at {} until playback resumes",
+                                    m.label
+                                ))
+                                .small(),
+                            );
+                        }
+                        actions
                     })
                     .inner
             })
