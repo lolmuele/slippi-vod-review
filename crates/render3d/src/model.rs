@@ -6,10 +6,12 @@
 //! `setupNode`; MIT) in plain `f32`.
 
 use crate::gx::dlist::{Mesh, decode_pobj};
+use crate::gx::texture::{Rgba, decode_image};
 use crate::hsd::archive::{Archive, Result};
-use crate::hsd::scene::{JointTree, MObj, PObj, PObjKind, jflag};
+use crate::hsd::scene::{JointTree, MObj, PObj, PObjKind, TObj, jflag};
 use crate::pose::mtx34;
 use glam::{Mat3, Mat4, Vec3};
+use std::collections::HashMap;
 
 /// HSD render-mode bit: the material is drawn see-through (after the opaque ones).
 pub const RENDER_XLU: u32 = 1 << 30;
@@ -57,13 +59,98 @@ pub struct WorldMesh {
     pub nrm: Vec<f32>,
     /// 4 per vertex.
     pub clr: Vec<f32>,
-    /// 2 per vertex (TEX0).
+    /// 2 per vertex: the texture coordinates of [`WorldMesh::texture`], already through its
+    /// TObj's transform (zeros without a texture).
     pub uv: Vec<f32>,
+    /// The texture it is drawn with (its first colour-map TObj), if any.
+    pub texture: Option<TexUse>,
     pub indices: Vec<u32>,
     pub points: bool,
     /// Which faces GX culls: [`Cull`] from the PObj's flags. GX's front faces wind clockwise.
     pub cull: Cull,
     pub material: Material,
+}
+
+/// How a mesh uses a texture (one TObj; multi-texturing and TEV come later).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct TexUse {
+    /// Index into [`Textures::images`].
+    pub image: usize,
+    /// GX wrap modes, S and T: 0 clamp, 1 repeat, 2 mirror.
+    pub wrap: [u32; 2],
+    /// Linear magnification (else nearest).
+    pub linear: bool,
+    /// HSD colour map: 3 blend, 4 modulate, 5 replace (others are drawn as modulate).
+    pub color_map: u32,
+    /// HSD alpha map (0: the texture's alpha is not used).
+    pub alpha_map: u32,
+    /// The TObj's blending factor (for the blend maps).
+    pub blending: f32,
+}
+
+/// HSD TObj flag fields.
+pub mod tflag {
+    pub const COORD_MASK: u32 = 0xf;
+    pub const COORD_UV: u32 = 0;
+    pub fn color_map(flags: u32) -> u32 {
+        (flags >> 16) & 0xf
+    }
+    pub fn alpha_map(flags: u32) -> u32 {
+        (flags >> 20) & 0xf
+    }
+}
+
+/// GX texture coordinate sources a TObj names: TEX0 and TEX1.
+const GX_TG_TEX0: u32 = 4;
+const GX_TG_TEX1: u32 = 5;
+
+/// Decoded textures, each image and palette once.
+#[derive(Clone, Debug, Default)]
+pub struct Textures {
+    pub images: Vec<Rgba>,
+    by_key: HashMap<(u32, Option<u32>), usize>,
+}
+
+impl Textures {
+    fn get(&mut self, a: &Archive, t: &TObj) -> Result<usize> {
+        let key = (t.image.offset, t.tlut.map(|p| p.offset));
+        if let Some(&i) = self.by_key.get(&key) {
+            return Ok(i);
+        }
+        let img = decode_image(a, &t.image, t.tlut.as_ref())?;
+        self.images.push(img);
+        let i = self.images.len() - 1;
+        self.by_key.insert(key, i);
+        Ok(i)
+    }
+}
+
+/// A TObj's texture coordinate transform, as HSDLib's `LiveTObj.MakeMatrix` (MIT) builds it:
+/// minus the translation (and, for a mirrored T, one more repeat), then times repeat / scale.
+/// (The rotation is left out: no stage TObj has one.)
+pub fn tex_coord(t: &TObj, uv: [f32; 2]) -> [f32; 2] {
+    let k = |rep: u8, s: f32| {
+        if s.abs() < f32::EPSILON {
+            0.0
+        } else {
+            f32::from(rep) / s
+        }
+    };
+    let (ks, kt) = (k(t.repeat_s, t.scale[0]), k(t.repeat_t, t.scale[1]));
+    let mirror = if t.wrap_t == 2 && kt != 0.0 { 1.0 / kt } else { 0.0 };
+    [
+        (uv[0] - t.translate[0]) * ks,
+        (uv[1] - (t.translate[1] + mirror)) * kt,
+    ]
+}
+
+/// The TObj a mesh is drawn with for now: the first colour map on TEX0 or TEX1 coordinates.
+fn first_color_map(m: Option<&MObj>) -> Option<&TObj> {
+    m?.tobjs.iter().find(|t| {
+        t.flags & tflag::COORD_MASK == tflag::COORD_UV
+            && tflag::color_map(t.flags) != 0
+            && (t.src == GX_TG_TEX0 || t.src == GX_TG_TEX1)
+    })
 }
 
 /// Face culling from a PObj's flags (bits 14 and 15).
@@ -88,7 +175,13 @@ impl Cull {
 
 /// Every visible mesh of `tree` posed by `world` (one matrix per joint, as [`crate::pose`] makes
 /// them). Hidden joints' meshes and shape-animation meshes (not drawn yet) are left out.
-pub fn world_meshes(a: &Archive, tree: &JointTree, world: &[Mat4]) -> Result<Vec<WorldMesh>> {
+/// Textures are decoded into `textures` (shared between calls, so a stage's parts share them).
+pub fn world_meshes(
+    a: &Archive,
+    tree: &JointTree,
+    world: &[Mat4],
+    textures: &mut Textures,
+) -> Result<Vec<WorldMesh>> {
     let by_offset = tree.index_by_offset();
     let mut out = Vec::new();
     for d in &tree.dobjs {
@@ -99,6 +192,18 @@ pub fn world_meshes(a: &Archive, tree: &JointTree, world: &[Mat4]) -> Result<Vec
             continue;
         }
         let material = Material::of(d.mobj.as_ref());
+        let tobj = first_color_map(d.mobj.as_ref());
+        let texture = match tobj {
+            Some(t) => Some(TexUse {
+                image: textures.get(a, t)?,
+                wrap: [t.wrap_s, t.wrap_t],
+                linear: t.mag_filt == 1,
+                color_map: tflag::color_map(t.flags),
+                alpha_map: tflag::alpha_map(t.flags),
+                blending: t.blending,
+            }),
+            None => None,
+        };
         for p in &d.pobjs {
             if p.kind == PObjKind::Shape {
                 continue;
@@ -108,8 +213,23 @@ pub fn world_meshes(a: &Archive, tree: &JointTree, world: &[Mat4]) -> Result<Vec
                 continue;
             }
             let mats = slot_matrices(tree, world, &by_offset, d.joint, p);
+            let uv = match tobj {
+                Some(t) => {
+                    let src = if t.src == GX_TG_TEX1 { &mesh.uv1 } else { &mesh.uv };
+                    src.as_chunks::<2>()
+                        .0
+                        .iter()
+                        .flat_map(|&c| tex_coord(t, c))
+                        .collect()
+                }
+                None => Vec::new(),
+            };
             let mut w = transform(mesh, &mats, d.index, d.joint, material);
             w.cull = Cull::of_pobj_flags(p.flags);
+            if tobj.is_some() && uv.len() == w.pos.len() / 3 * 2 {
+                w.uv = uv;
+                w.texture = texture;
+            }
             out.push(w);
         }
     }
@@ -239,7 +359,8 @@ fn transform(mesh: Mesh, mats: &[Mat4], dobj: usize, joint: usize, material: Mat
         pos,
         nrm,
         clr: mesh.clr,
-        uv: mesh.uv,
+        uv: vec![0.0; n * 2],
+        texture: None,
         indices: mesh.indices,
         points: mesh.points,
         cull: Cull::None,
@@ -341,6 +462,43 @@ mod tests {
         let w = transform(mesh, &mats, 0, 0, Material::of(None));
         assert_eq!(&w.pos, &[0.0, 0.0, 5.0, 1.0, 0.0, 0.0]);
         assert_eq!(&w.nrm, &[0.0, 0.0, 1.0, 0.0, 0.0, -1.0]);
+    }
+
+    #[test]
+    fn tex_coord_transform() {
+        let mut t = TObj {
+            id: 0,
+            src: GX_TG_TEX0,
+            flags: 4 << 16,
+            rotate: [0.0; 3],
+            scale: [0.5, 2.0, 1.0],
+            translate: [0.25, 0.0, 0.0],
+            wrap_s: 1,
+            wrap_t: 1,
+            repeat_s: 2,
+            repeat_t: 1,
+            blending: 1.0,
+            mag_filt: 1,
+            lod: None,
+            image: crate::hsd::scene::Image {
+                offset: 0,
+                data_off: 0,
+                width: 8,
+                height: 8,
+                format: 1,
+                mipmap: false,
+                min_lod: 0.0,
+                max_lod: 0.0,
+            },
+            tlut: None,
+            tev: None,
+        };
+        // u: (0.75 - 0.25) * 2 / 0.5 = 2; v: 1 * 1 / 2
+        assert_eq!(tex_coord(&t, [0.75, 1.0]), [2.0, 0.5]);
+        t.wrap_t = 2; // mirrored: one repeat (1 / 0.5 = 2) further
+        assert_eq!(tex_coord(&t, [0.75, 1.0]), [2.0, -0.5]);
+        t.scale = [0.0, 0.0, 1.0];
+        assert_eq!(tex_coord(&t, [0.75, 1.0]), [0.0, 0.0]);
     }
 
     #[test]

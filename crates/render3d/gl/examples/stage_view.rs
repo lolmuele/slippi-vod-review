@@ -1,4 +1,4 @@
-//! Dev example: a stage from the disc in its bind pose, untextured, in an eframe window, drawn
+//! Dev example: a stage from the disc in its bind pose, in an eframe window, drawn
 //! by `StageRenderer` inside an `egui::PaintCallback` with our own framing camera. Drag to turn,
 //! scroll to zoom.
 //!
@@ -17,7 +17,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use svr_render3d::camera::{Bounds, Camera};
 use svr_render3d::iso::GameFiles;
-use svr_render3d::model::WorldMesh;
+use svr_render3d::model::{Textures, WorldMesh};
 use svr_render3d::stage::StageFile;
 use svr_render3d_gl::{Frame, StageRenderer};
 
@@ -179,12 +179,14 @@ fn main() -> ExitCode {
     let loaded = StageFile::load(&mut files, &args.file)
         .map_err(|e| e.to_string())
         .and_then(|s| s.bind_meshes().map_err(|e| e.to_string()));
-    let meshes: Vec<WorldMesh> = match loaded {
-        Ok(m) => m
-            .into_iter()
-            .filter(|(p, _)| args.parts.as_ref().is_none_or(|ps| ps.contains(p)))
-            .map(|(_, m)| m)
-            .collect(),
+    let (meshes, textures): (Vec<WorldMesh>, Textures) = match loaded {
+        Ok((m, t)) => (
+            m.into_iter()
+                .filter(|(p, _)| args.parts.as_ref().is_none_or(|ps| ps.contains(p)))
+                .map(|(_, m)| m)
+                .collect(),
+            t,
+        ),
         Err(e) => {
             eprintln!("{e}");
             return ExitCode::FAILURE;
@@ -198,7 +200,7 @@ fn main() -> ExitCode {
     };
     let tris: usize = meshes.iter().map(|m| m.indices.len() / 3).sum();
     let title = format!(
-        "{} · {} meshes · {tris} triangles · bind pose, untextured",
+        "{} · {} meshes · {tris} triangles · bind pose",
         args.file,
         meshes.len()
     );
@@ -218,8 +220,12 @@ fn main() -> ExitCode {
         options,
         Box::new(move |cc| {
             let gl = cc.gl.as_ref().ok_or("no OpenGL context")?;
-            let r = StageRenderer::new(gl, &meshes)?;
-            println!("uploaded {} meshes", r.mesh_count());
+            let r = StageRenderer::new(gl, &meshes, &textures.images)?;
+            println!(
+                "uploaded {} meshes, {} textures",
+                r.mesh_count(),
+                r.texture_count()
+            );
             Ok(Box::new(App {
                 renderer: Arc::new(Mutex::new(Some(r))),
                 camera: Camera::framing(&focus, &scene, 16.0 / 9.0),

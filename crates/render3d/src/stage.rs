@@ -9,7 +9,7 @@ use crate::LoadError;
 use crate::hsd::archive::{Archive, HsdError, Result};
 use crate::hsd::scene::{JointTree, load_joint};
 use crate::iso::GameFiles;
-use crate::model::{WorldMesh, world_meshes};
+use crate::model::{Textures, WorldMesh, world_meshes};
 use crate::pose::bind_pose;
 use glam::{Mat4, Vec3};
 
@@ -91,16 +91,18 @@ impl StageFile {
         Mat4::from_scale(Vec3::splat(self.scale))
     }
 
-    /// Every part's meshes in the bind pose, in world space, with the index of the part each is from.
-    pub fn bind_meshes(&self) -> Result<Vec<(usize, WorldMesh)>> {
+    /// Every part's meshes in the bind pose, in world space, with the index of the part each is
+    /// from, and the textures they use.
+    pub fn bind_meshes(&self) -> Result<(Vec<(usize, WorldMesh)>, Textures)> {
         let mut out = Vec::new();
+        let mut textures = Textures::default();
         for p in &self.parts {
             let world = bind_pose(&p.tree, self.placement());
-            for m in world_meshes(&self.archive, &p.tree, &world)? {
+            for m in world_meshes(&self.archive, &p.tree, &world, &mut textures)? {
                 out.push((p.index, m));
             }
         }
-        Ok(out)
+        Ok((out, textures))
     }
 }
 
@@ -191,8 +193,9 @@ mod tests {
                     }
                 }
             }
-            let posed = stage.bind_meshes().unwrap();
-            assert!(!posed.is_empty());
+            let (posed, tex) = stage.bind_meshes().unwrap();
+            assert!(!posed.is_empty() && !tex.images.is_empty());
+            assert!(posed.iter().all(|(_, m)| m.uv.len() == m.pos.len() / 3 * 2));
             assert!(
                 posed
                     .iter()

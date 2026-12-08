@@ -748,7 +748,7 @@ Goal: at frame N of a replay, hand control of port X to a real controller with t
   - [x] ISO reader: disc header + FST, validate NTSC 1.02 (`GALE01` rev 2), list/extract files or read them straight from the ISO.
   - [x] HSD archive (`.dat`) reader: header, relocations, root/reference nodes; JObj/DObj/MObj/TObj/PObj; GX display lists → triangles.
   - [x] Static stage render in bind pose with glow inside an `egui::PaintCallback` (dev example), stage camera.
-  - [ ] Textures: I4, I8, IA4, IA8, RGB565, RGB5A3, RGBA8, CMPR, C4/C8/C14X2 with palettes.
+  - [x] Textures: I4, I8, IA4, IA8, RGB565, RGB5A3, RGBA8, CMPR, C4/C8/C14X2 with palettes.
   - [ ] Fighter model in bind pose (envelope / single-bind skinning at rest).
   - [ ] Joint animation (figatree tracks) posed by action state + frame from a replay read through `crates/replay`.
   - [ ] Materials / TEV, more stages, effects, HUD (melee-3d-viewer's feature list).
@@ -1379,3 +1379,16 @@ _(Append here: gotchas, deviations from the plan, things the next agent must kno
     state after a callback, but not `depth_mask`/`front_face`, which `paint` resets.
   - Not yet: billboards (need the view), HSD's parent-scale compensation, which parts a match shows (game logic; the
     caller picks), textures, TEV, lights, fog.
+- **2026-12-08 · 6.6 milestone 4 (done)** — textured stages.
+  - `gx/texture.rs` `decode_image` (port of `decodeImage`, bounds-checked: the image's whole block data and palette
+    must fit, sides ≤ 1024). Every texture of the six stages decodes (`real_stages_when_available`).
+  - `model.rs`: `Textures` (each image + palette decoded once), `TexUse` on `WorldMesh` (the first colour-map TObj on
+    TEX0/TEX1), UVs baked through the TObj's transform. That transform follows **HSDLib's `LiveTObj.MakeMatrix`**
+    (MIT): `(uv - translate) * repeat / scale`, plus one repeat on T when T mirrors; rotation left out (no stage TObj
+    has one). melee-3d-viewer's version is in `gxmath.ts` (decomp-derived), so it was not used.
+  - `svr-render3d-gl`: one GL texture per (image, wraps, filter), mipmapped; the shader does colour maps 3 (blend by
+    the TObj's factor), 5 (replace), else modulate, and the alpha map multiplies alpha; opaque meshes drop fragments
+    with alpha < 0.5 (cut-outs like leaves and clouds).
+  - Checked on all six stages under `kwin_wayland --virtual` (screenshots kept outside the repo). Still missing:
+    TEV / multi-texture, the stages' own lights and fog, render-mode details (Final Destination's edge lines show
+    magenta), which parts a match shows (Yoshi's backdrop part 1 sits in front without `--parts 2,3`).
