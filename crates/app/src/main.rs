@@ -377,8 +377,10 @@ impl eframe::App for SvrApp {
         };
         self.check_smoke_test(ui, new_frame);
         let viewer_commands = self.shortcuts(ui.ctx());
-        // Fullscreen shows only the viewer.
-        let chrome = !(self.tabs.viewer_shown() && ViewerTab::is_fullscreen(ui.ctx()));
+        // Fullscreen and presentation mode show only the viewer.
+        let presenting =
+            self.tabs.viewer_shown() && self.tabs.active_tab().is_some_and(ViewerTab::presenting);
+        let chrome = !(self.tabs.viewer_shown() && ViewerTab::is_fullscreen(ui.ctx()) || presenting);
 
         if chrome {
             egui::Panel::top("title").show(ui, |ui| {
@@ -456,7 +458,8 @@ impl eframe::App for SvrApp {
         // After the keys and the tab bar, which can switch tabs: hidden tabs pause.
         self.tabs.update();
         let in_viewer = self.tabs.viewer_shown();
-        if let Some(settings) = &self.settings {
+        // The app's windows wait while only the viewer is shown.
+        if chrome && let Some(settings) = &self.settings {
             for command in self.replay_dirs.show(ui.ctx(), settings) {
                 if let Some(services) = &self.services {
                     services.send(Command::Settings(command));

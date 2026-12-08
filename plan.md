@@ -59,7 +59,7 @@ It is written so that independent agents can each pick up one step, finish it, a
 | 3.2 | Annotation layers + show/hide | 3.1 | done |
 | 3.3 | Markers (create, edit, jump) | 2.5 | done |
 | 3.4 | Marker actions & bindings (pause, show/hide layers, …) | 3.2, 3.3 | done |
-| 3.5 | Presentation mode | 3.4 | todo |
+| 3.5 | Presentation mode | 3.4 | done |
 | 4.1 | Session file format + save/load/autosave | 3.4, 2.6 | todo |
 | 4.2 | Missing-replay relinking + portability hooks | 4.1 | todo |
 | 5.0 | Stats library (port of slippi-js stats: conversions, combos, actions, overall) | 0.4 | done |
@@ -595,8 +595,14 @@ Goal: at frame N of a replay, hand control of port X to a real controller with t
 ### 3.5 Presentation mode
 - **Touches:** `crates/app/src/viewer/` (mode flag)
 - **Do:**
-  - [ ] Hides editing chrome (side panel, layer handles); a bigger viewport; markers armed.
-  - [ ] `Space` on a pause-marker continues to the next marker; markers optionally show their note as a caption.
+  - [x] Hides editing chrome (side panel, layer handles); a bigger viewport; markers armed.
+        _`P` or the transport bar's screen button. The side panel, the app's title and tab bars and its windows are
+        hidden, and the timeline keeps only the markers' row. Entering leaves draw mode (`D` still works) and turns
+        "Run marker actions" on; leaving restores it. `Esc` leaves (after draw mode, before fullscreen)._
+  - [x] `Space` on a pause-marker continues to the next marker; markers optionally show their note as a caption.
+        _Space just plays on, up to the next marker that pauses. `←` / `→` (and `N` / `Shift+N`) go to the
+        previous / next marker as if playback had reached it; `←` before the first one goes to the start. The caption
+        (the note of the marker paused on, top of the view) is on by default ("Notes as captions when presenting")._
 - **Done when:** a prepared tab can be walked through with only `Space` and `←`/`→`.
 
 ---
@@ -1284,3 +1290,16 @@ _(Append here: gotchas, deviations from the plan, things the next agent must kno
   - Checked in the real app (nested `kwin_wayland --virtual`, `--screenshot`, a temporary seeding patch, reverted): the
     editor's action rows, the side-panel switches and the draw toolbar's binding hint. Playing through markers was
     driven only by the tests (headless egui tab tests with the real clock, and the runtime tests).
+- **2026-12-08 · 3.5** — Presentation mode: `viewer/tab/present.rs` (pure `caption` and `target`, caption painting) and
+  `ViewerTab::presenting` / `set_presenting` (`presenting: Option<bool>` remembers whether actions were on before).
+  - `←` / `→` in presentation call `MarkerRuntime::arrive` (3.4's runtime): drop what actions did, seek, pause, run the
+    marker's show / hide / speed actions and its auto-resume. So going back to a marker shows what playing to it
+    showed. This is a deliberate exception to "seeks never fire actions": it only happens on these keys.
+  - Outside `Touches`: `main.rs` (the bars and the app's windows hide while the shown tab presents, like fullscreen),
+    `keybinds/commands.rs` (`viewer.presentation` is available now), `markers/actions/` (`arrive`).
+  - The headless tab tests send key presses without releases (`key()`); egui ignores clicks while a key is held, so
+    a test that clicks after keys must release them (see `presentation_walks_through_markers_with_space_and_arrows`).
+  - **For 4.1:** "Notes as captions" is per tab (`captions`) and could be saved with it.
+  - Checked in the real app (nested `kwin_wayland --virtual`, `--screenshot`, a temporary seeding patch, reverted): bars,
+    side panel and windows gone, markers-only timeline, "Presenting · Esc to leave", the caption. Walking through
+    was driven only by the headless tab test (real keys, real clock).

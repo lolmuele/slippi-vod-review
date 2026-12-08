@@ -38,6 +38,8 @@ pub enum TransportAction {
     LeaveFullscreen,
     /// Enter (pausing) or leave draw mode.
     ToggleDrawMode,
+    /// Enter or leave presentation mode (3.5).
+    TogglePresentation,
 }
 
 /// The playback part of an action. Returns `false` for actions the tab handles itself
@@ -56,13 +58,16 @@ pub fn apply<C: Clock>(pb: &mut PlaybackController<C>, action: TransportAction) 
         Faster => pb.faster(),
         SetSpeed(s) => pb.set_speed(s),
         Seek(f) => pb.seek(f),
-        ToggleSidePanel | ToggleFullscreen | LeaveFullscreen | ToggleDrawMode => return false,
+        ToggleSidePanel | ToggleFullscreen | LeaveFullscreen | ToggleDrawMode | TogglePresentation => {
+            return false;
+        }
     }
     true
 }
 
 /// The viewer action a keyboard command stands for (`None`: not a viewer command, or not
-/// built yet). `Back` (Esc) leaves fullscreen (the tab first leaves draw mode with it).
+/// built yet). `Back` (Esc) leaves fullscreen (the tab first leaves draw mode, then presentation
+/// mode, with it).
 pub fn for_command(cmd: CommandId) -> Option<TransportAction> {
     use TransportAction::*;
     Some(match cmd {
@@ -80,6 +85,7 @@ pub fn for_command(cmd: CommandId) -> Option<TransportAction> {
         CommandId::SidePanel => ToggleSidePanel,
         CommandId::Back => LeaveFullscreen,
         CommandId::ToggleDrawMode => ToggleDrawMode,
+        CommandId::Presentation => TogglePresentation,
         _ => return None,
     })
 }
@@ -112,6 +118,7 @@ pub struct BarState {
     pub side_panel: bool,
     pub fullscreen: bool,
     pub draw_mode: bool,
+    pub presenting: bool,
 }
 
 /// Draw the bar and return what was clicked. With `state == None` (replay still loading or
@@ -127,6 +134,7 @@ pub fn bar(ui: &mut Ui, tab: Id, state: Option<&BarState>, keys: &Keymap) -> Vec
         side_panel: false,
         fullscreen: false,
         draw_mode: false,
+        presenting: false,
     });
     let ready = state.is_some();
     ui.horizontal(|ui| {
@@ -247,7 +255,30 @@ pub fn bar(ui: &mut Ui, tab: Id, state: Option<&BarState>, keys: &Keymap) -> Vec
             {
                 actions.push(ToggleDrawMode);
             }
-            if !s.fullscreen {
+            let text = if s.presenting {
+                "Leave presentation mode"
+            } else {
+                "Present: no editing chrome, ← / → go from marker to marker"
+            };
+            let r = icon_button_sel(
+                ui,
+                button_id(tab, TogglePresentation),
+                Icon::Present,
+                None,
+                s.presenting,
+            );
+            if r.on_hover_text(tip(keys, text, CommandId::Presentation))
+                .clicked()
+            {
+                actions.push(TogglePresentation);
+            }
+            if s.presenting {
+                let hint = match keys.label(CommandId::Back) {
+                    Some(k) => format!("Presenting · {k} to leave"),
+                    None => "Presenting".to_string(),
+                };
+                ui.label(egui::RichText::new(hint).weak());
+            } else if !s.fullscreen {
                 let text = if s.side_panel {
                     "Hide the side panel"
                 } else {
@@ -293,6 +324,7 @@ pub enum Icon {
     ExitFullscreen,
     SidePanel,
     Pen,
+    Present,
 }
 
 const ICON: f32 = 14.0;
@@ -419,6 +451,12 @@ fn paint_icon(painter: &egui::Painter, r: Rect, icon: Icon, color: Color32) {
             painter.rect_stroke(frame, 1.5, stroke, egui::StrokeKind::Inside);
             let x = frame.right() - frame.width() * 0.33;
             painter.line_segment([pos2(x, frame.top()), pos2(x, frame.bottom())], stroke);
+        }
+        Icon::Present => {
+            // A screen with a play triangle on it.
+            let screen = Rect::from_center_size(c, vec2(r.width(), r.height() * 0.78));
+            painter.rect_stroke(screen, 1.5, stroke, egui::StrokeKind::Inside);
+            painter.add(triangle(pos2(c.x + 0.5, c.y), h * 0.38, true, color));
         }
         Icon::Pen => {
             // A pencil, tip at the bottom left.
