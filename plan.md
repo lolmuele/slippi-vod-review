@@ -52,7 +52,7 @@ It is written so that independent agents can each pick up one step, finish it, a
 | 2.1 | Playback controller (frame clock, speed, commands) | 0.2 | done |
 | 2.2 | 2D renderer v1 (shapes-based) | 0.2, 0.4, R2 (soft) | done |
 | 2.3 | Viewer tab shell + transport controls | 2.1, 2.2 | done |
-| 2.4 | Keybinding system | 2.1 | todo |
+| 2.4 | Keybinding system | 2.1 | in progress |
 | 2.5 | Timeline (scrubber, zoom, tracks framework) | 2.1 | todo |
 | 2.6 | Multiple viewer tabs | 2.3 | todo |
 | 3.1 | Drawing layer (tools, undo) | 2.3 | todo |
