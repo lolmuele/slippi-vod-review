@@ -1,0 +1,8 @@
+[package]
+name = "r3-tm-export-check"
+version = "0.1.0"
+edition = "2021"
+[dependencies]
+slp_parser = { git = "https://github.com/AlexanderHarrison/slp_parser" }
+tm_replay = { git = "https://github.com/AlexanderHarrison/tm_replay" }
+[workspace]
