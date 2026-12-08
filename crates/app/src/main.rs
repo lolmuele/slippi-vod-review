@@ -1,10 +1,11 @@
 //! slippi-vod-review: a desktop app for reviewing Slippi replays with students.
 //!
-//! Usage: `slippi-vod-review [--video <file>] [--smoke-test] [--replay <file.slp> [--frame <n>] [--screenshot <out.ppm>]]`
+//! Usage: `slippi-vod-review [--video <file>] [--smoke-test] [--replay <file.slp>... [--frame <n>] [--screenshot <out.ppm>]]`
 //!
-//! The main view is the replay library; opening a replay shows it in the viewer. `--video` plays
+//! The Library tab lists the replays; opening one shows it in a viewer tab of its own. `--video` plays
 //! a video file in a test window (the libmpv path that HQ renders will use, 6.3). `--replay`
-//! opens a replay in the viewer (optionally at frame `n`); with `--screenshot` the app saves a
+//! opens a replay in a viewer tab (give it several times for several tabs; the last one is
+//! shown, at frame `n` with `--frame`); with `--screenshot` the app saves a
 //! screenshot of the window once that frame is drawn and exits (a dev check for the viewer). `--smoke-test` plays the video (by default the
 //! test clip in `test/media/`) until 30 frames were rendered with real pixels, prints a
 //! summary and exits with 0 (or 1 after a 15 s timeout). It checks the libmpv → GL → egui path.
@@ -15,9 +16,11 @@
 mod app;
 mod library;
 mod services;
+mod session;
 mod viewer;
 
 use app::keybinds::{self, CommandId, KeyContext, Keymap, ShortcutsWindow};
+use app::tabs::OpenTabs;
 use eframe::egui;
 use library::Library;
 use library::browser::{Browser, BrowserAction};
@@ -46,18 +49,19 @@ fn default_test_video() -> Option<PathBuf> {
 struct Args {
     video: Option<PathBuf>,
     smoke_test: bool,
-    replay: Option<PathBuf>,
+    /// One viewer tab each; the last is shown.
+    replays: Vec<PathBuf>,
     frame: Option<Frame>,
     screenshot: Option<PathBuf>,
 }
 
-const USAGE: &str = "usage: slippi-vod-review [--video <file>] [--smoke-test] [--replay <file.slp> [--frame <n>] [--screenshot <out.ppm>]]";
+const USAGE: &str = "usage: slippi-vod-review [--video <file>] [--smoke-test] [--replay <file.slp>... [--frame <n>] [--screenshot <out.ppm>]]";
 
 fn parse_args() -> Result<Args, String> {
     let mut args = Args {
         video: None,
         smoke_test: false,
-        replay: None,
+        replays: Vec::new(),
         frame: None,
         screenshot: None,
     };
@@ -66,7 +70,9 @@ fn parse_args() -> Result<Args, String> {
         match a.to_str() {
             Some("--video") => args.video = Some(it.next().ok_or("--video needs a path")?.into()),
             Some("--smoke-test") => args.smoke_test = true,
-            Some("--replay") => args.replay = Some(it.next().ok_or("--replay needs a path")?.into()),
+            Some("--replay") => args
+                .replays
+                .push(it.next().ok_or("--replay needs a path")?.into()),
             Some("--frame") => {
                 let n = it.next().ok_or("--frame needs a number")?;
                 let n = n
@@ -85,7 +91,7 @@ fn parse_args() -> Result<Args, String> {
             _ => return Err(format!("unknown argument {a:?} (try --help)")),
         }
     }
-    if args.screenshot.is_some() && args.replay.is_none() {
+    if args.screenshot.is_some() && args.replays.is_empty() {
         return Err("--screenshot needs --replay".into());
     }
     if args.smoke_test && args.video.is_none() {
@@ -116,13 +122,6 @@ struct ScreenshotJob {
     ok: Arc<AtomicBool>,
 }
 
-/// What fills the window below the top bar.
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum MainView {
-    Library,
-    Viewer,
-}
-
 struct SvrApp {
     gpa: Option<GetProcAddress>,
     video: Option<PathBuf>,
@@ -137,9 +136,8 @@ struct SvrApp {
     browser: Browser,
     /// Short-lived message in the status bar.
     status: Option<String>,
-    /// The open replay; one at a time until the tab bar (2.6).
-    viewer: Option<ViewerTab>,
-    view: MainView,
+    /// The open replays (viewer tabs) and which tab is shown.
+    tabs: OpenTabs,
     screenshot: Option<ScreenshotJob>,
     /// Keys from the settings (defaults until they're loaded).
     keymap: Keymap,
@@ -178,59 +176,16 @@ impl SvrApp {
         }
     }
 
-    /// Show `path` in the viewer; it replaces the replay that was open (until 2.6's tabs).
-    fn open_replay(&mut self, ctx: &egui::Context, path: PathBuf) {
-        if self.viewer.as_ref().is_none_or(|v| v.path() != path) {
-            self.viewer = Some(ViewerTab::open(path, ctx, None));
-        }
-        self.view = MainView::Viewer;
-    }
-
-    fn close_replay(&mut self, ctx: &egui::Context) {
-        ViewerTab::leave_fullscreen(ctx);
-        self.viewer = None;
-        self.view = MainView::Library;
-    }
-
-    /// The Library / replay switch at the start of the top bar.
-    fn view_switch(&mut self, ui: &mut egui::Ui) {
-        if ui
-            .selectable_label(self.view == MainView::Library, "Library")
-            .clicked()
-        {
-            self.view = MainView::Library;
-        }
-        let mut close = false;
-        if let Some(v) = &self.viewer {
-            let r = ui.selectable_label(self.view == MainView::Viewer, v.title());
-            if r.on_hover_text(v.path().display().to_string()).clicked() {
-                self.view = MainView::Viewer;
-            }
-            close = ui.small_button("x").on_hover_text("Close the replay").clicked();
-        }
-        if close {
-            self.close_replay(ui.ctx());
-        }
-        ui.separator();
-    }
-
     /// Handle the shortcut keys taken from this frame's input. App commands (cheat sheet, tabs)
-    /// are handled here; the viewer's are returned for the viewer tab.
+    /// are handled here; the viewer's are returned for the shown viewer tab.
     fn shortcuts(&mut self, ctx: &egui::Context) -> Vec<CommandId> {
         let mut viewer = Vec::new();
         for cmd in std::mem::take(&mut self.pending_keys) {
             match cmd {
                 CommandId::Shortcuts => self.cheat_sheet = !self.cheat_sheet,
                 CommandId::Back if self.cheat_sheet => self.cheat_sheet = false,
-                // Library ⇄ replay until 2.6 has more tabs.
-                CommandId::NextTab if self.viewer.is_some() => {
-                    self.view = match self.view {
-                        MainView::Library => MainView::Viewer,
-                        MainView::Viewer => MainView::Library,
-                    };
-                }
-                CommandId::CloseTab if self.view == MainView::Viewer => self.close_replay(ctx),
-                _ if self.view == MainView::Viewer => viewer.push(cmd),
+                _ if self.tabs.command(ctx, cmd) => {}
+                _ if self.tabs.viewer_shown() => viewer.push(cmd),
                 _ => {}
             }
         }
@@ -261,7 +216,7 @@ impl SvrApp {
         if job.requested {
             return; // The callback saves the image and closes the window.
         }
-        let viewer = self.viewer.as_ref();
+        let viewer = self.tabs.active_tab();
         if let Some(e) = viewer.and_then(ViewerTab::error) {
             eprintln!("screenshot failed: {e}");
             ctx.send_viewport_cmd(egui::ViewportCommand::Close);
@@ -361,8 +316,8 @@ impl eframe::App for SvrApp {
             return;
         }
         let kctx = KeyContext {
-            viewer: self.view == MainView::Viewer && self.viewer.is_some(),
-            draw_mode: false, // 3.1
+            viewer: self.tabs.viewer_shown(),
+            draw_mode: self.tabs.draw_mode(),
         };
         let keys = keybinds::take_commands(ctx, &self.keymap, kctx, raw);
         self.pending_keys.extend(keys);
@@ -378,23 +333,15 @@ impl eframe::App for SvrApp {
             _ => false,
         };
         self.check_smoke_test(ui, new_frame);
-        if self.viewer.is_none() {
-            self.view = MainView::Library;
-        }
         let viewer_commands = self.shortcuts(ui.ctx());
-        let in_viewer = self.view == MainView::Viewer;
-        if !in_viewer && let Some(v) = &mut self.viewer {
-            v.pause(); // a hidden replay doesn't keep playing
-        }
         // Fullscreen shows only the viewer.
-        let chrome = !(in_viewer && ViewerTab::is_fullscreen(ui.ctx()));
+        let chrome = !(self.tabs.viewer_shown() && ViewerTab::is_fullscreen(ui.ctx()));
 
         if chrome {
             egui::Panel::top("title").show(ui, |ui| {
                 ui.horizontal(|ui| {
                     ui.heading(APP_NAME);
                     ui.separator();
-                    self.view_switch(ui);
                     match &self.player {
                         Player::Running(p) => {
                             ui.label(format!("video: {} frames rendered", p.frames_rendered()));
@@ -460,7 +407,11 @@ impl eframe::App for SvrApp {
                     }
                 });
             });
+            egui::Panel::top("tabs").show(ui, |ui| self.tabs.show_bar(ui, &self.keymap));
         }
+        // After the keys and the tab bar, which can switch tabs: hidden tabs pause.
+        self.tabs.update();
+        let in_viewer = self.tabs.viewer_shown();
         if let Some(settings) = &self.settings {
             for command in self.replay_dirs.show(ui.ctx(), settings) {
                 if let Some(services) = &self.services {
@@ -495,13 +446,13 @@ impl eframe::App for SvrApp {
                     ui.add(image.maintain_aspect_ratio(true));
                 });
         }
-        if in_viewer && let Some(v) = &mut self.viewer {
+        if let Some(v) = self.tabs.active_tab_mut() {
             v.show(ui, &self.keymap, &viewer_commands);
         } else {
             egui::CentralPanel::default().show(ui, |ui| {
                 for action in self.browser.show(ui, &self.library, self.settings.as_ref()) {
                     match action {
-                        BrowserAction::Open(path) => self.open_replay(ui.ctx(), path),
+                        BrowserAction::Open(path) => self.tabs.open(ui.ctx(), path, None),
                         BrowserAction::SaveSettings(s) => {
                             if let Some(services) = &self.services {
                                 services.send(Command::Settings(SettingsCommand::Update(s)));
@@ -577,14 +528,11 @@ fn main() -> std::process::ExitCode {
             if let Some(s) = &services {
                 s.send(Command::Settings(SettingsCommand::Get));
             }
-            let viewer = args
-                .replay
-                .map(|path| ViewerTab::open(path, &cc.egui_ctx, args.frame));
-            let view = if viewer.is_some() {
-                MainView::Viewer
-            } else {
-                MainView::Library
-            };
+            let mut tabs = OpenTabs::default();
+            let last = args.replays.len().saturating_sub(1);
+            for (i, path) in args.replays.into_iter().enumerate() {
+                tabs.open(&cc.egui_ctx, path, (i == last).then_some(args.frame).flatten());
+            }
             Ok(Box::new(SvrApp {
                 gpa: cc.get_proc_address.clone(),
                 video: args.video,
@@ -597,8 +545,7 @@ fn main() -> std::process::ExitCode {
                 library: Library::default(),
                 browser: Browser::default(),
                 status: None,
-                viewer,
-                view,
+                tabs,
                 screenshot,
                 keymap: Keymap::defaults(),
                 shortcuts: ShortcutsWindow::default(),
