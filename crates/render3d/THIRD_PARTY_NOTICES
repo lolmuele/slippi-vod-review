@@ -1,0 +1,107 @@
+Third-party notices for crates/render3d (svr-render3d, svr-render3d-gl)
+=========================================================================
+
+The code in this directory is a Rust port of parts of melee-3d-viewer's 3D renderer
+(https://github.com/briandle00/melee-3d-viewer, commit d58321c, src/render3d/). Parts of
+that code are themselves adapted from noclip.website (https://github.com/magcius/noclip.website).
+Where noted, the .dat format handling was also checked against HSDLib
+(https://github.com/Ploaj/HSDLib). Those projects' notices follow. The rest of this
+repository is GPL-3.0-or-later; the ported code is used under the MIT licences below.
+
+No game data is included: every model, texture and animation is read from the user's own
+Melee disc image at run time.
+
+
+------------------------------------------------------------------------------
+melee-3d-viewer
+------------------------------------------------------------------------------
+
+MIT License
+
+Copyright (c) 2023 Frank Borden
+Copyright (c) 2026 briandle00
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
+
+------------------------------------------------------------------------------
+noclip.website (bundled with melee-3d-viewer as src/render3d/LICENSE-noclip.txt)
+------------------------------------------------------------------------------
+
+NOTE
+
+Some implementations of game softwares were reverse-engineered, and not in a "clean-room"
+manner. The re-interpretations of these original game softwares are available under the
+MIT License.
+
+Some files written specifically for the noclip project have not been reverse engineered,
+and are available solely under the MIT License as displayed below. Please contact
+Jasper St. Pierre at jstpierre@mecheye.net for further details on which source files are
+completely clean from a reverse-engineering standpoint, and which are not.
+
+
+
+MIT License
+
+Copyright (c) 2018 Jasper St. Pierre
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
+
+------------------------------------------------------------------------------
+HSDLib
+------------------------------------------------------------------------------
+
+MIT License
+
+Copyright (c) 2021 Ploaj
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.

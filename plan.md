@@ -71,6 +71,7 @@ It is written so that independent agents can each pick up one step, finish it, a
 | 6.3 | Video playback source with frame sync | 6.2, 2.3 | todo |
 | 6.4 | Source switching (2D ⇄ video) | 6.3 | todo |
 | 6.5 | HQ 3D render backend (melee-3d-viewer in a headless browser → video) | R2, 6.2 | todo |
+| 6.6 | Live 3D view (Rust port of melee-3d-viewer's renderer) | R2, 2.3 | in progress |
 | 7.1 | Take-over stage A (simplest working approach from R3) | R3, 6.1 | todo |
 | 7.2 | Take-over UX in the viewer | 7.1, 2.3 | todo |
 | 7.3 | Take-over stage B: patched playback Dolphin (optional) | 7.2 | todo |
@@ -144,9 +145,11 @@ but they aren't tested), live spectating of games in progress.
 | 2026-12-07 | 2D renderer v1 draws **shapes only** (port-coloured bodies, measured stage geometry), and its camera and picture are a **pure function of the frame** (follow camera = players' box averaged over the last 20 frames) | No assets or licences needed before R2; seeking is as cheap as playing and gives exactly the picture playback would |
 | 2026-12-08 | **No game data in the repo or installer, ever**: 2D v2 outlines are downloaded at first use (pinned Slippi Lab commit + sha256), 3D renders read the user's own ISO (see [R2](docs/research/R2-2d-renderer-assets.md)) | Melee's models/animations are Nintendo's; Slippi Lab's MIT licence covers its code, not the traced outlines |
 | 2026-12-08 | **HQ video can also come from melee-3d-viewer** (MIT, pinned commit) driven headless, as a second backend to Dolphin frame dumping (step 6.5); its GX player / Export Video (`public/gx`, built from the unlicensed decompilation) are stripped and never used | Measured: real 3D stage and fighters, ~1 s load, 26 fps frame-exact in-page capture; no Dolphin config or real-time limit. Not a live in-app view, so R0b's "no browser in the app" stands |
-| 2026-12-08 | **Don't port the 3D renderer to Rust** | ~41.5k lines of TS (HSD scene graph, skinning, GX materials) for a picture we can already capture |
+| 2026-12-08 | ~~**Don't port the 3D renderer to Rust**~~ | **Reversed 2026-12-08 (next row).** ~41.5k lines of TS (HSD scene graph, skinning, GX materials) for a picture we can already capture |
 | 2026-12-08 | Marker **show / hide layer actions are playback state, not edits**: they override the layer's rule (not its eye or its view) until the next jump (seek, step, skip, scrub) or until actions are switched off; the layer's saved rule never changes | A prepared tab looks the same every time it's opened or scrubbed; playing across the marker again redoes it (3.4) |
 | 2026-12-08 | Take-over 7.1 ships **none of `tm_replay`'s game-derived blobs** (R3 §4 option b): the function tables are generated from the user's ISO at first use (the crate's `extract_fn_table`), and the 54 KB match-init savestate has to come from the user's machine too, or 7.1 waits. Provisional: the owner was asked on PR #23 and may choose (a), using the crate as it is | Follows the R2 row above (no game data in the repo or installer). Switching to (a) later only removes work; shipping the blobs first couldn't be undone for copies already given out |
+| 2026-12-08 | **Port melee-3d-viewer's 3D renderer to Rust** (step 6.6, `crates/render3d/`), reversing "Don't port the 3D renderer" | The owner wants a live, scrubbable 3D view inside the app, which neither a browser (against R0b) nor offline rendering (6.5) gives. Port only from melee-3d-viewer (MIT, incl. code under noclip's MIT notice) and HSDLib (MIT); never from the decompilation or decomp-generated tables (`item-animations.generated.ts`, `public/gx/`); no game data in the repo, files are read from the user's ISO at run time. R2 found that melee-3d-viewer's behaviour was itself written from the decompilation, so the port carries that grey zone into the repo; the owner accepted this |
+| 2026-12-08 | 3D: file parsing and animation in **`svr-render3d`** (`#![forbid(unsafe_code)]`, no GL); the GL drawing in a second package **`svr-render3d-gl`** at `crates/render3d/gl/` (listed in the workspace members), the only place with `unsafe` (glow's API is all `unsafe fn`) | Everything that reads untrusted file data stays unsafe-free, as AGENTS.md asks; a crate-level `forbid` can't be relaxed for one module |
 
 ---
 
@@ -736,6 +739,21 @@ Goal: at frame N of a replay, hand control of port X to a real controller with t
         sidecar JSON as 6.2 (`verified: true` when every frame was captured once).
   - [ ] Clear message when no browser or no GPU (software GL is ~100× slower).
 - **Done when:** a 3-minute replay renders to a silent MP4 unattended on both OSes and plays frame-exact in 6.3.
+
+### 6.6 Live 3D view (Rust port of melee-3d-viewer's renderer)
+- **Touches:** `crates/render3d/` (new: `svr-render3d` + `svr-render3d-gl`), later a minimal viewer source hookup in `crates/app/src/viewer/sources/`
+- **Do (port from melee-3d-viewer at `d58321c`, MIT; HSDLib, MIT; never the decomp; see the decision log):**
+  - [ ] ISO reader: disc header + FST, validate NTSC 1.02 (`GALE01` rev 2), list/extract files or read them straight from the ISO.
+  - [ ] HSD archive (`.dat`) reader: header, relocations, root/reference nodes; JObj/DObj/MObj/TObj/PObj; GX display lists → triangles.
+  - [ ] Static stage render in bind pose with glow inside an `egui::PaintCallback` (dev example), stage camera.
+  - [ ] Textures: I4, I8, IA4, IA8, RGB565, RGB5A3, RGBA8, CMPR, C4/C8/C14X2 with palettes.
+  - [ ] Fighter model in bind pose (envelope / single-bind skinning at rest).
+  - [ ] Joint animation (figatree tracks) posed by action state + frame from a replay read through `crates/replay`.
+  - [ ] Materials / TEV, more stages, effects, HUD (melee-3d-viewer's feature list).
+  - [ ] Viewer source "3D" in the app, driven by the playback controller.
+- **Rules:** no game data (ISO, `.dat`, anything derived: meshes, textures, tables, screenshots) in the repo; tests needing game files
+  read `SVR_MELEE_ISO` and skip when it is unset. Parsers never panic on malformed files (fuzz-style tests).
+- **Done when:** a replay plays and scrubs in a live 3D view in the app, frame-exact with the playback controller, on Linux and Windows.
 
 ### 7.1 Take-over stage A
 - **Touches:** `crates/takeover/`
