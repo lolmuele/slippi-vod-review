@@ -18,6 +18,7 @@ use crate::viewer::markers::actions::{self as marker_actions, MarkerRuntime};
 use crate::viewer::markers::{self, Markers, ui::MarkerAction};
 use crate::viewer::overlay::{self, Overlay};
 use crate::viewer::playback::{Clock, PlaybackController};
+use crate::viewer::sources::threed::{self, ThreeDSource};
 use crate::viewer::sources::twod::camera::CameraMode;
 use crate::viewer::sources::twod::paint::port_color;
 use crate::viewer::sources::twod::{Loaded, TwoDSource};
@@ -33,6 +34,11 @@ use transport::{BarState, TransportAction};
 pub struct ViewerTab {
     id: Id,
     source: TwoDSource,
+    /// The 3D view (6.6), made when first switched on; it draws the frame `source` was given.
+    three: Option<ThreeDSource>,
+    show_3d: bool,
+    /// The Melee disc image from the settings (the app sets it before [`ViewerTab::show`]).
+    pub iso: Option<PathBuf>,
     /// Created once the replay is loaded.
     playback: Option<PlaybackController>,
     /// Frame to show first (`--frame`), applied when the replay is loaded.
@@ -70,6 +76,9 @@ impl ViewerTab {
         Self {
             id,
             source: TwoDSource::open(path, move || wake.request_repaint()),
+            three: None,
+            show_3d: false,
+            iso: None,
             playback: None,
             start_frame,
             side_panel: true,
@@ -95,6 +104,8 @@ impl ViewerTab {
         };
         let mut copy = Self::open(self.path().to_path_buf(), ctx, frame);
         copy.source.options = self.source.options;
+        copy.show_3d = self.show_3d;
+        copy.iso = self.iso.clone();
         copy.side_panel = self.side_panel;
         copy.custom_title = self.custom_title.clone();
         copy.overlay = self.overlay.duplicate(copy.overlay.id());
@@ -254,6 +265,7 @@ impl ViewerTab {
             side.show_collapsible(ui, &mut self.side_panel, |ui| {
                 egui::ScrollArea::vertical().show(ui, |ui| {
                     side_panel(ui, &mut self.source);
+                    three_d_switch(ui, &mut self.show_3d, self.three.as_ref(), self.iso.as_deref());
                     ui.separator();
                     ui.heading("Markers");
                     marker_switches(ui, self.id, &mut self.marker_rt, bind_key.as_deref());
@@ -381,7 +393,9 @@ impl ViewerTab {
                 let response = (!self.overlay.draw_mode())
                     .then(|| ui.interact(rect, self.id.with("viewport"), Sense::click()));
                 ui.painter().rect_filled(rect, 0.0, LETTERBOX);
-                self.source.paint(&ui.painter_at(view), view);
+                if !self.paint_3d(ui, view) {
+                    self.source.paint(&ui.painter_at(view), view);
+                }
                 let scene = scene(self.playback.as_ref(), &self.markers, &self.marker_rt);
                 self.overlay.show(ui, view, keys, &scene);
                 if self.presenting()
@@ -409,6 +423,35 @@ impl ViewerTab {
             ctx.request_repaint();
         }
         self.pause_where_bound();
+    }
+
+    /// Switch the 3D view on or off.
+    pub fn set_show_3d(&mut self, on: bool) {
+        self.show_3d = on;
+    }
+
+    /// Whether the 3D view is on and still reading the disc.
+    pub fn is_3d_loading(&self) -> bool {
+        self.show_3d && self.three.as_ref().is_some_and(ThreeDSource::is_loading)
+    }
+
+    /// Draw the 3D view into `view` when it's switched on and has a disc image; false when the 2D
+    /// view should be drawn instead (no disc, the disc couldn't be read, the replay isn't loaded).
+    fn paint_3d(&mut self, ui: &mut Ui, view: egui::Rect) -> bool {
+        let iso = threed::iso_path(self.iso.as_deref());
+        let (true, Some(iso), Some(l)) = (self.show_3d, iso, self.source.loaded().cloned()) else {
+            return false;
+        };
+        if self.three.as_ref().is_none_or(|t| t.iso() != iso) {
+            let wake = ui.ctx().clone();
+            self.three = Some(ThreeDSource::open(iso, &l.game, move || wake.request_repaint()));
+        }
+        let Some(t) = &mut self.three else { return false };
+        if t.error().is_some() {
+            return false;
+        }
+        t.paint(ui, view, &l.game, self.source.frame());
+        true
     }
 
     /// Drawings bound to a marker until resume (3.4) need playback to stop there: once the
@@ -627,6 +670,25 @@ fn side_panel(ui: &mut Ui, source: &mut TwoDSource) {
     ui.checkbox(&mut o.show_hud, "HUD (percent, stocks, frame)");
     ui.checkbox(&mut o.show_action_names, "Action names");
     ui.checkbox(&mut o.show_items, "Items and projectiles");
+}
+
+/// The 3D view switch, and why it can't show (no disc chosen, a disc that couldn't be read).
+fn three_d_switch(ui: &mut Ui, on: &mut bool, three: Option<&ThreeDSource>, iso: Option<&Path>) {
+    ui.checkbox(on, "3D view").on_hover_text(
+        "Draw the replay with the stage and characters from your Melee disc image (the one \
+         \"Open in Dolphin\" uses). Right-drag turns the view, the wheel zooms.",
+    );
+    if !*on {
+        return;
+    }
+    if threed::iso_path(iso).is_none() {
+        ui.colored_label(
+            ui.visuals().warn_fg_color,
+            "Choose your Melee 1.02 disc image under \"Dolphin\" in the top bar to see 3D.",
+        );
+    } else if let Some(e) = three.and_then(ThreeDSource::error) {
+        ui.colored_label(ui.visuals().error_fg_color, format!("No 3D view: {e}"));
+    }
 }
 
 /// Side-panel sections that later steps fill.

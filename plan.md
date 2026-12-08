@@ -155,6 +155,7 @@ but they aren't tested), live spectating of games in progress.
 | 2026-12-08 | 3D **fighter mesh visibility from HSDLib's description** (MIT, Ploaj) of the data file's model lookup tables (`SBM_PlayerModelLookupTables`: each high-detail group shows its first option, low-detail meshes hidden, as its viewer's `ResetModelState` does); melee-3d-viewer's code for it is not ported | Owner's decision. HSDLib documents the structure and its default state; if it hadn't, every mesh would have stayed drawn and the gap written up |
 | 2026-12-08 | 3D **action state → animation by name**: the public action-state names (the sheet the Slippi spec links, as Slippi Lab's MIT `actionNameById` transcribes it) matched to the animation names in the fighter's own `PlXxAJ.dat` (`..._ACTION_<Name>_figatree`); character-specific or unmatched states stay unmapped (bind pose / wait) and are listed in the notes. melee-3d-viewer's action tables, `item-animations.generated.ts` and anything decomp-derived are not used | Owner's decision. Names are public; the animations come from the user's disc |
 | 2026-12-08 | 3D **animation playback written from the file format**: figatree tracks decoded and interpolated (constant, linear, Hermite spline, slope, key) with our own `f32` code from HSDLib's description (`HSD_FigaTree`, `HSD_Track`, `FOBJ_Decoder`, `FOBJ_Player`), applied to the skeleton every frame | Owner's decision. Keeps the animation code clear of the decomp; plain `f32` as for the rest of the 3D maths |
+| 2026-12-08 | The app's **3D view is a switch on the tab** ("3D view" in the side panel, `--3d` on the command line), drawing the frame the tab's 2D source was given from the same extracted frames; the disc image is the settings' `iso_path` (the one "Open in Dolphin" uses, chosen under "Dolphin"), else `SVR_MELEE_ISO` | Playback, markers, speed and presentation mode stay one code path; no second replay read; one ISO setting for both features. Without a disc, or with one that can't be read, the 2D view is drawn and the side panel says why |
 
 ---
 
@@ -755,7 +756,8 @@ Goal: at frame N of a replay, hand control of port X to a real controller with t
   - [x] Fighter model in bind pose (envelope / single-bind skinning at rest).
   - [ ] Joint animation (figatree tracks) posed by action state + frame from a replay read through `crates/replay`. (Figatree playback done; replay posing next.)
   - [ ] Materials / TEV, more stages, effects, HUD (melee-3d-viewer's feature list).
-  - [ ] Viewer source "3D" in the app, driven by the playback controller.
+  - [x] Viewer source "3D" in the app, driven by the playback controller (first version: see the notes; not yet
+        checked on Windows, and the branch still needs `main` merged in).
 - **Rules:** no game data (ISO, `.dat`, anything derived: meshes, textures, tables, screenshots) in the repo; tests needing game files
   read `SVR_MELEE_ISO` and skip when it is unset. Parsers never panic on malformed files (fuzz-style tests).
 - **Done when:** a replay plays and scrubs in a live 3D view in the app, frame-exact with the playback controller, on Linux and Windows.
@@ -1449,3 +1451,21 @@ _(Append here: gotchas, deviations from the plan, things the next agent must kno
   - Rough edges: Puff's jumps are character-specific states (bind-pose-ish Wait); no root motion handling (TransN);
     the camera's pitch shows a lot of FoD's floor; stage parts all drawn (FoD trees in front); no items, effects,
     stage animation, colours (costume 0 only), shield bubble, hitlag shake.
+- **2026-12-08 · 6.6 in-app 3D view (first version)** — `crates/app/src/viewer/sources/threed/`.
+  - `ThreeDSource::open(iso, &GameFrames, wake)` reads the disc and builds the scene (stage meshes, `FighterAssets` per
+    character, Nana included) on a `threed-load` thread; `paint(ui, rect, game, frame)` poses each character on the UI
+    thread (CPU skinning) and hands the meshes to an `egui_glow::CallbackFn`, which makes the renderers on its first
+    run (GL uploads only there) and then only refills vertex buffers. Camera: `camera::follow` over the last 20 frames
+    (a pure function of the frame), right-drag turns, the wheel zooms.
+  - `ViewerTab`: `show_3d`, `three`, `iso` (set by the app from the settings each frame), `paint_3d` falls back to the
+    2D view when off, without a disc, or when the disc fails (`three_d_switch` says why in the side panel).
+    `--3d` turns it on from the command line; `--screenshot` waits for the 3D load. `NativeOptions::depth_buffer: 24`.
+  - Checked in the real app (nested `kwin_wayland --virtual`, scratch HOME, `SVR_MELEE_ISO`) on the FoD, FD, Stadium,
+    Dream Land and doubles fixtures; screenshots kept outside the repo.
+  - **The branch is behind `main`** (PRs #19–#26). Merging `main` into it was not done: the original task forbade it and
+    the permission check refused it. `git diff` of `main` since the merge base touches `viewer/tab/mod.rs` lightly
+    (12 lines) and `main.rs` (16), so the merge should be small; the owner decides.
+  - Missing / wrong: GL objects of a closed tab aren't freed (no GL context in `Drop`); costume colours (always `Nr`);
+    shields, items, projectiles, effects, stage animations, TEV and the stage's lights and fog; FD's edge lines magenta;
+    unmapped action states (above) show the Wait/Fall animation; no root-motion handling; Ganondorf shows his sword
+    (default visibility); not tested on Windows.
