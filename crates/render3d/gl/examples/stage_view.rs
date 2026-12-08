@@ -4,7 +4,10 @@
 //! scroll to zoom.
 //!
 //! `SVR_MELEE_ISO=<image.iso> cargo run -p svr-render3d-gl --example stage_view -- [GrIz.dat]
-//!  [--model] [--parts 1,2,3] [--yaw <radians>] [--screenshot <out.ppm>]`
+//!  [--model] [--all-meshes] [--parts 1,2,3] [--yaw <radians>] [--screenshot <out.ppm>]`
+//!
+//! A model shows the meshes its data file (`PlFx.dat` for `PlFxNr.dat`) shows by default;
+//! `--all-meshes` draws every one.
 //!
 //! `--screenshot` saves the window a moment after the first frame and exits. Never save it in the
 //! repository: it shows game data.
@@ -17,7 +20,7 @@ use std::process::ExitCode;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use svr_render3d::camera::{Bounds, Camera};
-use svr_render3d::fighter::FighterModel;
+use svr_render3d::fighter::{FighterData, FighterModel};
 use svr_render3d::iso::GameFiles;
 use svr_render3d::model::{Textures, WorldMesh};
 use svr_render3d::stage::StageFile;
@@ -27,6 +30,7 @@ struct Args {
     file: String,
     parts: Option<Vec<usize>>,
     model: bool,
+    all_meshes: bool,
     yaw: f32,
     screenshot: Option<PathBuf>,
 }
@@ -36,6 +40,7 @@ fn parse_args() -> Result<Args, String> {
         file: "GrIz.dat".into(),
         parts: None,
         model: false,
+        all_meshes: false,
         yaw: 0.0,
         screenshot: None,
     };
@@ -51,6 +56,7 @@ fn parse_args() -> Result<Args, String> {
                 );
             }
             "--model" => a.model = true,
+            "--all-meshes" => a.all_meshes = true,
             "--yaw" => {
                 a.yaw = it
                     .next()
@@ -182,9 +188,26 @@ fn main() -> ExitCode {
         return ExitCode::FAILURE;
     };
     let loaded = if args.model {
+        // the meshes shown by default, from the fighter's data file (`PlFxNr.dat` -> `PlFx.dat`)
+        let hidden = match args.file.get(..4).map(|f| format!("{f}.dat")) {
+            Some(data) if !args.all_meshes => match FighterData::load(&mut files, &data)
+                .map_err(|e| e.to_string())
+                .and_then(|d| d.visibility(0).map_err(|e| e.to_string()))
+            {
+                Ok(v) => v.map(|v| v.hidden()).unwrap_or_default(),
+                Err(e) => {
+                    eprintln!("{e}: drawing every mesh");
+                    Default::default()
+                }
+            },
+            _ => Default::default(),
+        };
         FighterModel::load(&mut files, &args.file)
             .map_err(|e| e.to_string())
-            .and_then(|m| m.bind_meshes(glam::Mat4::IDENTITY).map_err(|e| e.to_string()))
+            .and_then(|m| {
+                m.bind_meshes(glam::Mat4::IDENTITY, &hidden)
+                    .map_err(|e| e.to_string())
+            })
             .map(|(m, t)| (m.into_iter().map(|m| (0, m)).collect(), t))
     } else {
         StageFile::load(&mut files, &args.file)

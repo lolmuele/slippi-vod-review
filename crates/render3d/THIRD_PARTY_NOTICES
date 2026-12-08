@@ -5,7 +5,11 @@ The code in this directory is a Rust port of parts of melee-3d-viewer's 3D rende
 (https://github.com/briandle00/melee-3d-viewer, commit d58321c, src/render3d/). Parts of
 that code are themselves adapted from noclip.website (https://github.com/magcius/noclip.website).
 Where noted, the .dat format handling was also checked against HSDLib
-(https://github.com/Ploaj/HSDLib). Those projects' notices follow. The rest of this
+(https://github.com/Ploaj/HSDLib). Some parts are written from HSDLib's description alone,
+not from melee-3d-viewer: the fighter data file's mesh visibility tables
+(SBM_FighterData, SBM_PlayerModelLookupTables, ScriptRenderer.ResetModelState) and the
+figatree / keyframe animation format (HSD_FigaTree, HSD_Track, FOBJ_Decoder, FOBJ_Player).
+Those projects' notices follow. The rest of this
 repository is GPL-3.0-or-later; the ported code is used under the MIT licences below.
 
 No game data is included: every model, texture and animation is read from the user's own

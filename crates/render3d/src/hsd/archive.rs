@@ -47,6 +47,9 @@ pub(crate) fn malformed<T>(m: impl Into<String>) -> Result<T> {
 pub struct Archive {
     data: Vec<u8>,
     reloc: HashSet<u32>,
+    /// Every offset something points at (pointer values and root nodes), sorted: where one
+    /// structure ends and the next begins, as HSDLib (MIT) sizes structures.
+    targets: Vec<u32>,
     /// Root nodes by name, in file order (`map_head`, `ftDataFox`, ...).
     pub publics: Vec<(String, u32)>,
     /// Reference nodes (unresolved symbols other files provide), in file order.
@@ -110,9 +113,21 @@ impl Archive {
             externs.push((read_name(str_base.saturating_add(be(p + 4) as usize)), be(p)));
             p += 8;
         }
+        let mut targets: Vec<u32> = reloc
+            .iter()
+            .filter_map(|&at| {
+                let i = at as usize;
+                data.get(i..i.checked_add(4)?)
+                    .map(|b| u32::from_be_bytes([b[0], b[1], b[2], b[3]]))
+            })
+            .chain(publics.iter().map(|&(_, o)| o))
+            .collect();
+        targets.sort_unstable();
+        targets.dedup();
         Ok(Archive {
             data,
             reloc,
+            targets,
             publics,
             externs,
         })
@@ -198,6 +213,18 @@ impl Archive {
     pub fn rgba(&self, at: u32) -> Result<[f32; 4]> {
         let b: [u8; 4] = self.arr(at)?;
         Ok(b.map(|v| f32::from(v) / 255.0))
+    }
+
+    /// How many bytes the structure at `at` can have: up to the next offset anything points at
+    /// (or the end of the data block). Arrays without a stored length (HSDLib's
+    /// `HSDArrayAccessor`) are sized this way.
+    pub fn extent(&self, at: u32) -> usize {
+        let end = match self.targets.binary_search(&at) {
+            Ok(i) => self.targets.get(i + 1),
+            Err(i) => self.targets.get(i),
+        };
+        let end = end.map_or(self.data.len(), |&e| (e as usize).min(self.data.len()));
+        end.saturating_sub(at as usize)
     }
 
     /// Whether the word at `at` is a pointer (listed in the relocation table).
@@ -313,6 +340,90 @@ pub(crate) mod tests {
         }
     }
 
+    /// A small xorshift, so the "random" damage is the same on every run.
+    pub(crate) struct Rng(pub u64);
+    impl Rng {
+        pub fn next(&mut self) -> u64 {
+            self.0 ^= self.0 << 13;
+            self.0 ^= self.0 >> 7;
+            self.0 ^= self.0 << 17;
+            self.0
+        }
+        pub fn below(&mut self, n: usize) -> usize {
+            (self.next() % n.max(1) as u64) as usize
+        }
+    }
+
+    /// Fuzz-style checks for a reader of the archive `b` builds: `read` runs on every truncation
+    /// of its data block, on 3000 randomly damaged copies (bytes changed, words made pointers,
+    /// pointers redirected) and on random blocks of mostly pointers. It must return, not panic.
+    pub(crate) fn fuzz(b: &Builder, read: impl Fn(&Archive)) {
+        for n in 0..b.data.len() {
+            let cut = Builder {
+                data: b.data[..n].to_vec(),
+                reloc: b.reloc.clone(),
+                publics: b.publics.clone(),
+            };
+            if let Ok(a) = Archive::parse(&cut.build()) {
+                read(&a);
+            }
+        }
+        let mut rng = Rng(0x9e37_79b9_7f4a_7c15);
+        for _ in 0..3000 {
+            let mut d = Builder {
+                data: b.data.clone(),
+                reloc: b.reloc.clone(),
+                publics: b.publics.clone(),
+            };
+            for _ in 0..1 + rng.below(8) {
+                let at = rng.below(d.data.len());
+                let v = match rng.below(4) {
+                    0 => 0xff,
+                    1 => 0,
+                    2 => rng.next() as u8,
+                    _ => d.data[at] ^ (1 << rng.below(8)),
+                };
+                d.data[at] = v;
+            }
+            if rng.below(3) == 0 {
+                let at = (rng.below(d.data.len() / 4) * 4) as u32;
+                d.reloc.push(at);
+            }
+            if rng.below(3) == 0 && !d.reloc.is_empty() {
+                let r = d.reloc[rng.below(d.reloc.len())];
+                let v = match rng.below(3) {
+                    0 => u32::MAX - rng.below(64) as u32,
+                    1 => (rng.below(d.data.len() / 4) * 4) as u32,
+                    _ => rng.next() as u32,
+                };
+                d.put_u32(r, v);
+            }
+            if let Ok(a) = Archive::parse(&d.build()) {
+                read(&a);
+            }
+        }
+        for _ in 0..300 {
+            let len = 4 + rng.below(1024) * 4;
+            let mut r = Builder {
+                data: (0..len).map(|_| rng.next() as u8).collect(),
+                reloc: Vec::new(),
+                publics: b.publics.clone(),
+            };
+            for i in 0..len as u32 / 4 {
+                if rng.below(4) != 0 {
+                    let v = (rng.below(len / 4) * 4) as u32;
+                    r.put_ptr(i * 4, v);
+                }
+            }
+            for p in &mut r.publics {
+                p.1 = (rng.below(len / 4) * 4) as u32;
+            }
+            if let Ok(a) = Archive::parse(&r.build()) {
+                read(&a);
+            }
+        }
+    }
+
     #[test]
     fn parses_header_pointers_and_names() {
         let mut b = Builder::default();
@@ -347,6 +458,23 @@ pub(crate) mod tests {
         h[4..8].copy_from_slice(&4u32.to_be_bytes());
         h[8..12].copy_from_slice(&u32::MAX.to_be_bytes());
         assert!(Archive::parse(&h).is_err());
+    }
+
+    #[test]
+    fn extents_end_where_the_next_target_starts() {
+        let mut b = Builder::default();
+        let root = b.alloc(8);
+        let a1 = b.alloc(12);
+        let a2 = b.alloc(4);
+        b.put_ptr(root, a1);
+        b.put_ptr(root + 4, a2);
+        b.public("root", root);
+        let a = Archive::parse(&b.build()).unwrap();
+        assert_eq!(a.extent(root), 8);
+        assert_eq!(a.extent(a1), 12);
+        assert_eq!(a.extent(a1 + 4), 8);
+        assert_eq!(a.extent(a2), 4);
+        assert_eq!(a.extent(u32::MAX), 0);
     }
 
     #[test]

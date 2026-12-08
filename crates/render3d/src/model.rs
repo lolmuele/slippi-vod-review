@@ -174,66 +174,127 @@ impl Cull {
 }
 
 /// Every visible mesh of `tree` posed by `world` (one matrix per joint, as [`crate::pose`] makes
-/// them). Hidden joints' meshes and shape-animation meshes (not drawn yet) are left out.
-/// Textures are decoded into `textures` (shared between calls, so a stage's parts share them).
+/// them). Hidden joints' meshes, DObjs `show` says no to (by DObj index) and shape-animation
+/// meshes (not drawn yet) are left out. Textures are decoded into `textures` (shared between
+/// calls, so a stage's parts share them).
 pub fn world_meshes(
     a: &Archive,
     tree: &JointTree,
     world: &[Mat4],
     textures: &mut Textures,
+    show: &dyn Fn(usize) -> bool,
 ) -> Result<Vec<WorldMesh>> {
-    let by_offset = tree.index_by_offset();
-    let mut out = Vec::new();
-    for d in &tree.dobjs {
-        let Some(j) = tree.joints.get(d.joint) else {
-            continue;
-        };
-        if j.flags & jflag::HIDDEN != 0 {
-            continue;
-        }
-        let material = Material::of(d.mobj.as_ref());
-        let tobj = first_color_map(d.mobj.as_ref());
-        let texture = match tobj {
-            Some(t) => Some(TexUse {
-                image: textures.get(a, t)?,
-                wrap: [t.wrap_s, t.wrap_t],
-                linear: t.mag_filt == 1,
-                color_map: tflag::color_map(t.flags),
-                alpha_map: tflag::alpha_map(t.flags),
-                blending: t.blending,
-            }),
-            None => None,
-        };
-        for p in &d.pobjs {
-            if p.kind == PObjKind::Shape {
+    let prepared = PreparedModel::new(a, tree, textures, show)?;
+    Ok(prepared.pose(tree, world))
+}
+
+/// One PObj decoded once (display list, texture coordinates, material), to be posed again for
+/// every frame of an animation.
+#[derive(Clone, Debug)]
+pub struct PreparedMesh {
+    pub dobj: usize,
+    /// The PObj's index in its DObj.
+    pub pobj: usize,
+    pub joint: usize,
+    pub mesh: Mesh,
+    /// Texture coordinates through the TObj's transform (empty without a texture).
+    pub uv: Vec<f32>,
+    pub texture: Option<TexUse>,
+    pub cull: Cull,
+    pub material: Material,
+}
+
+/// A joint tree's visible meshes, decoded and ready to pose.
+#[derive(Clone, Debug, Default)]
+pub struct PreparedModel {
+    pub meshes: Vec<PreparedMesh>,
+    by_offset: HashMap<u32, usize>,
+}
+
+impl PreparedModel {
+    /// Decode every visible mesh of `tree` (see [`world_meshes`] for which are left out).
+    pub fn new(
+        a: &Archive,
+        tree: &JointTree,
+        textures: &mut Textures,
+        show: &dyn Fn(usize) -> bool,
+    ) -> Result<PreparedModel> {
+        let mut out = Vec::new();
+        for d in &tree.dobjs {
+            let Some(j) = tree.joints.get(d.joint) else {
                 continue;
-            }
-            let mesh = decode_pobj(a, p)?;
-            if mesh.indices.is_empty() {
-                continue;
-            }
-            let mats = slot_matrices(tree, world, &by_offset, d.joint, p);
-            let uv = match tobj {
-                Some(t) => {
-                    let src = if t.src == GX_TG_TEX1 { &mesh.uv1 } else { &mesh.uv };
-                    src.as_chunks::<2>()
-                        .0
-                        .iter()
-                        .flat_map(|&c| tex_coord(t, c))
-                        .collect()
-                }
-                None => Vec::new(),
             };
-            let mut w = transform(mesh, &mats, d.index, d.joint, material);
-            w.cull = Cull::of_pobj_flags(p.flags);
-            if tobj.is_some() && uv.len() == w.pos.len() / 3 * 2 {
-                w.uv = uv;
-                w.texture = texture;
+            if j.flags & jflag::HIDDEN != 0 || !show(d.index) {
+                continue;
             }
-            out.push(w);
+            let material = Material::of(d.mobj.as_ref());
+            let tobj = first_color_map(d.mobj.as_ref());
+            let texture = match tobj {
+                Some(t) => Some(TexUse {
+                    image: textures.get(a, t)?,
+                    wrap: [t.wrap_s, t.wrap_t],
+                    linear: t.mag_filt == 1,
+                    color_map: tflag::color_map(t.flags),
+                    alpha_map: tflag::alpha_map(t.flags),
+                    blending: t.blending,
+                }),
+                None => None,
+            };
+            for (pi, p) in d.pobjs.iter().enumerate() {
+                if p.kind == PObjKind::Shape {
+                    continue;
+                }
+                let mesh = decode_pobj(a, p)?;
+                if mesh.indices.is_empty() {
+                    continue;
+                }
+                let uv: Vec<f32> = match tobj {
+                    Some(t) => {
+                        let src = if t.src == GX_TG_TEX1 { &mesh.uv1 } else { &mesh.uv };
+                        src.as_chunks::<2>()
+                            .0
+                            .iter()
+                            .flat_map(|&c| tex_coord(t, c))
+                            .collect()
+                    }
+                    None => Vec::new(),
+                };
+                let textured = tobj.is_some() && uv.len() == mesh.vertex_count() * 2;
+                out.push(PreparedMesh {
+                    dobj: d.index,
+                    pobj: pi,
+                    joint: d.joint,
+                    mesh,
+                    uv: if textured { uv } else { Vec::new() },
+                    texture: if textured { texture } else { None },
+                    cull: Cull::of_pobj_flags(p.flags),
+                    material,
+                });
+            }
         }
+        Ok(PreparedModel {
+            meshes: out,
+            by_offset: tree.index_by_offset(),
+        })
     }
-    Ok(out)
+
+    /// Every mesh in world space for the joint matrices `world` (of the same `tree`).
+    pub fn pose(&self, tree: &JointTree, world: &[Mat4]) -> Vec<WorldMesh> {
+        self.meshes
+            .iter()
+            .filter_map(|m| {
+                let p = tree.dobjs.get(m.dobj)?.pobjs.get(m.pobj)?;
+                let mats = slot_matrices(tree, world, &self.by_offset, m.joint, p);
+                let mut w = transform(&m.mesh, &mats, m.dobj, m.joint, m.material);
+                w.cull = m.cull;
+                if m.texture.is_some() {
+                    w.uv.clone_from(&m.uv);
+                    w.texture = m.texture;
+                }
+                Some(w)
+            })
+            .collect()
+    }
 }
 
 /// The matrices a PObj's vertices pick from by their matrix slot (`Mesh::mtx`).
@@ -331,7 +392,7 @@ fn node_matrix(tree: &JointTree, world: &[Mat4], joint: usize) -> Option<Mat4> {
     Some(x * w(joint).inverse())
 }
 
-fn transform(mesh: Mesh, mats: &[Mat4], dobj: usize, joint: usize, material: Material) -> WorldMesh {
+fn transform(mesh: &Mesh, mats: &[Mat4], dobj: usize, joint: usize, material: Material) -> WorldMesh {
     let normal_mats: Vec<Mat3> = mats
         .iter()
         .map(|m| Mat3::from_mat4(*m).inverse().transpose())
@@ -358,10 +419,10 @@ fn transform(mesh: Mesh, mats: &[Mat4], dobj: usize, joint: usize, material: Mat
         joint,
         pos,
         nrm,
-        clr: mesh.clr,
+        clr: mesh.clr.clone(),
         uv: vec![0.0; n * 2],
         texture: None,
-        indices: mesh.indices,
+        indices: mesh.indices.clone(),
         points: mesh.points,
         cull: Cull::None,
         material,
@@ -459,7 +520,7 @@ mod tests {
             Mat4::from_translation(Vec3::new(0.0, 0.0, 5.0)),
             Mat4::from_scale(Vec3::new(1.0, 1.0, -3.0)),
         ];
-        let w = transform(mesh, &mats, 0, 0, Material::of(None));
+        let w = transform(&mesh, &mats, 0, 0, Material::of(None));
         assert_eq!(&w.pos, &[0.0, 0.0, 5.0, 1.0, 0.0, 0.0]);
         assert_eq!(&w.nrm, &[0.0, 0.0, 1.0, 0.0, 0.0, -1.0]);
     }

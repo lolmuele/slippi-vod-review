@@ -152,6 +152,9 @@ but they aren't tested), live spectating of games in progress.
 | 2026-12-08 | 3D: file parsing and animation in **`svr-render3d`** (`#![forbid(unsafe_code)]`, no GL); the GL drawing in a second package **`svr-render3d-gl`** at `crates/render3d/gl/` (listed in the workspace members), the only place with `unsafe` (glow's API is all `unsafe fn`) | Everything that reads untrusted file data stays unsafe-free, as AGENTS.md asks; a crate-level `forbid` can't be relaxed for one module |
 | 2026-12-08 | 3D **camera is our own**: a simple camera that frames the stage's models; melee-3d-viewer's `camera.ts` and its math helpers (`gxmath.ts`, `fx/gamemath.ts`) are not ported | Those files describe themselves as written from the decompilation; a framing camera needs none of it |
 | 2026-12-08 | 3D **maths in plain `f32`** (`glam`), not GameCube bit-exact floating point (no fused multiply-add emulation, Gekko estimate tables or the game's `sinf`) | A viewer needs the right picture, not the game's last bits; the bit-exact helpers are decomp-derived |
+| 2026-12-08 | 3D **fighter mesh visibility from HSDLib's description** (MIT, Ploaj) of the data file's model lookup tables (`SBM_PlayerModelLookupTables`: each high-detail group shows its first option, low-detail meshes hidden, as its viewer's `ResetModelState` does); melee-3d-viewer's code for it is not ported | Owner's decision. HSDLib documents the structure and its default state; if it hadn't, every mesh would have stayed drawn and the gap written up |
+| 2026-12-08 | 3D **action state → animation by name**: the public action-state names (the sheet the Slippi spec links, as Slippi Lab's MIT `actionNameById` transcribes it) matched to the animation names in the fighter's own `PlXxAJ.dat` (`..._ACTION_<Name>_figatree`); character-specific or unmatched states stay unmapped (bind pose / wait) and are listed in the notes. melee-3d-viewer's action tables, `item-animations.generated.ts` and anything decomp-derived are not used | Owner's decision. Names are public; the animations come from the user's disc |
+| 2026-12-08 | 3D **animation playback written from the file format**: figatree tracks decoded and interpolated (constant, linear, Hermite spline, slope, key) with our own `f32` code from HSDLib's description (`HSD_FigaTree`, `HSD_Track`, `FOBJ_Decoder`, `FOBJ_Player`), applied to the skeleton every frame | Owner's decision. Keeps the animation code clear of the decomp; plain `f32` as for the rest of the 3D maths |
 
 ---
 
@@ -1402,3 +1405,11 @@ _(Append here: gotchas, deviations from the plan, things the next agent must kno
   - Next (milestone 6): `decodeKeys`/`sample`/`loadFigaTree` in `hsd.ts` (noclip-derived, MIT) for figatree tracks,
     then posing from a replay's action state + frame through `crates/replay`. The action-state → animation mapping
     is the open provenance question (the fighter data's action table is file data; its use is game logic).
+- **2026-12-08 · 6.6 milestone 5 gap closed** — fighter mesh visibility.
+  - `FighterData` (`fighter.rs`) reads `PlXx.dat`'s `ftData*` root +0x08 (model lookup tables) as HSDLib describes it;
+    `Visibility::hidden()` gives the DObjs hidden by default (HSDLib's `ResetModelState`). DObj indices are preorder over
+    joints, each joint's DObj list in order (= `JointTree::dobjs`). Kirby's 7 hat options: only the first shows now.
+    Popo's hammer stays: the Ice Climbers always hold it. `stage_view --model` applies it (`--all-meshes` to compare).
+  - `Archive::extent(at)`: a structure's size up to the next pointer target, as HSDLib sizes unsized arrays.
+  - `hsd::archive::tests::fuzz(builder, read)`: shared truncate/damage/random-bytes test harness for new readers.
+  - `model.rs`: `PreparedModel` decodes the visible meshes once; `pose(tree, world)` re-skins them (for animation).

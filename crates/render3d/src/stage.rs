@@ -98,7 +98,7 @@ impl StageFile {
         let mut textures = Textures::default();
         for p in &self.parts {
             let world = bind_pose(&p.tree, self.placement());
-            for m in world_meshes(&self.archive, &p.tree, &world, &mut textures)? {
+            for m in world_meshes(&self.archive, &p.tree, &world, &mut textures, &|_| true)? {
                 out.push((p.index, m));
             }
         }
