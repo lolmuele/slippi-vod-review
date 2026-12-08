@@ -46,6 +46,11 @@ impl OpenTabs {
     }
 
     /// Whether a replay (not the Library) is shown.
+    /// Whether the shown tab is in draw mode (its tool keys are live).
+    pub fn draw_mode(&self) -> bool {
+        self.tabs.active_tab().is_some_and(ViewerTab::draw_mode)
+    }
+
     pub fn viewer_shown(&self) -> bool {
         self.tabs.active_tab().is_some()
     }
@@ -201,7 +206,7 @@ mod tests {
             let keys = Keymap::defaults();
             let kctx = KeyContext {
                 viewer: self.tabs.viewer_shown(),
-                draw_mode: false,
+                draw_mode: self.tabs.draw_mode(),
             };
             let commands = keybinds::take_commands(&self.ctx, &keys, kctx, &mut raw);
             let mut out = self.ctx.run_ui(raw, |ui| {

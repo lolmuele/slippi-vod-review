@@ -317,7 +317,7 @@ impl eframe::App for SvrApp {
         }
         let kctx = KeyContext {
             viewer: self.tabs.viewer_shown(),
-            draw_mode: false, // 3.1
+            draw_mode: self.tabs.draw_mode(),
         };
         let keys = keybinds::take_commands(ctx, &self.keymap, kctx, raw);
         self.pending_keys.extend(keys);
