@@ -14,6 +14,8 @@ struct Harness {
     screen: Vec2,
     modifiers: Modifiers,
     time: f64,
+    /// The replay frame the overlay is shown on.
+    at_frame: svr_core::Frame,
 }
 
 impl Harness {
@@ -27,6 +29,7 @@ impl Harness {
             screen: vec2(1280.0, 800.0),
             modifiers: Modifiers::NONE,
             time: 0.0,
+            at_frame: 0,
         };
         h.frame(Vec::new());
         h
@@ -63,7 +66,10 @@ impl Harness {
         let mut out = self.ctx.run_ui(raw, |ui| {
             egui::CentralPanel::default()
                 .frame(egui::Frame::NONE)
-                .show(ui, |ui| self.overlay.show(ui, view, &self.keys));
+                .show(ui, |ui| {
+                    let scene = layers::Scene::still(self.at_frame);
+                    self.overlay.show(ui, view, &self.keys, &scene)
+                });
         });
         out.textures_delta.clear();
     }
@@ -138,7 +144,7 @@ fn a_pen_stroke_is_smoothed_and_stored_relative_to_the_view() {
         .map(|i| h.at(0.2 + i as f32 * 0.005, 0.5 + if i % 2 == 0 { 0.0 } else { 0.004 }))
         .collect();
     h.drag(&zigzag);
-    let [Shape::Pen { points, stroke }] = h.overlay.shapes() else {
+    let [Shape::Pen { points, stroke }] = &h.overlay.shapes()[..] else {
         panic!("{:?}", h.overlay.shapes())
     };
     assert!(near(points[0], NPoint { x: 0.2, y: 0.5 }), "{:?}", points[0]);
@@ -170,7 +176,7 @@ fn a_pen_stroke_is_smoothed_and_stored_relative_to_the_view() {
 fn a_click_with_the_pen_is_a_dot() {
     let mut h = Harness::new();
     h.click(h.at(0.5, 0.5));
-    let [Shape::Pen { points, .. }] = h.overlay.shapes() else {
+    let [Shape::Pen { points, .. }] = &h.overlay.shapes()[..] else {
         panic!()
     };
     assert_eq!(points.len(), 1);
@@ -301,7 +307,7 @@ fn text_is_typed_where_clicked() {
     // Tool keys and D are typed, not commands, while the field has focus.
     h.text("wait 1d");
     h.key(Key::Enter, Modifiers::NONE);
-    let [Shape::Text { at, text, size, .. }] = h.overlay.shapes() else {
+    let [Shape::Text { at, text, size, .. }] = &h.overlay.shapes()[..] else {
         panic!("{:?}", h.overlay.shapes())
     };
     assert!(near(*at, NPoint { x: 0.25, y: 0.75 }));
@@ -334,7 +340,7 @@ fn toolbar_colour_and_width_and_hiding() {
     h.click_button(ToolbarAction::Width(2));
     h.click_button(ToolbarAction::Tool(Tool::Arrow));
     h.drag(&line(h.at(0.1, 0.5), h.at(0.3, 0.5), 3));
-    let [Shape::Arrow { stroke, .. }] = h.overlay.shapes() else {
+    let [Shape::Arrow { stroke, .. }] = &h.overlay.shapes()[..] else {
         panic!()
     };
     assert_eq!(paint::color32(stroke.color), palette()[0].1);
@@ -401,4 +407,118 @@ fn many_drawings_paint_quickly() {
     eprintln!("100 strokes × 300 points: {per_pass:?} per pass");
     // Generous: debug builds on a loaded CI runner.
     assert!(per_pass.as_millis() < 100, "{per_pass:?}");
+}
+
+/// Layers (3.2): drawing on a frame makes a layer there; drawing while it shows adds to it.
+#[test]
+fn drawing_makes_one_layer_per_moment() {
+    use svr_core::types::Visibility;
+    let mut h = Harness::new();
+    h.at_frame = 1234;
+    h.frame(Vec::new());
+    h.drag(&line(h.at(0.2, 0.2), h.at(0.3, 0.3), 3));
+    let layers = h.overlay.layers();
+    assert_eq!(layers.len(), 1);
+    assert_eq!(layers[0].name, "Drawing @ 0:21.13");
+    assert_eq!(
+        layers[0].visibility,
+        Visibility::Range {
+            from: 1234,
+            to: 1234 + layers::AUTO_LAYER_FRAMES
+        }
+    );
+    assert_eq!(h.overlay.active(), Some(layers[0].id));
+    // A second later the layer still shows: the next drawing joins it.
+    h.at_frame = 1294;
+    h.frame(Vec::new());
+    h.drag(&line(h.at(0.5, 0.2), h.at(0.6, 0.3), 3));
+    assert_eq!(h.overlay.layers().len(), 1);
+    assert_eq!(h.overlay.layers()[0].shapes.len(), 2);
+    // Later it doesn't: a new layer, and the old drawings can't be erased from here.
+    h.at_frame = 2000;
+    h.frame(Vec::new());
+    h.key(Key::Num7, Modifiers::NONE);
+    h.drag(&line(h.at(0.15, 0.25), h.at(0.35, 0.25), 4));
+    assert_eq!(h.overlay.shapes().len(), 2, "not on screen, not erased");
+    h.key(Key::Num1, Modifiers::NONE);
+    h.drag(&line(h.at(0.7, 0.7), h.at(0.8, 0.8), 3));
+    let layers = h.overlay.layers();
+    assert_eq!(layers.len(), 2);
+    assert_eq!(layers[1].name, "Drawing @ 0:33.59");
+    assert_eq!(h.overlay.active(), Some(layers[1].id));
+    // Undoing the first drawing of a layer takes the layer away too.
+    h.key(Key::Z, Modifiers::COMMAND);
+    assert_eq!(h.overlay.layers().len(), 1);
+    h.drag(&line(h.at(0.7, 0.7), h.at(0.8, 0.8), 3));
+    assert_eq!(h.overlay.layers().len(), 2, "a new layer again");
+}
+
+#[test]
+fn h_hides_every_layer_without_changing_them() {
+    let mut h = Harness::new();
+    h.drag(&line(h.at(0.2, 0.2), h.at(0.3, 0.3), 3));
+    let before = h.overlay.layers().to_vec();
+    h.overlay.set_draw_mode(false);
+    h.key(Key::H, Modifiers::NONE);
+    assert!(!h.overlay.visible());
+    assert!(h.overlay.shown.is_empty());
+    assert_eq!(h.overlay.layers(), before, "rules unchanged");
+    h.key(Key::H, Modifiers::NONE);
+    assert_eq!(h.overlay.shown, vec![0]);
+}
+
+#[test]
+fn panel_actions_select_hide_order_rename_and_delete() {
+    use layers::ui::LayerAction;
+    use svr_core::types::Visibility;
+    let mut h = Harness::new();
+    h.drag(&line(h.at(0.2, 0.2), h.at(0.3, 0.3), 3)); // layer A at frame 0
+    h.at_frame = 1000;
+    h.frame(Vec::new());
+    h.drag(&line(h.at(0.5, 0.5), h.at(0.6, 0.6), 3)); // layer B at frame 1000
+    let (a, b) = (h.overlay.layers()[0].id, h.overlay.layers()[1].id);
+
+    // Choosing A and making it show always: drawing at frame 1000 goes into A.
+    h.overlay.apply(LayerAction::Select(a));
+    h.overlay.apply(LayerAction::SetVisibility(
+        a,
+        Visibility::Manual { visible: true },
+    ));
+    h.frame(Vec::new());
+    h.drag(&line(h.at(0.7, 0.2), h.at(0.8, 0.3), 3));
+    assert_eq!(h.overlay.layers()[0].shapes.len(), 2);
+    assert_eq!(h.overlay.layers().len(), 2);
+
+    // The eye: hidden layers aren't drawn, and drawing doesn't go into them.
+    h.overlay.apply(LayerAction::SetHidden(a, true));
+    h.frame(Vec::new());
+    assert_eq!(h.overlay.shown, vec![1]);
+    h.drag(&line(h.at(0.1, 0.8), h.at(0.2, 0.9), 3));
+    assert_eq!(
+        h.overlay.layers().len(),
+        3,
+        "a hidden active layer gets a new one"
+    );
+    h.key(Key::Z, Modifiers::COMMAND);
+    h.overlay.apply(LayerAction::SetHidden(a, false));
+
+    // Order: raise A over B, lower it again; the ends don't move.
+    h.overlay.apply(LayerAction::Raise(a));
+    assert_eq!(h.overlay.layers()[1].id, a);
+    h.overlay.apply(LayerAction::Raise(a));
+    assert_eq!(h.overlay.layers()[1].id, a);
+    h.overlay.apply(LayerAction::Lower(a));
+    assert_eq!(h.overlay.layers()[0].id, a);
+
+    h.overlay.apply(LayerAction::Rename(b, "Edgeguard".into()));
+    assert_eq!(h.overlay.layers()[1].name, "Edgeguard");
+
+    // Deleting is undoable.
+    h.overlay.apply(LayerAction::Select(a));
+    h.overlay.apply(LayerAction::Delete(a));
+    assert_eq!(h.overlay.layers().len(), 1);
+    assert_eq!(h.overlay.active(), None);
+    h.key(Key::Z, Modifiers::COMMAND);
+    assert_eq!(h.overlay.layers().len(), 2);
+    assert_eq!(h.overlay.layers()[0].id, a);
 }

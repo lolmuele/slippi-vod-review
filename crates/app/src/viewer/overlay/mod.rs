@@ -3,8 +3,9 @@
 //!
 //! Drawings are stored as [`svr_core::types::Shape`]s in coordinates normalised to the
 //! viewport's aspect-ratio box ([`geom::fit_box`]), so they stay on the same spot of the game
-//! picture when the window is resized. Until 3.2 adds layers, a tab's drawings are one list
-//! that is shown on every frame; `H` hides them all.
+//! picture when the window is resized. Every shape belongs to a layer ([`layers`], 3.2) with
+//! its own rule for when it shows; `H` hides them all without changing the rules. Drawing goes
+//! into the active layer if it shows on this frame, otherwise into a new layer made there.
 //!
 //! Draw mode is a clear state: a coloured border round the view, the toolbar at its top, a
 //! crosshair (or eraser ring) cursor. Only then does the pointer draw; otherwise the view's
@@ -12,6 +13,7 @@
 
 pub mod geom;
 pub mod history;
+pub mod layers;
 pub mod paint;
 pub mod tools;
 
@@ -21,8 +23,11 @@ use eframe::egui::{
 };
 use geom::ViewBox;
 use history::History;
-use svr_core::types::{self, NPoint, Shape};
+use layers::Scene;
+use layers::ui::{LayerAction, PanelState};
+use svr_core::types::{self, AnnotationLayer, LayerSource, NPoint, Shape};
 use tools::{Tool, ToolbarAction, ToolbarState, WIDTHS};
+use uuid::Uuid;
 
 /// How many undo steps each tab keeps.
 const UNDO_LIMIT: usize = 200;
@@ -42,9 +47,9 @@ enum Gesture {
         from: NPoint,
         to: NPoint,
     },
-    /// The shapes as they were when erasing started, for one undo step per drag.
+    /// The layers as they were when erasing started, for one undo step per drag.
     Erase {
-        before: Vec<Shape>,
+        before: Vec<AnnotationLayer>,
         last: NPoint,
     },
 }
@@ -63,11 +68,23 @@ struct TextDraft {
 
 pub struct Overlay {
     id: Id,
-    shapes: Vec<Shape>,
-    history: History<Vec<Shape>>,
+    /// Bottom first: later layers are drawn over earlier ones.
+    layers: Vec<AnnotationLayer>,
+    /// The layer drawing goes into (while it shows).
+    active: Option<Uuid>,
+    history: History<Vec<AnnotationLayer>>,
     draw_mode: bool,
     /// `H`: show or hide all drawings.
     visible: bool,
+    /// Indexes of the layers whose rules show them this pass, and of those on screen (none
+    /// while `H` hides them).
+    rule_shown: Vec<usize>,
+    shown: Vec<usize>,
+    /// The frame and view of the last pass, for layers made by drawing.
+    frame: svr_core::Frame,
+    source: LayerSource,
+    /// A layer name being edited in the panel.
+    renaming: Option<(Uuid, String)>,
     tool: Tool,
     /// Index into [`tools::palette`].
     color: usize,
@@ -81,10 +98,16 @@ impl Overlay {
     pub fn new(id: Id) -> Self {
         Self {
             id,
-            shapes: Vec::new(),
+            layers: Vec::new(),
+            active: None,
             history: History::new(UNDO_LIMIT),
             draw_mode: false,
             visible: true,
+            rule_shown: Vec::new(),
+            shown: Vec::new(),
+            frame: 0,
+            source: LayerSource::TwoD,
+            renaming: None,
             tool: Tool::default(),
             color: tools::DEFAULT_COLOR,
             width: tools::DEFAULT_WIDTH,
@@ -93,11 +116,12 @@ impl Overlay {
         }
     }
 
-    /// A copy for a duplicated tab: the same drawings and tool settings, a fresh undo history,
+    /// A copy for a duplicated tab: the same layers and tool settings, a fresh undo history,
     /// not in draw mode.
     pub fn duplicate(&self, id: Id) -> Self {
         Self {
-            shapes: self.shapes.clone(),
+            layers: self.layers.clone(),
+            active: self.active,
             visible: self.visible,
             tool: self.tool,
             color: self.color,
@@ -110,9 +134,20 @@ impl Overlay {
         self.id
     }
 
+    /// Every shape of every layer, bottom layer first.
     #[cfg(test)]
-    pub fn shapes(&self) -> &[Shape] {
-        &self.shapes
+    pub fn shapes(&self) -> Vec<Shape> {
+        self.layers.iter().flat_map(|l| l.shapes.clone()).collect()
+    }
+
+    #[cfg(test)]
+    pub fn layers(&self) -> &[AnnotationLayer] {
+        &self.layers
+    }
+
+    #[cfg(test)]
+    pub fn active(&self) -> Option<Uuid> {
+        self.active
     }
 
     pub fn draw_mode(&self) -> bool {
@@ -166,19 +201,50 @@ impl Overlay {
     pub fn undo(&mut self) {
         self.gesture = None;
         self.text = None;
-        self.history.undo(&mut self.shapes);
+        self.history.undo(&mut self.layers);
     }
 
     pub fn redo(&mut self) {
         self.gesture = None;
         self.text = None;
-        self.history.redo(&mut self.shapes);
+        self.history.redo(&mut self.layers);
     }
 
     fn commit(&mut self, shape: Shape) {
-        self.history.record(self.shapes.clone());
-        self.shapes.push(shape);
+        self.history.record(self.layers.clone());
+        let i = self.target_layer();
+        self.layers[i].shapes.push(shape);
         self.visible = true;
+    }
+
+    /// The layer a new shape goes into: the active one if its rule shows it on this frame,
+    /// otherwise a new one made here (which becomes active).
+    fn target_layer(&mut self) -> usize {
+        let active = self
+            .active
+            .and_then(|id| self.index(id))
+            .filter(|i| self.rule_shown.contains(i));
+        if let Some(i) = active {
+            return i;
+        }
+        let layer = layers::auto_layer(self.frame, self.source);
+        self.active = Some(layer.id);
+        self.layers.push(layer);
+        self.layers.len() - 1
+    }
+
+    /// Which layers show at `scene` (none while `H` hides them).
+    fn update_shown(&mut self, scene: &Scene) {
+        self.frame = scene.frame;
+        self.source = scene.source;
+        self.rule_shown = (0..self.layers.len())
+            .filter(|&i| layers::shown(&self.layers[i], scene))
+            .collect();
+        self.shown = if self.visible {
+            self.rule_shown.clone()
+        } else {
+            Vec::new()
+        };
     }
 
     fn stroke(&self) -> types::Stroke {
@@ -190,7 +256,8 @@ impl Overlay {
 
     /// Draw the overlay over the source shown in `view` (the aspect-ratio box), and in draw
     /// mode take the pointer there and show the toolbar.
-    pub fn show(&mut self, ui: &mut Ui, view: Rect, keys: &Keymap) {
+    pub fn show(&mut self, ui: &mut Ui, view: Rect, keys: &Keymap, scene: &Scene) {
+        self.update_shown(scene);
         let vb = ViewBox(view);
         let painter = ui.painter_at(view);
         let mut erasing_over = Vec::new();
@@ -209,11 +276,15 @@ impl Overlay {
             }
         }
 
+        // Drawing may have made a layer, or erasing changed one.
+        self.update_shown(scene);
         if self.visible {
-            for (i, s) in self.shapes.iter().enumerate() {
-                paint::shape(&painter, vb, s, erasing_over.contains(&i));
+            for &li in &self.shown {
+                for (si, s) in self.layers[li].shapes.iter().enumerate() {
+                    paint::shape(&painter, vb, s, erasing_over.contains(&(li, si)));
+                }
             }
-        } else if !self.shapes.is_empty() {
+        } else if self.layers.iter().any(|l| !l.shapes.is_empty()) {
             let text = match keys.label(CommandId::ToggleDrawings) {
                 Some(k) => format!("Drawings hidden ({k} shows them)"),
                 None => "Drawings hidden".to_string(),
@@ -288,7 +359,7 @@ impl Overlay {
                     to: n,
                 }),
                 Tool::Eraser => {
-                    let before = self.shapes.clone();
+                    let before = self.layers.clone();
                     self.erase_along(ui.painter(), vb, at, at);
                     Some(Gesture::Erase { before, last: n })
                 }
@@ -337,7 +408,7 @@ impl Overlay {
                 }
             }
             Gesture::Erase { before, .. } => {
-                if before != self.shapes {
+                if before != self.layers {
                     self.history.record(before);
                 }
             }
@@ -396,19 +467,23 @@ impl Overlay {
         }
     }
 
-    /// Indexes of the shapes the eraser at `p` touches.
-    fn touched(&self, painter: &egui::Painter, vb: ViewBox, p: Pos2) -> Vec<usize> {
-        self.shapes
-            .iter()
-            .enumerate()
-            .filter(|(_, s)| match s {
-                Shape::Text { at, text, size, .. } => paint::text_rect(painter, vb, *at, text, *size)
-                    .expand(ERASER_RADIUS)
-                    .contains(p),
-                s => geom::touches(s, vb, p, ERASER_RADIUS),
-            })
-            .map(|(i, _)| i)
-            .collect()
+    /// `(layer, shape)` indexes of the shapes on screen the eraser at `p` touches.
+    fn touched(&self, painter: &egui::Painter, vb: ViewBox, p: Pos2) -> Vec<(usize, usize)> {
+        let mut out = Vec::new();
+        for &li in &self.shown {
+            for (si, s) in self.layers[li].shapes.iter().enumerate() {
+                let hit = match s {
+                    Shape::Text { at, text, size, .. } => paint::text_rect(painter, vb, *at, text, *size)
+                        .expand(ERASER_RADIUS)
+                        .contains(p),
+                    s => geom::touches(s, vb, p, ERASER_RADIUS),
+                };
+                if hit {
+                    out.push((li, si));
+                }
+            }
+        }
+        out
     }
 
     /// Remove every shape the eraser touches moving from `a` to `b` (sampled, so a quick
@@ -418,8 +493,8 @@ impl Overlay {
         for i in 0..=steps {
             let p = a.lerp(b, i as f32 / steps as f32);
             let hit = self.touched(painter, vb, p);
-            for i in hit.into_iter().rev() {
-                self.shapes.remove(i);
+            for (li, si) in hit.into_iter().rev() {
+                self.layers[li].shapes.remove(si);
             }
         }
     }
@@ -490,6 +565,73 @@ impl Overlay {
                 self.text = None;
             } else {
                 self.finish_text();
+            }
+        }
+    }
+
+    /// The side panel's "Layers" section.
+    pub fn layers_panel(&mut self, ui: &mut Ui, keys: &Keymap, scene: &Scene) {
+        let state = PanelState {
+            active: self.active,
+            scene,
+            all_visible: self.visible,
+            hide_key: keys.label(CommandId::ToggleDrawings),
+        };
+        let actions = layers::ui::panel(ui, self.panel_id(), &self.layers, &state, &mut self.renaming);
+        for a in actions {
+            self.apply(a);
+        }
+    }
+
+    pub fn panel_id(&self) -> Id {
+        self.id.with("layers")
+    }
+
+    fn index(&self, id: Uuid) -> Option<usize> {
+        self.layers.iter().position(|l| l.id == id)
+    }
+
+    pub fn apply(&mut self, action: LayerAction) {
+        match action {
+            LayerAction::Select(id) => self.active = Some(id),
+            LayerAction::Delete(id) => {
+                if let Some(i) = self.index(id) {
+                    self.history.record(self.layers.clone());
+                    self.layers.remove(i);
+                    if self.active == Some(id) {
+                        self.active = None;
+                    }
+                }
+            }
+            LayerAction::Raise(id) => {
+                if let Some(i) = self.index(id).filter(|&i| i + 1 < self.layers.len()) {
+                    self.layers.swap(i, i + 1);
+                }
+            }
+            LayerAction::Lower(id) => {
+                if let Some(i) = self.index(id).filter(|&i| i > 0) {
+                    self.layers.swap(i, i - 1);
+                }
+            }
+            LayerAction::SetHidden(id, hidden) => {
+                if let Some(i) = self.index(id) {
+                    self.layers[i].hidden = hidden;
+                }
+            }
+            LayerAction::Rename(id, name) => {
+                if let Some(i) = self.index(id) {
+                    self.layers[i].name = name;
+                }
+            }
+            LayerAction::SetVisibility(id, rule) => {
+                if let Some(i) = self.index(id) {
+                    self.layers[i].visibility = rule;
+                }
+            }
+            LayerAction::SetSource(id, source) => {
+                if let Some(i) = self.index(id) {
+                    self.layers[i].source = source;
+                }
             }
         }
     }

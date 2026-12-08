@@ -56,7 +56,7 @@ It is written so that independent agents can each pick up one step, finish it, a
 | 2.5 | Timeline (scrubber, zoom, tracks framework) | 2.1 | done |
 | 2.6 | Multiple viewer tabs | 2.3 | done |
 | 3.1 | Drawing layer (tools, undo) | 2.3 | done |
-| 3.2 | Annotation layers + show/hide | 3.1 | todo |
+| 3.2 | Annotation layers + show/hide | 3.1 | done |
 | 3.3 | Markers (create, edit, jump) | 2.5 | done |
 | 3.4 | Marker actions & bindings (pause, show/hide layers, …) | 3.2, 3.3 | todo |
 | 3.5 | Presentation mode | 3.4 | todo |
@@ -127,6 +127,8 @@ but they aren't tested), live spectating of games in progress.
 | 2026-12-08 | The viewport shows the source in a **16:9 box** (letterboxed); drawings are stored relative to that box | With the 2D view filling any window shape, its camera (and so where a player is drawn) changed with the window's aspect ratio, and drawings would drift off what they point at. A fixed box makes the picture, and the drawings on it, the same at every window size |
 | 2026-12-08 | Drawing undo/redo **by snapshots** of the drawings (`overlay::history::History<T>`, 200 steps per tab) | Drawings are small; copies are simpler than inverse operations and carry over unchanged when 3.2 makes the state a list of layers |
 | 2026-12-08 | Viewer tabs: opening a replay that is already open **shows its tab**; a second tab on the same replay comes from "Duplicate". Tab order is Library first, Ctrl+Tab cycles through it | Double-clicking in the library twice shouldn't pile up copies; preparing two moments of one game is still possible |
+| 2026-12-08 | A layer made by drawing shows for **3 s from its frame** (`Range`), and drawing goes into the active layer only **while it shows** | Each paused moment gets its own layer that clears itself during playback; "always" and marker rules are one click away in the panel. 3.1 showed every drawing on every frame, which piles up over a session |
+| 2026-12-08 | `AnnotationLayer.hidden` (new, `#[serde(default)]`, omitted when false): the panel's eye, on top of the rule | Switching a layer off mustn't lose its rule; `Visibility::Manual { visible: false }` alone couldn't express "range rule, but off" |
 | 2026-12-07 | Step backwards with an **exact seek to frame N−1**, never mpv's `frame-back-step` | `frame-back-step` stalled on 6/30 back-steps in R0b; exact seeks were 100 % exact and fast |
 | 2026-12-07 | **Take-over is staged**: research first, then the simplest working approach (savestate / TM CE), then optionally a patched playback Dolphin | Smooth take-over probably needs C++/ASM changes to Slippi; it shouldn't block the rest of the app |
 | 2026-12-07 | Session files reference replays by **path + content hash**, never by path alone | Lets missing replays be relinked, and keeps portable sessions possible later |
@@ -525,11 +527,11 @@ Goal: at frame N of a replay, hand control of port X to a real controller with t
 ### 3.2 Annotation layers + show/hide
 - **Touches:** `crates/app/src/viewer/overlay/layers/`, side panel
 - **Do:**
-  - [ ] Every drawing belongs to a layer; a new layer is created automatically when you start
+  - [x] Every drawing belongs to a layer; a new layer is created automatically when you start
         drawing on a frame with no active layer ("Drawing @ 1:23.14").
-  - [ ] Layer panel: rename, reorder, delete, visibility toggle, the `source` tag (drawn on 2D or
+  - [x] Layer panel: rename, reorder, delete, visibility toggle, the `source` tag (drawn on 2D or
         video, see §4), and its visibility rule (manual / frame range / bound to marker).
-  - [ ] `H` hides all layers globally, overriding the rules, without changing them.
+  - [x] `H` hides all layers globally, overriding the rules, without changing them.
 - **Done when:** layers can be toggled individually and globally, and each visibility rule type works.
 
 ### 3.3 Markers
@@ -1103,3 +1105,21 @@ _(Append here: gotchas, deviations from the plan, things the next agent must kno
   - The markers track is always shown (after the stock tracks), even when empty, as the place markers appear.
   - The side panel's list stores each row button's rect in egui temp data (`markers::ui::row_id`) so tests can click it.
   - Not saved yet: markers live in memory until sessions (4.1). Actions on markers are 3.4.
+- **2026-12-08 · 3.2** — Annotation layers in `crates/app/src/viewer/overlay/layers/` (stacked on 3.3, which is on 3.1).
+  - `layers/mod.rs` (pure): `Scene { frame, playing, markers, source }` and `shown(layer, scene)`: `hidden` and a
+    `source` other than `Any` and the view on screen hide it, then the rule: `Manual`, `Range` (inclusive, either
+    order), `Marker` (from the marker's frame; `until: Resume` = while paused exactly on it, `NextMarker`,
+    `Frame`). A deleted marker hides its layers. **For 3.4:** `Resume` here is an approximation (paused on the
+    marker frame); 3.4 should track "reached during playback, hidden on resume" from `crossedFrames`.
+  - The overlay keeps `layers` (bottom first) and `active`. A new shape goes into the active layer if its rule
+    shows it now (`H` aside), otherwise into `auto_layer(frame, source)` ("Drawing @ 0:21.13", `Range` frame …
+    frame + 180), which becomes active. Undo/redo snapshot all layers (drawing, erasing, deleting a layer);
+    renaming, order, eye and rules aren't undo steps. The eraser only touches layers on screen.
+  - Side panel "Layers" (`layers/ui.rs`): top layer first; eye checkbox, name (click = draw into it,
+    double-click = rename, weak when not shown now), Up / Down / ×; under the active layer its rule ("always",
+    "for frames" with from/to and "now" buttons, "with a marker" + until) and "Over" (any view / 2D / video).
+    The default fonts have no ↑ ↓, hence "Up" / "Down". Row controls store their rects (`ui::row_id`) for tests.
+  - `ViewerTab` builds the `Scene` from the playback controller and markers; the source is always `TwoD` until
+    6.3/6.4. Outside `Touches`: `overlay/mod.rs`, `viewer/tab/`, `crates/core/src/types.rs` (`hidden`).
+  - Checked in the real app (nested KWin, `--screenshot`, a temporary seeding patch, reverted): rows, the active
+    layer's rule editor, a hidden layer greyed, long names cut short. Not checked on Windows or by hand.

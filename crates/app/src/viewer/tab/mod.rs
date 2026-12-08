@@ -238,6 +238,10 @@ impl ViewerTab {
                     ui.separator();
                     ui.heading("Markers");
                     marker_actions.extend(markers::ui::list(ui, list_id, &self.markers, add_key.as_deref()));
+                    ui.separator();
+                    ui.heading("Layers");
+                    let scene = scene(self.playback.as_ref(), &self.markers);
+                    self.overlay.layers_panel(ui, keys, &scene);
                     placeholders(ui);
                 });
             });
@@ -331,7 +335,8 @@ impl ViewerTab {
                     .then(|| ui.interact(rect, self.id.with("viewport"), Sense::click()));
                 ui.painter().rect_filled(rect, 0.0, LETTERBOX);
                 self.source.paint(&ui.painter_at(view), view);
-                self.overlay.show(ui, view, keys);
+                let scene = scene(self.playback.as_ref(), &self.markers);
+                self.overlay.show(ui, view, keys, &scene);
                 let mut clicks = Vec::new();
                 let Some(response) = response else {
                     return clicks;
@@ -496,21 +501,25 @@ fn side_panel(ui: &mut Ui, source: &mut TwoDSource) {
 }
 
 /// Side-panel sections that later steps fill.
-fn placeholders(ui: &mut Ui) {
-    for (title, text) in [
-        (
-            "Layers",
-            "Drawing layers come in a later version; for now a tab's drawings are shown on every frame.",
-        ),
-        (
-            "Events",
-            "Game events (stocks, punishes, edgeguards) come in a later version.",
-        ),
-    ] {
-        ui.separator();
-        ui.heading(title);
-        ui.label(egui::RichText::new(text).weak().color(Color32::GRAY));
+/// The moment the overlay and the layer panel are drawn for.
+fn scene<'a>(playback: Option<&PlaybackController>, markers: &'a Markers) -> overlay::layers::Scene<'a> {
+    overlay::layers::Scene {
+        frame: playback.map_or(svr_core::consts::FIRST_FRAME, PlaybackController::frame),
+        playing: playback.is_some_and(PlaybackController::is_playing),
+        markers: markers.all(),
+        source: svr_core::types::LayerSource::TwoD,
     }
+}
+
+/// The side panel's section for what comes later (events, 5.2).
+fn placeholders(ui: &mut Ui) {
+    ui.separator();
+    ui.heading("Events");
+    ui.label(
+        egui::RichText::new("Game events (stocks, punishes, edgeguards) come in a later version.")
+            .weak()
+            .color(Color32::GRAY),
+    );
 }
 
 #[cfg(test)]
@@ -1040,6 +1049,49 @@ mod tests {
         h.click_at(r.center());
         assert_eq!(marker_frames(&h), [600]);
         assert_eq!(h.tab.editing_marker, None, "the deleted marker's editor closed");
+    }
+
+    /// 3.2 through the real tab: drawing makes a layer, listed in the side panel, whose eye
+    /// hides it; it only shows near the frame it was drawn on.
+    #[test]
+    fn layers_panel_lists_and_hides_drawn_layers() {
+        use crate::viewer::overlay::layers;
+        let mut h = Harness::new(fixture("ko-ps-roy-puff-v3.19.1.slp"));
+        seek(&mut h, 600);
+        h.frame(vec![key(egui::Key::D, Modifiers::NONE)]);
+        let (a, b) = (Pos2::new(300.0, 200.0), Pos2::new(400.0, 300.0));
+        let button = |pos, pressed| Event::PointerButton {
+            pos,
+            button: PointerButton::Primary,
+            pressed,
+            modifiers: Modifiers::NONE,
+        };
+        h.frame(vec![Event::PointerMoved(a)]);
+        h.frame(vec![button(a, true)]);
+        h.frame(vec![Event::PointerMoved(b)]);
+        h.frame(vec![button(b, false)]);
+        h.frame(vec![key(egui::Key::D, Modifiers::NONE)]);
+        let layer = h.tab.overlay.layers()[0].clone();
+        assert_eq!(layer.name, "Drawing @ 0:10.39");
+        let panel = h.tab.overlay.panel_id();
+        let rect = |h: &Harness, what: &str| {
+            let key = layers::ui::row_id(panel, layer.id, what);
+            h.ctx.data(|d| d.get_temp::<Rect>(key)).expect("layer row")
+        };
+        let shown = |h: &Harness| {
+            let s = layers::Scene::still(h.frame_no());
+            layers::shown(&h.tab.overlay.layers()[0], &s)
+        };
+        assert!(shown(&h));
+        h.click_at(rect(&h, "eye").center());
+        assert!(h.tab.overlay.layers()[0].hidden, "the eye hides it");
+        assert!(!shown(&h));
+        h.click_at(rect(&h, "eye").center());
+        assert!(shown(&h));
+        seek(&mut h, 600 + layers::AUTO_LAYER_FRAMES + 1);
+        assert!(!shown(&h), "3 s later it's gone");
+        h.click_at(rect(&h, "delete").center());
+        assert!(h.tab.overlay.layers().is_empty());
     }
 
     #[test]
