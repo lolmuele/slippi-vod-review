@@ -11,6 +11,7 @@
 pub mod camera;
 pub mod iso;
 
+pub mod fighter;
 pub mod gx;
 pub mod hsd;
 pub mod model;

@@ -1,9 +1,10 @@
-//! Dev example: a stage from the disc in its bind pose, in an eframe window, drawn
+//! Dev example: a stage (or, with `--model`, a fighter model file such as `PlFxNr.dat`) from the
+//! disc in its bind pose, in an eframe window, drawn
 //! by `StageRenderer` inside an `egui::PaintCallback` with our own framing camera. Drag to turn,
 //! scroll to zoom.
 //!
 //! `SVR_MELEE_ISO=<image.iso> cargo run -p svr-render3d-gl --example stage_view -- [GrIz.dat]
-//!  [--parts 1,2,3] [--yaw <radians>] [--screenshot <out.ppm>]`
+//!  [--model] [--parts 1,2,3] [--yaw <radians>] [--screenshot <out.ppm>]`
 //!
 //! `--screenshot` saves the window a moment after the first frame and exits. Never save it in the
 //! repository: it shows game data.
@@ -16,6 +17,7 @@ use std::process::ExitCode;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use svr_render3d::camera::{Bounds, Camera};
+use svr_render3d::fighter::FighterModel;
 use svr_render3d::iso::GameFiles;
 use svr_render3d::model::{Textures, WorldMesh};
 use svr_render3d::stage::StageFile;
@@ -24,6 +26,7 @@ use svr_render3d_gl::{Frame, StageRenderer};
 struct Args {
     file: String,
     parts: Option<Vec<usize>>,
+    model: bool,
     yaw: f32,
     screenshot: Option<PathBuf>,
 }
@@ -32,6 +35,7 @@ fn parse_args() -> Result<Args, String> {
     let mut a = Args {
         file: "GrIz.dat".into(),
         parts: None,
+        model: false,
         yaw: 0.0,
         screenshot: None,
     };
@@ -46,6 +50,7 @@ fn parse_args() -> Result<Args, String> {
                         .collect::<Result<_, _>>()?,
                 );
             }
+            "--model" => a.model = true,
             "--yaw" => {
                 a.yaw = it
                     .next()
@@ -176,9 +181,16 @@ fn main() -> ExitCode {
         eprintln!("set SVR_MELEE_ISO to your Melee NTSC 1.02 disc image");
         return ExitCode::FAILURE;
     };
-    let loaded = StageFile::load(&mut files, &args.file)
-        .map_err(|e| e.to_string())
-        .and_then(|s| s.bind_meshes().map_err(|e| e.to_string()));
+    let loaded = if args.model {
+        FighterModel::load(&mut files, &args.file)
+            .map_err(|e| e.to_string())
+            .and_then(|m| m.bind_meshes(glam::Mat4::IDENTITY).map_err(|e| e.to_string()))
+            .map(|(m, t)| (m.into_iter().map(|m| (0, m)).collect(), t))
+    } else {
+        StageFile::load(&mut files, &args.file)
+            .map_err(|e| e.to_string())
+            .and_then(|s| s.bind_meshes().map_err(|e| e.to_string()))
+    };
     let (meshes, textures): (Vec<WorldMesh>, Textures) = match loaded {
         Ok((m, t)) => (
             m.into_iter()
@@ -193,7 +205,12 @@ fn main() -> ExitCode {
         }
     };
     let all: Vec<f32> = meshes.iter().flat_map(|m| m.pos.iter().copied()).collect();
-    let focus = Bounds::focus(meshes.iter().map(|m| &m.pos[..]));
+    // (a fighter is framed whole; a stage by its own pieces, not its backdrop)
+    let focus = if args.model {
+        Bounds::of_points(&all)
+    } else {
+        Bounds::focus(meshes.iter().map(|m| &m.pos[..]))
+    };
     let (Some(scene), Some(focus)) = (Bounds::of_points(&all), focus) else {
         eprintln!("{}: nothing to draw", args.file);
         return ExitCode::FAILURE;

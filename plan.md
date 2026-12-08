@@ -749,7 +749,7 @@ Goal: at frame N of a replay, hand control of port X to a real controller with t
   - [x] HSD archive (`.dat`) reader: header, relocations, root/reference nodes; JObj/DObj/MObj/TObj/PObj; GX display lists → triangles.
   - [x] Static stage render in bind pose with glow inside an `egui::PaintCallback` (dev example), stage camera.
   - [x] Textures: I4, I8, IA4, IA8, RGB565, RGB5A3, RGBA8, CMPR, C4/C8/C14X2 with palettes.
-  - [ ] Fighter model in bind pose (envelope / single-bind skinning at rest).
+  - [x] Fighter model in bind pose (envelope / single-bind skinning at rest).
   - [ ] Joint animation (figatree tracks) posed by action state + frame from a replay read through `crates/replay`.
   - [ ] Materials / TEV, more stages, effects, HUD (melee-3d-viewer's feature list).
   - [ ] Viewer source "3D" in the app, driven by the playback controller.
@@ -1392,3 +1392,13 @@ _(Append here: gotchas, deviations from the plan, things the next agent must kno
   - Checked on all six stages under `kwin_wayland --virtual` (screenshots kept outside the repo). Still missing:
     TEV / multi-texture, the stages' own lights and fog, render-mode details (Final Destination's edge lines show
     magenta), which parts a match shows (Yoshi's backdrop part 1 sits in front without `--parts 2,3`).
+- **2026-12-08 · 6.6 milestone 5 (done, with one gap)** — fighter models in the bind pose.
+  - `fighter.rs`: `FighterModel::load` (root = the public ending `_Share_joint`), `bind_meshes`. Envelope skinning
+    (`model.rs`) gives correct T-poses for Fox, Mario, Popo (checked visually); `real_fighters_when_available` loads
+    PlFx/PlMr/PlPp/PlKb Nr and poses every mesh (all finite). `stage_view --model PlFxNr.dat` shows one.
+  - **Gap:** every DObj is drawn. Which meshes the game shows (high/low detail, Kirby's copy hats, Popo's hammer,
+    hand variants) is in the fighter's `PlXx.dat` data (its model-part tables), whose meaning comes from the game's
+    code; not read yet. Ask the owner before porting melee-3d-viewer's `fighter.ts` handling of it.
+  - Next (milestone 6): `decodeKeys`/`sample`/`loadFigaTree` in `hsd.ts` (noclip-derived, MIT) for figatree tracks,
+    then posing from a replay's action state + frame through `crates/replay`. The action-state → animation mapping
+    is the open provenance question (the fighter data's action table is file data; its use is game logic).
