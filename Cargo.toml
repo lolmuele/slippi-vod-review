@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/*"]
+members = ["crates/*", "crates/render3d/gl"]
 # The research spikes under docs/ are standalone crates with their own lockfiles.
 exclude = ["docs"]
 
@@ -17,7 +17,10 @@ svr-analysis = { path = "crates/analysis" }
 svr-indexer = { path = "crates/indexer" }
 svr-dolphin = { path = "crates/dolphin" }
 svr-takeover = { path = "crates/takeover" }
+svr-render3d = { path = "crates/render3d" }
+svr-render3d-gl = { path = "crates/render3d/gl" }
 
+glow = "0.17"
 eframe = { version = "0.38.0", default-features = false, features = ["glow", "wayland", "x11", "default_fonts"] }
 libmpv2 = "7.0.1"
 peppi = "2.1.2"

@@ -61,7 +61,29 @@ pub struct WorldMesh {
     pub uv: Vec<f32>,
     pub indices: Vec<u32>,
     pub points: bool,
+    /// Which faces GX culls: [`Cull`] from the PObj's flags. GX's front faces wind clockwise.
+    pub cull: Cull,
     pub material: Material,
+}
+
+/// Face culling from a PObj's flags (bits 14 and 15).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Cull {
+    None,
+    Front,
+    Back,
+    Both,
+}
+
+impl Cull {
+    pub fn of_pobj_flags(flags: u16) -> Cull {
+        match flags & 0xc000 {
+            0x4000 => Cull::Front,
+            0x8000 => Cull::Back,
+            0xc000 => Cull::Both,
+            _ => Cull::None,
+        }
+    }
 }
 
 /// Every visible mesh of `tree` posed by `world` (one matrix per joint, as [`crate::pose`] makes
@@ -86,7 +108,9 @@ pub fn world_meshes(a: &Archive, tree: &JointTree, world: &[Mat4]) -> Result<Vec
                 continue;
             }
             let mats = slot_matrices(tree, world, &by_offset, d.joint, p);
-            out.push(transform(mesh, &mats, d.index, d.joint, material));
+            let mut w = transform(mesh, &mats, d.index, d.joint, material);
+            w.cull = Cull::of_pobj_flags(p.flags);
+            out.push(w);
         }
     }
     Ok(out)
@@ -218,6 +242,7 @@ fn transform(mesh: Mesh, mats: &[Mat4], dobj: usize, joint: usize, material: Mat
         uv: mesh.uv,
         indices: mesh.indices,
         points: mesh.points,
+        cull: Cull::None,
         material,
     }
 }
@@ -316,5 +341,13 @@ mod tests {
         let w = transform(mesh, &mats, 0, 0, Material::of(None));
         assert_eq!(&w.pos, &[0.0, 0.0, 5.0, 1.0, 0.0, 0.0]);
         assert_eq!(&w.nrm, &[0.0, 0.0, 1.0, 0.0, 0.0, -1.0]);
+    }
+
+    #[test]
+    fn cull_bits() {
+        assert_eq!(Cull::of_pobj_flags(0x2000), Cull::None);
+        assert_eq!(Cull::of_pobj_flags(0x4000), Cull::Front);
+        assert_eq!(Cull::of_pobj_flags(0x8001), Cull::Back);
+        assert_eq!(Cull::of_pobj_flags(0xc000), Cull::Both);
     }
 }

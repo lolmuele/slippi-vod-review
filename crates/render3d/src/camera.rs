@@ -62,6 +62,27 @@ impl Bounds {
         })
     }
 
+    /// What a framing camera should show of a set of meshes (`xyz` per mesh). A stage is many
+    /// small meshes around its middle and a few huge ones (sky domes, tunnels, far backdrops), so:
+    /// the meshes no bigger than four times the median mesh (each mesh one vote, however many
+    /// vertices it has), then the middle 90 % of their vertices on each axis.
+    pub fn focus<'a>(meshes: impl IntoIterator<Item = &'a [f32]> + Clone) -> Option<Bounds> {
+        let boxes: Vec<(&[f32], Bounds)> = meshes
+            .into_iter()
+            .filter_map(|m| Bounds::of_points(m).map(|b| (m, b)))
+            .collect();
+        let mut sizes: Vec<f32> = boxes.iter().map(|(_, b)| b.size().max_element()).collect();
+        sizes.sort_by(f32::total_cmp);
+        let median = *sizes.get(sizes.len() / 2)?;
+        let limit = median * 4.0;
+        let kept: Vec<f32> = boxes
+            .iter()
+            .filter(|(_, b)| b.size().max_element() <= limit)
+            .flat_map(|(m, _)| m.iter().copied())
+            .collect();
+        Bounds::trimmed(&kept, 0.9)
+    }
+
     pub fn union(self, o: Bounds) -> Bounds {
         Bounds {
             min: self.min.min(o.min),
@@ -222,6 +243,32 @@ mod tests {
         assert!(t.max.x <= 1.0 && t.min.x >= 0.0, "{t:?}");
         assert_eq!(Bounds::trimmed(&v, 1.0).unwrap().max.x, 1000.0);
         assert!(Bounds::trimmed(&[], 0.9).is_none());
+    }
+
+    #[test]
+    fn focus_leaves_out_backdrops() {
+        let cube = |c: f32, r: f32| -> Vec<f32> {
+            let mut v = Vec::new();
+            for x in [-r, r] {
+                for y in [-r, r] {
+                    for z in [-r, r] {
+                        v.extend_from_slice(&[c + x, y, z]);
+                    }
+                }
+            }
+            v
+        };
+        let stage = cube(0.0, 10.0);
+        let platform = cube(20.0, 2.0);
+        let sky = cube(0.0, 1000.0);
+        // the sky has more vertices than the rest, but it is one mesh of three
+        let big_sky: Vec<f32> = sky.iter().cycle().take(sky.len() * 10).copied().collect();
+        let f = Bounds::focus([&stage[..], &platform[..], &big_sky[..]]).unwrap();
+        assert!(f.max.x <= 22.0 && f.min.x >= -10.0, "{f:?}");
+        // one mesh: itself
+        let f = Bounds::focus([&sky[..]]).unwrap();
+        assert_eq!(f.max.x, 1000.0);
+        assert!(Bounds::focus(std::iter::empty::<&[f32]>()).is_none());
     }
 
     #[test]

@@ -2902,6 +2902,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "svr-render3d-gl"
+version = "0.1.0"
+dependencies = [
+ "eframe",
+ "glam",
+ "glow",
+ "svr-render3d",
+]
+
+[[package]]
 name = "svr-replay"
 version = "0.1.0"
 dependencies = [

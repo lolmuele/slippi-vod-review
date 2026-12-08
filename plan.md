@@ -747,7 +747,7 @@ Goal: at frame N of a replay, hand control of port X to a real controller with t
 - **Do (port from melee-3d-viewer at `d58321c`, MIT; HSDLib, MIT; never the decomp; see the decision log):**
   - [x] ISO reader: disc header + FST, validate NTSC 1.02 (`GALE01` rev 2), list/extract files or read them straight from the ISO.
   - [x] HSD archive (`.dat`) reader: header, relocations, root/reference nodes; JObj/DObj/MObj/TObj/PObj; GX display lists → triangles.
-  - [ ] Static stage render in bind pose with glow inside an `egui::PaintCallback` (dev example), stage camera.
+  - [x] Static stage render in bind pose with glow inside an `egui::PaintCallback` (dev example), stage camera.
   - [ ] Textures: I4, I8, IA4, IA8, RGB565, RGB5A3, RGBA8, CMPR, C4/C8/C14X2 with palettes.
   - [ ] Fighter model in bind pose (envelope / single-bind skinning at rest).
   - [ ] Joint animation (figatree tracks) posed by action state + frame from a replay read through `crates/replay`.
@@ -1361,3 +1361,21 @@ _(Append here: gotchas, deviations from the plan, things the next agent must kno
     Every game file goes through `StageFile::load`-style loaders that return `svr_render3d::LoadError` naming the
     file: `Missing` (not on the disc/in the folder), `Read`, or `Damaged` (not the file expected). Nothing assumes a
     file exists. New loaders (fighters, effects) should follow the same pattern.
+- **2026-12-08 · 6.6 milestone 3 (done)** — untextured stages drawn with glow in an eframe window.
+  - `svr-render3d`: `pose.rs` (bind-pose joint matrices, instance copies), `model.rs` (`world_meshes`: PObjs in world
+    space; rigid, shared-vertex second joint, envelopes with the node matrix, as `skeleton.ts` does; `Cull` from PObj
+    flags; `Material` colours), `camera.rs` (our own: `Bounds::focus` picks the meshes no bigger than 4x the median mesh,
+    so sky domes and tunnels don't shrink the stage; `Camera::framing`, orbit/zoom; own `look_at`/`perspective`, as
+    glam 0.34 moved its camera functions), `StageFile::bind_meshes`.
+  - `svr-render3d-gl` (`crates/render3d/gl/`, in the workspace members): `StageRenderer` (one VAO per mesh, opaque then
+    see-through without depth writes, GX culling with clockwise front faces, two-sided Lambert light). Unsafe only
+    around glow calls, each with a SAFETY note. `examples/stage_view.rs`: `egui_glow::CallbackFn` in a `PaintCallback`,
+    `--parts`, `--yaw`, `--screenshot <out.ppm>`; drag turns, scroll zooms.
+  - Checked under `kwin_wayland --virtual` on FoD, Battlefield, FD, Stadium, Yoshi's, Dream Land (screenshots kept
+    outside the repo). Yoshi's and Dream Land are mostly flat textured cards, so they read as grey boxes until
+    textures land; their backdrop parts (GrSt 1, GrOp 3) cover the view without `--parts`.
+  - Gotchas: eframe draws a window nobody looks at only once; the example sends `RequestPaintWhileHidden` while taking a
+    screenshot. Needs `depth_buffer: 24` in `NativeOptions` (the app will need it too). egui_glow restores its own
+    state after a callback, but not `depth_mask`/`front_face`, which `paint` resets.
+  - Not yet: billboards (need the view), HSD's parent-scale compensation, which parts a match shows (game logic; the
+    caller picks), textures, TEV, lights, fog.
