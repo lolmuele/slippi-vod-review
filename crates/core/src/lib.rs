@@ -5,6 +5,7 @@
 pub mod consts;
 pub mod melee;
 pub mod msg;
+pub mod session;
 pub mod settings;
 pub mod types;
 

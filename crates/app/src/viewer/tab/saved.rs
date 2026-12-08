@@ -1,0 +1,172 @@
+//! A viewer tab as a session saves it (4.1): [`ViewerTab::state`] and
+//! [`ViewerTab::from_state`], and whether the tab has unsaved changes.
+
+use super::ViewerTab;
+use crate::session::state::{Baseline, Camera, TabContent, TabDisplay, unsaved};
+use crate::viewer::markers::Markers;
+use crate::viewer::sources::twod::camera::CameraMode;
+use eframe::egui;
+use serde_json::{Map, Value};
+use svr_core::consts::FIRST_FRAME;
+use svr_core::types::{ReplayRef, SourceKind, ViewState, ViewerTabState};
+use uuid::Uuid;
+
+/// What a tab knows about the session it belongs to.
+pub(super) struct TabSession {
+    /// The tab's id in session files.
+    pub uuid: Uuid,
+    /// The tab as last saved or opened; `None` for a tab that was never saved.
+    pub saved: Option<Box<Baseline>>,
+    /// The replay's size and hash from the session, kept for saving while the file is missing.
+    pub replay: Option<ReplayRef>,
+    /// Event types shown in the timeline (5.2 will use them; kept as they were until then).
+    pub event_types: Vec<String>,
+    /// The display options as read, including keys this version doesn't know.
+    pub display_base: Map<String, Value>,
+    /// Speed to set once the replay is loaded.
+    pub start_speed: Option<f32>,
+}
+
+impl TabSession {
+    pub fn new() -> Self {
+        Self {
+            uuid: Uuid::new_v4(),
+            saved: None,
+            replay: None,
+            event_types: Vec::new(),
+            display_base: Map::new(),
+            start_speed: None,
+        }
+    }
+
+    /// For a duplicated tab: a new tab (new id, never saved) that shows the same things.
+    pub fn duplicate(&self) -> Self {
+        Self {
+            replay: self.replay.clone(),
+            event_types: self.event_types.clone(),
+            display_base: self.display_base.clone(),
+            ..Self::new()
+        }
+    }
+}
+
+impl ViewerTab {
+    /// Open a tab from a session: the replay is read in the background and shown from the
+    /// saved frame at the saved speed.
+    pub fn from_state(state: &ViewerTabState, ctx: &egui::Context) -> Self {
+        let mut tab = Self::open(state.replay.path.clone(), ctx, Some(state.view.frame));
+        if state.custom_title {
+            tab.set_custom_title(Some(state.title.clone()));
+        }
+        tab.markers = Markers::from_list(state.markers.clone());
+        tab.overlay.set_layers(state.layers.clone());
+        tab.set_display(TabDisplay::from_map(&state.view.display));
+        tab.session = TabSession {
+            uuid: state.id,
+            saved: Some(Box::new(Baseline::new(state.clone()))),
+            replay: Some(state.replay.clone()),
+            event_types: state.view.enabled_event_types.clone(),
+            display_base: state.view.display.clone(),
+            start_speed: Some(state.view.speed),
+        };
+        tab
+    }
+
+    /// The tab as a session saves it. The replay's hash is what the tab knew (the session
+    /// worker fills it in from the file before writing).
+    pub fn state(&self) -> ViewerTabState {
+        let path = self.path().to_path_buf();
+        let replay = match &self.session.replay {
+            Some(r) if r.path == path => r.clone(),
+            _ => ReplayRef {
+                path,
+                sha256: String::new(),
+                size: 0,
+            },
+        };
+        let (frame, speed) = match &self.playback {
+            Some(pb) => (pb.frame(), pb.speed()),
+            None => (
+                self.start_frame.unwrap_or(FIRST_FRAME),
+                self.session.start_speed.unwrap_or(1.0),
+            ),
+        };
+        ViewerTabState {
+            id: self.session.uuid,
+            title: self.title(),
+            custom_title: self.custom_title.is_some(),
+            replay,
+            markers: self.markers.all().to_vec(),
+            layers: self.overlay.layers().to_vec(),
+            view: ViewState {
+                frame,
+                speed,
+                source: SourceKind::TwoD,
+                enabled_event_types: self.session.event_types.clone(),
+                display: self.display().merge_into(&self.session.display_base),
+            },
+        }
+    }
+
+    /// The tab's id in session files.
+    pub fn uuid(&self) -> Uuid {
+        self.session.uuid
+    }
+
+    /// Whether the tab has changes a save would keep (see [`unsaved`]).
+    pub fn is_unsaved(&self) -> bool {
+        let now = TabContent {
+            custom_title: self.custom_title.as_deref(),
+            markers: self.markers.all(),
+            layers: self.overlay.layers(),
+            display: self.display(),
+            source: SourceKind::TwoD,
+            event_types: &self.session.event_types,
+        };
+        unsaved(&now, self.session.saved.as_deref())
+    }
+
+    /// The tab was saved as `state` (what the session worker wrote, with the replay's hash).
+    pub fn mark_saved(&mut self, state: &ViewerTabState) {
+        self.session.replay = Some(state.replay.clone());
+        self.session.display_base = state.view.display.clone();
+        self.session.saved = Some(Box::new(Baseline::new(state.clone())));
+    }
+
+    /// Treat the tab as never saved (it was recovered after a crash).
+    pub fn forget_saved(&mut self) {
+        self.session.saved = None;
+    }
+
+    fn display(&self) -> TabDisplay {
+        let o = &self.source.options;
+        TabDisplay {
+            camera: match o.camera {
+                CameraMode::Fixed => Camera::Fixed,
+                CameraMode::Follow => Camera::Follow,
+            },
+            show_hud: o.show_hud,
+            show_action_names: o.show_action_names,
+            show_items: o.show_items,
+            side_panel: self.side_panel,
+            markers_armed: self.marker_rt.armed(),
+            bind_drawings: self.marker_rt.bind_drawings(),
+            captions: self.captions,
+        }
+    }
+
+    fn set_display(&mut self, d: TabDisplay) {
+        let o = &mut self.source.options;
+        o.camera = match d.camera {
+            Camera::Fixed => CameraMode::Fixed,
+            Camera::Follow => CameraMode::Follow,
+        };
+        o.show_hud = d.show_hud;
+        o.show_action_names = d.show_action_names;
+        o.show_items = d.show_items;
+        self.side_panel = d.side_panel;
+        self.marker_rt.set_armed(d.markers_armed);
+        self.marker_rt.set_bind_drawings(d.bind_drawings);
+        self.captions = d.captions;
+    }
+}

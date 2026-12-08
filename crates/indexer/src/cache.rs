@@ -1,6 +1,11 @@
 //! The index cache: one SQLite row per replay file, keyed by path, valid while the file's size and
 //! mtime are unchanged. It's only a cache: when it is unreadable or from another version, it is
 //! thrown away and rebuilt.
+//!
+//! A second table keeps replays' SHA-256 hashes for session files (4.1), also keyed by path and
+//! valid while size and mtime are unchanged. It survives cache version bumps (a hash doesn't
+//! depend on how summaries are computed) and is shared with the session worker, which opens
+//! the same file with [`Cache::open_shared`].
 
 use rusqlite::{Connection, OptionalExtension, params};
 use std::collections::HashMap;
@@ -44,8 +49,21 @@ impl Cache {
         Self::init(conn)
     }
 
+    /// Open (or create) the cache file next to another connection (the indexer's): unlike
+    /// [`Cache::open`], a file that can't be opened is left alone.
+    pub fn open_shared(path: &Path) -> Result<Self, String> {
+        if let Some(dir) = path.parent() {
+            std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+        }
+        Self::open_at(path)
+    }
+
     fn open_at(path: &Path) -> Result<Self, String> {
         let conn = Connection::open(path).map_err(sql_err)?;
+        // The indexer and the session worker each have a connection; wait for the other's
+        // write instead of failing.
+        conn.busy_timeout(std::time::Duration::from_secs(5))
+            .map_err(sql_err)?;
         conn.pragma_update(None, "journal_mode", "WAL").map_err(sql_err)?;
         conn.pragma_update(None, "synchronous", "NORMAL")
             .map_err(sql_err)?;
@@ -66,6 +84,12 @@ impl Cache {
                 size INTEGER NOT NULL,
                 mtime_ms INTEGER NOT NULL,
                 entry TEXT NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS hashes (
+                path TEXT PRIMARY KEY NOT NULL,
+                size INTEGER NOT NULL,
+                mtime_ms INTEGER NOT NULL,
+                sha256 TEXT NOT NULL
             );",
         )
         .map_err(sql_err)?;
@@ -111,6 +135,32 @@ impl Cache {
             }
         }
         tx.commit().map_err(sql_err)
+    }
+
+    /// The stored SHA-256 of `path`, if it was hashed at this size and mtime.
+    pub fn sha256(&self, path: &Path, size: u64, mtime_ms: i64) -> Option<String> {
+        let path = path.to_str()?;
+        self.conn
+            .query_row(
+                "SELECT sha256 FROM hashes WHERE path = ?1 AND size = ?2 AND mtime_ms = ?3",
+                params![path, size as i64, mtime_ms],
+                |r| r.get::<_, String>(0),
+            )
+            .optional()
+            .ok()
+            .flatten()
+    }
+
+    /// Store the SHA-256 of `path` at this size and mtime (replacing an older one).
+    pub fn set_sha256(&mut self, path: &Path, size: u64, mtime_ms: i64, sha256: &str) -> Result<(), String> {
+        let Some(p) = path.to_str() else { return Ok(()) };
+        self.conn
+            .execute(
+                "INSERT OR REPLACE INTO hashes (path, size, mtime_ms, sha256) VALUES (?1, ?2, ?3, ?4)",
+                params![p, size as i64, mtime_ms, sha256],
+            )
+            .map(|_| ())
+            .map_err(sql_err)
     }
 
     pub fn remove(&mut self, paths: &[PathBuf]) -> Result<(), String> {

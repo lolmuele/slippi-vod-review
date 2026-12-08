@@ -8,6 +8,7 @@
 #![forbid(unsafe_code)]
 
 pub mod cache;
+pub mod hash;
 pub mod service;
 pub mod summary;
 pub mod walk;

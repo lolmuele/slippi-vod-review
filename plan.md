@@ -60,7 +60,7 @@ It is written so that independent agents can each pick up one step, finish it, a
 | 3.3 | Markers (create, edit, jump) | 2.5 | done |
 | 3.4 | Marker actions & bindings (pause, show/hide layers, …) | 3.2, 3.3 | done |
 | 3.5 | Presentation mode | 3.4 | done |
-| 4.1 | Session file format + save/load/autosave | 3.4, 2.6 | in progress |
+| 4.1 | Session file format + save/load/autosave | 3.4, 2.6 | done |
 | 4.2 | Missing-replay relinking + portability hooks | 4.1 | todo |
 | 5.0 | Stats library (port of slippi-js stats: conversions, combos, actions, overall) | 0.4 | done |
 | 5.1 | Game event detection library | 5.0 | todo |
@@ -137,6 +137,11 @@ but they aren't tested), live spectating of games in progress.
 | 2026-12-08 | Stats (5.0) are a **line-by-line port of slippi-js 9.1.3** over a small owned input (`stats::Game`: the pre/post fields the stats use, extracted once from `svr_replay::Replay`), and serialize to slippi-js's JSON | Same numbers as Slippi Launcher and other tools, checked field by field against slippi-js on every fixture; computers are plain functions, testable with hand-built frames |
 | 2026-12-08 | Replays without a Game End: stats use **every complete frame**, where slippi-js stops at its last "finalized" frame (~8 frames before the end) | Those frames were played; slippi-js's cut-off is a side effect of its live-streaming parser, not a rule about the game |
 | 2026-12-08 | Details panel: the killing move of a lost stock is **the last move of the opponent's punish that ended on that frame, else a self-destruct** (a punish with no moves is a "Grab Release"), as Slippi Launcher's kill table decides it | Same answer users see in Launcher; slippi-js has no kill-move field |
+| 2026-12-08 | Session files get each replay's **SHA-256 from the session worker when it writes**, cached in a `hashes` table of the library cache (path + size + mtime; kept across cache version bumps). A replay that can't be read keeps the hash the tab was opened with | Hashing reads the whole file, so only replays a session references are hashed, never on the UI thread, and once per file version; a missing replay never loses the hash 4.2 relinks with |
+| 2026-12-08 | **Unsaved changes** = a tab's name, markers, layers, display options, source or event toggles differ from what was saved, or a saved tab was closed. **Frame and speed are saved but don't count**; a tab never saved counts only once it has a name, markers or drawings | Playing or scrubbing a prepared tab, or browsing replays, must not make the app ask "save changes?" on every close |
+| 2026-12-08 | **Opening a session replaces the open tabs** (asking first if anything is unsaved); "Save tab as session…" writes a copy and leaves the open session as it is | One session = one set of tabs and one file, so Save always knows where to write |
+| 2026-12-08 | A tab's display options and switches (2D camera, HUD, side panel, marker actions, binding, captions) are saved in **`ViewState.display`, a JSON map the core doesn't interpret**; unknown keys are kept on save | The app's options change more often than the core model; a file from a newer version keeps its extra keys when an older one saves it |
+| 2026-12-08 | **One recovery file** (`recovery.json` in the app's data folder): written every 30 s while something is unsaved and when the window is asked to close, deleted once nothing is unsaved or the user chose "Don't save". Finding it at start offers the tabs back | A plain "did we exit cleanly" check: the file only exists while there is unsaved work |
 | 2026-12-07 | Step backwards with an **exact seek to frame N−1**, never mpv's `frame-back-step` | `frame-back-step` stalled on 6/30 back-steps in R0b; exact seeks were 100 % exact and fast |
 | 2026-12-08 | Take-over stage A = **TM-CE Lab savestate from `tm_replay`** (MIT; what rwing uses); stage B = **spike a Gecko code + `shouldResync: false`** in our playback user folder before any fork (see [R3](docs/research/R3-takeover.md)) | The exporter exists and works on our fixtures; Dolphin savestates can't move between playback and TM-CE. Playback's overwrites are inputs, plus position/RNG only when resync is on, which the comm file can turn off |
 | 2026-12-07 | **Take-over is staged**: research first, then the simplest working approach (savestate / TM CE), then optionally a patched playback Dolphin | Smooth take-over probably needs C++/ASM changes to Slippi; it shouldn't block the rest of the app |
@@ -617,13 +622,13 @@ Goal: at frame N of a replay, hand control of port X to a real controller with t
 ### 4.1 Session file format + save/load/autosave (requirement 3)
 - **Touches:** `crates/core/src/session/` (schema, migrations, I/O), `crates/app/src/session/`
 - **Do:**
-  - [ ] `SessionFile` (see §4) via serde; `schema_version` plus migrations on `serde_json::Value` from day one.
-  - [ ] Compute a replay's SHA-256 for `ReplayRef` when a session first references it (moved here from 1.2),
+  - [x] `SessionFile` (see §4) via serde; `schema_version` plus migrations on `serde_json::Value` from day one.
+  - [x] Compute a replay's SHA-256 for `ReplayRef` when a session first references it (moved here from 1.2),
         on a background thread; cache it (e.g. a `sha256` column in the indexer's cache, keyed by path + size + mtime).
-  - [ ] Extension `.svrsession` (JSON); Save / Save As / Open; recent sessions list on the Library tab.
-  - [ ] A session holds 1..N tabs; "save just this tab as a session" is also possible.
-  - [ ] Autosave to an app-data recovery file every 30 s and on close; offer recovery after a crash.
-  - [ ] Dirty-state indicator in the tab bar; prompt on close with unsaved changes.
+  - [x] Extension `.svrsession` (JSON); Save / Save As / Open; recent sessions list on the Library tab.
+  - [x] A session holds 1..N tabs; "save just this tab as a session" is also possible.
+  - [x] Autosave to an app-data recovery file every 30 s and on close; offer recovery after a crash.
+  - [x] Dirty-state indicator in the tab bar; prompt on close with unsaved changes.
 - **Done when:** save → restart → open restores every tab exactly (frame, speed, source, markers,
   layers, event toggles); schema round-trip tests pass.
 
@@ -1336,3 +1341,46 @@ _(Append here: gotchas, deviations from the plan, things the next agent must kno
   - The panel is **always shown in the library** (a hint when nothing is selected): when it only appeared on the
     first selection, the filter bar wrapped and the list moved down a row under the pointer, so the second click of
     a double-click could open a different replay.
+- **2026-12-08 · 4.1** — Sessions: save, open, autosave and recovery.
+  - Core: `svr_core::session` (`SCHEMA_VERSION` 1, `migrate` on a `serde_json::Value`, `read`/`write`, atomic
+    `write_atomic`, `with_extension`, `name_from_path`). Additive fields (all `#[serde(default)]`):
+    `ViewerTabState::custom_title`, `ViewState::display` (app-owned map), `SessionFile::active_tab`. A file from a
+    newer schema is refused (`SessionError::TooNew`), never half-read. `the_written_json_is_stable` lists the v1
+    keys: renaming one needs a migration block in `migrate`.
+  - Hashes: `svr_indexer::hash` (`sha256_hex`, `Hasher::replay_ref`), cached in memory and in the library cache's
+    new `hashes` table (`Cache::open_shared` opens it next to the indexer without the indexer's delete-and-recreate
+    fallback; both connections have a 5 s busy timeout).
+  - App: `session/state.rs` (pure: `TabDisplay` ⇄ the `display` map, `unsaved`, `tabs_closed`),
+    `session/worker.rs` (the `sessions` thread: save with hashes, load, recovery file, recent list in
+    `recent-sessions.json`, both in the data folder), `session/manager.rs` (`Sessions`: the Session menu in the top
+    bar, Ctrl+S / Ctrl+Shift+S / Ctrl+O, the Library's "Sessions" section, the Save / Don't save / Cancel prompt,
+    the recovery prompt, autosave, window title "• name – slippi-vod-review"), `session/tests.rs` (end to end with
+    the real worker and files: save → restart → open restores every tab exactly; recovery; prompts).
+  - `ViewerTab` (outside `Touches`, `viewer/tab/saved.rs`): `state()` / `from_state()`, `uuid()` (the tab's id in
+    session files; a duplicate gets a new one), `is_unsaved()`, `mark_saved()`, `forget_saved()`. The saved speed is
+    applied when the replay finishes loading. `Overlay::set_layers` and `Markers::from_list` (new markers are
+    numbered after the highest "Marker N") are the only changes there.
+  - `OpenTabs` (outside `Touches`): `session_tabs`, `replace`, `mark_saved`, `any_unsaved`; the tab bar shows a dot
+    instead of the cross on unsaved tabs, closing one (or "Close other tabs" over unsaved ones) asks first, and its
+    menu has "Save tab as session…" (`show_bar` now returns `TabRequest`s for the app).
+  - `--session <file>` opens a session at start. `--screenshot` runs use a throwaway data folder, so they never show
+    or touch the real recovery file.
+  - **For 4.2:** check `ReplayRef`s in `Sessions::on_reply` (`Reply::Loaded`) before `OpenTabs::replace`, or in the
+    worker's `Request::Load`. The worker's `fill_hashes` is where paths could be made relative to the session file
+    when writing (and `session::read`'s caller where they're resolved). A tab whose replay is missing already keeps
+    its hash and size (`TabSession::replay`) and shows the reader's error.
+  - **For 5.2 / 6.4:** `enabled_event_types` is kept per tab (`TabSession::event_types`) and saved as it was read;
+    5.2 should read and write it there. The source is always saved as `TwoD`; 6.4 should save the real one. Both
+    already count as unsaved changes when they differ from the saved tab.
+  - Known limit: two copies of the app running at once share one recovery file and recent list.
+  - Test gotcha: egui can run a frame's closure twice (a discarded sizing pass, e.g. after a tab closes). Commands
+    handed to a test frame must be taken once, as the app does with `pending_keys` (see `session/tests.rs`);
+    otherwise Ctrl+W closes two tabs.
+  - Checked in the real app (Xvfb, release build, a hand-written session of two fixtures): `--session` restores the
+    name, frame, speed, follow camera, marker and drawing layer; M adds "Marker 2" and shows the dot and "•" in the
+    menu and window title; Ctrl+S writes hashes and sizes and clears the dot; after a change, 30 s and `kill -9`, the
+    next start offers the tabs back and Recover restores them (unsaved, in the same session); "New session" with
+    unsaved changes asks, Save writes and clears the recovery file; a Recent entry in the Library opens it; a
+    WM_DELETE_WINDOW close with unsaved changes is held back with the prompt and "Don't save" quits and leaves no
+    recovery file. The file dialogs (Save As, Open, Save tab as session) weren't tried: Xvfb has no portal; the
+    tests save and open without them.
