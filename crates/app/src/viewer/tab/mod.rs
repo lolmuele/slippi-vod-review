@@ -13,6 +13,7 @@
 pub mod transport;
 
 use crate::app::keybinds::{CommandId, Keymap};
+use crate::viewer::markers::{self, Markers, ui::MarkerAction};
 use crate::viewer::overlay::{self, Overlay};
 use crate::viewer::playback::PlaybackController;
 use crate::viewer::sources::twod::camera::CameraMode;
@@ -42,6 +43,9 @@ pub struct ViewerTab {
     custom_title: Option<String>,
     /// Drawings over the viewport, and draw mode.
     overlay: Overlay,
+    markers: Markers,
+    /// The marker whose editor window is open.
+    editing_marker: Option<uuid::Uuid>,
 }
 
 /// Behind the letterbox bars of the viewport box.
@@ -65,6 +69,8 @@ impl ViewerTab {
             tracks: Vec::new(),
             custom_title: None,
             overlay: Overlay::new(id.with("overlay")),
+            markers: Markers::default(),
+            editing_marker: None,
         }
     }
 
@@ -81,6 +87,7 @@ impl ViewerTab {
         copy.side_panel = self.side_panel;
         copy.custom_title = self.custom_title.clone();
         copy.overlay = self.overlay.duplicate(copy.overlay.id());
+        copy.markers = self.markers.clone();
         copy
     }
 
@@ -144,6 +151,7 @@ impl ViewerTab {
                     self.set_track(track);
                 }
             }
+            self.set_track(self.markers.track());
         }
     }
 
@@ -169,7 +177,6 @@ impl ViewerTab {
     }
 
     /// Add a timeline track, or replace the one with the same id (markers 3.3, events 5.2).
-    #[allow(dead_code)] // first caller: 3.3
     pub fn set_track(&mut self, track: Track) {
         match self.tracks.iter_mut().find(|t| t.id == track.id) {
             Some(t) => *t = track,
@@ -212,18 +219,27 @@ impl ViewerTab {
         for &cmd in commands {
             if cmd == CommandId::Back && self.overlay.draw_mode() {
                 self.overlay.set_draw_mode(false); // Esc leaves draw mode before fullscreen
-            } else if !self.overlay.command(cmd) {
+            } else if !self.overlay.command(cmd) && !self.marker_command(cmd, &mut actions) {
                 actions.extend(transport::for_command(cmd));
             }
         }
+        let mut marker_actions = Vec::new();
 
         if !fullscreen {
             let side = egui::Panel::right(self.id.with("side"))
                 .resizable(true)
                 .default_size(270.0)
                 .min_size(200.0);
+            let list_id = self.id.with("markers");
+            let add_key = keys.label(CommandId::AddMarker);
             side.show_collapsible(ui, &mut self.side_panel, |ui| {
-                egui::ScrollArea::vertical().show(ui, |ui| side_panel(ui, &mut self.source));
+                egui::ScrollArea::vertical().show(ui, |ui| {
+                    side_panel(ui, &mut self.source);
+                    ui.separator();
+                    ui.heading("Markers");
+                    marker_actions.extend(markers::ui::list(ui, list_id, &self.markers, add_key.as_deref()));
+                    placeholders(ui);
+                });
             });
         }
 
@@ -259,12 +275,42 @@ impl ViewerTab {
             {
                 match a {
                     TimelineAction::Seek(f) => actions.push(TransportAction::Seek(f)),
-                    // Markers and events (3.3, 5.3) react to their items here.
-                    TimelineAction::ItemClicked { .. } => {}
+                    TimelineAction::ItemDoubleClicked { track, index } if track == markers::TRACK_ID => {
+                        if let Some(m) = self.markers.at_index(index) {
+                            marker_actions.push(MarkerAction::Edit(m.id));
+                        }
+                    }
+                    TimelineAction::ItemMoved { track, index, to } if track == markers::TRACK_ID => {
+                        if let (Some(m), Some(s)) = (self.markers.at_index(index), state.as_ref()) {
+                            let id = m.id;
+                            self.markers.move_to(id, to, s.first_frame, s.last_frame);
+                        }
+                    }
+                    // Events (5.3) react to their items here; clicks already seek.
+                    _ => {}
                 }
             }
             ui.add_space(2.0);
         });
+
+        marker_actions.extend(markers::ui::editor(
+            &ctx,
+            self.id.with("marker-editor"),
+            &mut self.markers,
+            &mut self.editing_marker,
+        ));
+        for a in marker_actions {
+            match a {
+                MarkerAction::Jump(f) => actions.push(TransportAction::Seek(f)),
+                MarkerAction::Edit(id) => self.editing_marker = Some(id),
+                MarkerAction::Delete(id) => {
+                    self.markers.remove(id);
+                }
+            }
+        }
+        if self.playback.is_some() {
+            self.set_track(self.markers.track());
+        }
 
         self.run(&ctx, actions);
         if let Some(pb) = &mut self.playback {
@@ -304,6 +350,31 @@ impl ViewerTab {
             self.run(&ctx, clicks);
             ctx.request_repaint();
         }
+    }
+
+    /// Handle a marker key: `M` adds a marker at the current frame, `N` / `Shift+N` jump to the
+    /// next / previous one. Returns whether `cmd` was one of them.
+    fn marker_command(&mut self, cmd: CommandId, actions: &mut Vec<TransportAction>) -> bool {
+        let Some(frame) = self.playback.as_ref().map(PlaybackController::frame) else {
+            return matches!(
+                cmd,
+                CommandId::AddMarker | CommandId::NextMarker | CommandId::PreviousMarker
+            );
+        };
+        match cmd {
+            CommandId::AddMarker => {
+                self.markers.add(frame);
+                self.set_track(self.markers.track());
+            }
+            CommandId::NextMarker => {
+                actions.extend(self.markers.next_after(frame).map(TransportAction::Seek))
+            }
+            CommandId::PreviousMarker => {
+                actions.extend(self.markers.previous_before(frame).map(TransportAction::Seek));
+            }
+            _ => return false,
+        }
+        true
     }
 
     fn run(&mut self, ctx: &egui::Context, actions: Vec<TransportAction>) {
@@ -422,9 +493,11 @@ fn side_panel(ui: &mut Ui, source: &mut TwoDSource) {
     ui.checkbox(&mut o.show_hud, "HUD (percent, stocks, frame)");
     ui.checkbox(&mut o.show_action_names, "Action names");
     ui.checkbox(&mut o.show_items, "Items and projectiles");
+}
 
+/// Side-panel sections that later steps fill.
+fn placeholders(ui: &mut Ui) {
     for (title, text) in [
-        ("Markers", "Markers on the timeline come in a later version."),
         (
             "Layers",
             "Drawing layers come in a later version; for now a tab's drawings are shown on every frame.",
@@ -725,7 +798,7 @@ mod tests {
     fn timeline_shows_stock_losses_and_seeks() {
         let mut h = Harness::new(fixture("ko-ps-roy-puff-v3.19.1.slp"));
         let ids: Vec<_> = h.tab.tracks.iter().map(|t| t.id.as_str()).collect();
-        assert_eq!(ids, ["stocks.p1", "stocks.p2"]);
+        assert_eq!(ids, ["stocks.p1", "stocks.p2", markers::TRACK_ID]);
         let pb = h.tab.playback.as_ref().unwrap();
         let (first, last) = (pb.first_frame(), pb.last_frame());
         let scrub = h
@@ -828,6 +901,154 @@ mod tests {
         h.frame(vec![key(egui::Key::Z, Modifiers::COMMAND)]);
         assert!(h.tab.overlay.shapes().is_empty());
         assert_eq!(copy.overlay.shapes().len(), 1, "the copy has its own drawings");
+    }
+
+    /// Seek like a key would, then let the tab draw it.
+    fn seek(h: &mut Harness, f: Frame) {
+        h.tab.run(&h.ctx.clone(), vec![TransportAction::Seek(f)]);
+        h.frame(Vec::new());
+        assert_eq!(h.frame_no(), f);
+    }
+
+    fn marker_frames(h: &Harness) -> Vec<Frame> {
+        let m = &h.tab.markers;
+        m.sorted().into_iter().map(|i| m.all()[i].frame).collect()
+    }
+
+    fn scrub_rect(h: &Harness) -> Rect {
+        h.ctx
+            .read_response(h.tab.id.with("timeline").with("scrub"))
+            .expect("timeline")
+            .rect
+    }
+
+    /// Where frame `f` of the markers' row is on screen (the timeline is zoomed out).
+    fn marker_pos(h: &Harness, f: Frame) -> Pos2 {
+        let pb = h.tab.playback.as_ref().unwrap();
+        let (first, last) = (pb.first_frame(), pb.last_frame());
+        let scrub = scrub_rect(h);
+        let row = h
+            .tab
+            .tracks
+            .iter()
+            .position(|t| t.id == markers::TRACK_ID)
+            .unwrap();
+        pos2(
+            scrub.left() + (f - first) as f32 / (last - first) as f32 * scrub.width(),
+            scrub.top() + timeline::RULER_H + (row as f32 + 0.5) * timeline::ROW_H,
+        )
+    }
+
+    #[test]
+    fn m_adds_markers_and_n_jumps_between_them() {
+        let mut h = Harness::new(fixture("ko-ps-roy-puff-v3.19.1.slp"));
+        let m = |h: &mut Harness, mods| h.frame(vec![key(egui::Key::M, mods)]);
+        for f in [400, 100, -50] {
+            seek(&mut h, f);
+            m(&mut h, Modifiers::NONE);
+        }
+        m(&mut h, Modifiers::NONE); // again on -50: no second marker there
+        assert_eq!(marker_frames(&h), [-50, 100, 400]);
+        let track = h.tab.tracks.iter().find(|t| t.id == markers::TRACK_ID).unwrap();
+        assert_eq!(track.items.len(), 3);
+
+        seek(&mut h, 0);
+        let n = |h: &mut Harness, mods| {
+            h.frame(vec![key(egui::Key::N, mods)]);
+            h.frame_no()
+        };
+        assert_eq!(n(&mut h, Modifiers::NONE), 100);
+        assert_eq!(n(&mut h, Modifiers::NONE), 400);
+        assert_eq!(n(&mut h, Modifiers::NONE), 400, "no marker after the last");
+        assert_eq!(n(&mut h, Modifiers::SHIFT), 100);
+        assert_eq!(n(&mut h, Modifiers::SHIFT), -50);
+        assert_eq!(n(&mut h, Modifiers::SHIFT), -50, "no marker before the first");
+    }
+
+    #[test]
+    fn markers_on_the_timeline_jump_move_and_open_the_editor() {
+        let mut h = Harness::new(fixture("ko-ps-roy-puff-v3.19.1.slp"));
+        seek(&mut h, 1000);
+        h.frame(vec![key(egui::Key::M, Modifiers::NONE)]);
+        h.frame(Vec::new());
+        seek(&mut h, 0);
+
+        // Click: jump to it.
+        h.click_at(marker_pos(&h, 1000));
+        assert_eq!(h.frame_no(), 1000);
+
+        // Drag it to frame ~2000: it moves there and the view follows it.
+        let from = marker_pos(&h, 1000);
+        let to = marker_pos(&h, 2000);
+        let button = |pos, pressed| Event::PointerButton {
+            pos,
+            button: PointerButton::Primary,
+            pressed,
+            modifiers: Modifiers::NONE,
+        };
+        h.frame(vec![Event::PointerMoved(from)]);
+        h.frame(vec![button(from, true)]);
+        for k in 1..=10 {
+            let x = from.x + (to.x - from.x) * k as f32 / 10.0;
+            h.frame(vec![Event::PointerMoved(pos2(x, from.y))]);
+        }
+        h.frame(vec![button(to, false)]);
+        h.time += 1.0;
+        h.frame(vec![Event::PointerGone]);
+        let moved = marker_frames(&h)[0];
+        assert!((moved - 2000).abs() <= 3, "moved to {moved}");
+        assert_eq!(h.frame_no(), moved, "the view shows the marker's new frame");
+        assert_eq!(h.tab.markers.all().len(), 1, "moved, not copied");
+
+        // Double-click: the editor opens; a label typed there shows on the timeline.
+        let at = marker_pos(&h, moved);
+        h.frame(vec![Event::PointerMoved(at)]);
+        h.frame(vec![button(at, true), button(at, false)]);
+        h.frame(vec![button(at, true), button(at, false)]);
+        let id = h.tab.markers.all()[0].id;
+        assert_eq!(h.tab.editing_marker, Some(id));
+        h.tab.markers.get_mut(id).unwrap().label = "Missed tech chase".into();
+        h.frame(Vec::new());
+        let track = h.tab.tracks.iter().find(|t| t.id == markers::TRACK_ID).unwrap();
+        assert_eq!(track.items[0].label.as_deref(), Some("Missed tech chase"));
+    }
+
+    #[test]
+    fn side_panel_lists_jumps_and_deletes() {
+        let mut h = Harness::new(fixture("ko-ps-roy-puff-v3.19.1.slp"));
+        for f in [600, 300] {
+            seek(&mut h, f);
+            h.frame(vec![key(egui::Key::M, Modifiers::NONE)]);
+        }
+        h.frame(Vec::new());
+        let list = h.tab.id.with("markers");
+        let rect = |h: &Harness, f: Frame, what: &str| {
+            let m = h.tab.markers.all().iter().find(|m| m.frame == f).unwrap();
+            let key = markers::ui::row_id(list, m.id, what);
+            h.ctx.data(|d| d.get_temp::<Rect>(key)).expect("row button")
+        };
+        // Sorted by frame: 300 above 600.
+        assert!(rect(&h, 300, "jump").top() < rect(&h, 600, "jump").top());
+        seek(&mut h, 0);
+        let r = rect(&h, 600, "jump");
+        h.click_at(r.center());
+        assert_eq!(h.frame_no(), 600);
+        let r = rect(&h, 300, "edit");
+        h.click_at(r.center());
+        assert!(h.tab.editing_marker.is_some());
+        let r = rect(&h, 300, "delete");
+        h.click_at(r.center());
+        assert_eq!(marker_frames(&h), [600]);
+        assert_eq!(h.tab.editing_marker, None, "the deleted marker's editor closed");
+    }
+
+    #[test]
+    fn duplicate_copies_markers() {
+        let mut h = Harness::new(fixture("ko-ps-roy-puff-v3.19.1.slp"));
+        seek(&mut h, 200);
+        h.frame(vec![key(egui::Key::M, Modifiers::NONE)]);
+        let copy = h.tab.duplicate(&h.ctx);
+        assert_eq!(copy.markers, h.tab.markers);
     }
 
     #[test]
