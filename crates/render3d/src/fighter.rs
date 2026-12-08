@@ -9,7 +9,7 @@
 //! hides the others; every low-detail mesh is hidden). melee-3d-viewer's handling is not used.
 
 use crate::LoadError;
-use crate::anim::Srt;
+use crate::anim::{AnimationFile, Srt};
 use crate::hsd::archive::{Archive, HsdError, Result};
 use crate::hsd::scene::{JointTree, load_joint};
 use crate::iso::GameFiles;
@@ -158,6 +158,15 @@ impl FighterData {
         })
     }
 
+    /// The model scale from the common attributes (`SBM_FighterData` +0 →
+    /// `SBM_CommonFighterAttributes` +0x8C, as HSDLib describes them); `None` when absent or absurd.
+    pub fn model_scale(&self) -> Option<f32> {
+        let a = &self.archive;
+        let attrs = a.ptr(self.root).ok()??;
+        let s = a.f32(attrs.checked_add(0x8c)?).ok()?;
+        (s.is_finite() && s > 0.0 && s < 100.0).then_some(s)
+    }
+
     /// The mesh visibility tables of costume `costume` (0 is the `Nr` model), `None` when the
     /// file has none for it.
     pub fn visibility(&self, costume: usize) -> Result<Option<Visibility>> {
@@ -242,6 +251,127 @@ impl FighterData {
             out.push(dobjs);
         }
         Ok(out)
+    }
+}
+
+/// A fighter's file code (`Fx` in `PlFxNr.dat`) by external character id (the replay's
+/// character ids, in the Slippi spec's order). The Ice Climbers' follower (Nana) is [`NANA`].
+pub fn character_code(external: u8) -> Option<&'static str> {
+    const CODES: [&str; 26] = [
+        "Ca", "Dk", "Fx", "Gw", "Kb", "Kp", "Lk", "Lg", "Mr", "Ms", "Mt", "Ns", "Pe", "Pk", "Pp", "Pr", "Ss",
+        "Ys", "Zd", "Sk", "Fc", "Cl", "Dr", "Fe", "Pc", "Gn",
+    ];
+    CODES.get(usize::from(external)).copied()
+}
+
+/// Nana's file code.
+pub const NANA: &str = "Nn";
+
+/// One fighter ready to pose: model (default colours), visible meshes decoded once, animations.
+#[derive(Clone, Debug)]
+pub struct FighterAssets {
+    pub code: String,
+    pub model: FighterModel,
+    pub prepared: PreparedModel,
+    pub textures: Textures,
+    pub anims: AnimationFile,
+    /// The data file's model scale (`SBM_CommonFighterAttributes` +0x8C, as HSDLib names it).
+    pub scale: f32,
+}
+
+/// How a fighter was posed for one frame.
+#[derive(Clone, Debug)]
+pub struct Posed {
+    pub meshes: Vec<WorldMesh>,
+    /// The animation used and the frame of it, `None` for the bind pose.
+    pub animation: Option<(String, f32)>,
+    /// False when the action state had no animation and a fallback was used.
+    pub matched: bool,
+}
+
+impl FighterAssets {
+    /// Load `PlXxNr.dat`, `PlXx.dat` and `PlXxAJ.dat` for file code `code` (Nana also takes
+    /// Popo's animations, after her own).
+    pub fn load(files: &mut GameFiles, code: &str) -> std::result::Result<FighterAssets, LoadError> {
+        let model_name = format!("Pl{code}Nr.dat");
+        let data_name = format!("Pl{code}.dat");
+        let aj_name = format!("Pl{code}AJ.dat");
+        let model = FighterModel::load(files, &model_name)?;
+        let data = FighterData::load(files, &data_name)?;
+        let damaged = |file: &str| {
+            let file = file.to_owned();
+            move |source| LoadError::Damaged { file, source }
+        };
+        let hidden = data
+            .visibility(0)
+            .map_err(damaged(&data_name))?
+            .map(|v| v.hidden())
+            .unwrap_or_default();
+        let scale = data.model_scale().unwrap_or(1.0);
+        let aj = files.read(&aj_name).map_err(|e| LoadError::read(&aj_name, e))?;
+        let mut anims = AnimationFile::parse(&aj);
+        if code == NANA {
+            // Nana's own file has only her special moves; the rest are Popo's
+            let popo = "PlPpAJ.dat";
+            let more = files.read(popo).map_err(|e| LoadError::read(popo, e))?;
+            let more = AnimationFile::parse(&more);
+            anims.animations.extend(more.animations);
+            anims.damaged += more.damaged;
+        }
+        if anims.animations.is_empty() {
+            return Err(LoadError::Damaged {
+                file: aj_name,
+                source: HsdError::NotAnArchive("no animations in it".into()),
+            });
+        }
+        let mut textures = Textures::default();
+        let prepared = model
+            .prepare(&hidden, &mut textures)
+            .map_err(damaged(&model_name))?;
+        Ok(FighterAssets {
+            code: code.to_owned(),
+            model,
+            prepared,
+            textures,
+            anims,
+            scale,
+        })
+    }
+
+    /// The fighter in action state `state`, `frame` frames into it (the replay's state age),
+    /// placed by `place`. A state without a matching animation takes the Fall state's animation
+    /// in the air and the Wait state's on the ground (looping), else the bind pose.
+    pub fn pose(&self, state: u16, frame: f32, airborne: bool, place: Mat4) -> Posed {
+        let matched = crate::actions::animation_for(&self.anims, state);
+        let anim = matched.or_else(|| {
+            // the animation of the Fall (29) or Wait (14) state, as matched by name
+            let air = airborne
+                .then(|| crate::actions::animation_for(&self.anims, 29))
+                .flatten();
+            air.or_else(|| crate::actions::animation_for(&self.anims, 14))
+        });
+        let place = place * Mat4::from_scale(glam::Vec3::splat(self.scale));
+        match anim {
+            Some(a) => {
+                let len = a.tree.frame_count;
+                let f = if frame.is_finite() { frame.max(0.0) } else { 0.0 };
+                // past the end: loop (wait, run and other looping states keep counting)
+                let f = if len > 0.0 && f > len { f % len } else { f };
+                let srt = a.tree.pose(&self.model.tree, f);
+                Posed {
+                    meshes: self.model.posed(&self.prepared, &srt, place),
+                    animation: Some((a.name.clone(), f)),
+                    matched: matched.is_some(),
+                }
+            }
+            None => Posed {
+                meshes: self
+                    .prepared
+                    .pose(&self.model.tree, &bind_pose(&self.model.tree, place)),
+                animation: None,
+                matched: false,
+            },
+        }
     }
 }
 
@@ -376,6 +506,17 @@ mod tests {
                 tex.images.len()
             );
             assert!(m.tree.joints.len() > 20 && !meshes.is_empty());
+        }
+        for code in ["Fx", "Pr", "Pp", NANA, "Kb", "Sk"] {
+            let f = FighterAssets::load(&mut files, code).unwrap();
+            let p = f.pose(20, 5.0, false, Mat4::IDENTITY);
+            assert!(p.meshes.iter().all(|w| w.pos.iter().all(|v| v.is_finite())));
+            eprintln!(
+                "{code}: scale {}, Dash -> {:?}, matched {}",
+                f.scale, p.animation, p.matched
+            );
+            let p = f.pose(400, 5.0, true, Mat4::IDENTITY);
+            assert!(!p.matched);
         }
     }
 }

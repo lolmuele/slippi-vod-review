@@ -142,6 +142,7 @@ impl eframe::App for App {
                     view_proj: self.camera.view_projection(aspect),
                     light: Vec3::new(0.3, 0.7, 0.6),
                     clear: Some([0.08, 0.09, 0.12, 1.0]),
+                    clear_depth: true,
                 };
                 let mut label = self.title.clone();
                 if let Some(a) = &self.animated {

@@ -2909,6 +2909,7 @@ dependencies = [
  "glam",
  "glow",
  "svr-render3d",
+ "svr-replay",
 ]
 
 [[package]]

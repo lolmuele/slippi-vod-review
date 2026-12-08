@@ -13,6 +13,19 @@ use crate::model::{Textures, WorldMesh, world_meshes};
 use crate::pose::bind_pose;
 use glam::{Mat4, Vec3};
 
+/// The stage file of a (legal) stage id, as replays number stages.
+pub fn stage_file(stage: u16) -> Option<&'static str> {
+    Some(match stage {
+        2 => "GrIz.dat",
+        3 => "GrPs.dat",
+        8 => "GrSt.dat",
+        28 => "GrOp.dat",
+        31 => "GrNBa.dat",
+        32 => "GrNLa.dat",
+        _ => return None,
+    })
+}
+
 /// Bytes per `map_head` part entry.
 const PART_SIZE: u32 = 0x34;
 /// More parts than this is a damaged file (real stages have at most a few dozen).

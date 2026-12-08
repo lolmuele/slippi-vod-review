@@ -88,8 +88,10 @@ pub struct Frame {
     pub view_proj: Mat4,
     /// Towards the light, world space.
     pub light: Vec3,
-    /// Clear the viewport to this colour first (and always clear depth).
+    /// Clear the viewport to this colour first.
     pub clear: Option<[f32; 4]>,
+    /// Clear the depth buffer first (off to draw more renderers into the same picture).
+    pub clear_depth: bool,
 }
 
 /// Meshes uploaded to one GL context. Call [`StageRenderer::destroy`] on that context when done.
@@ -212,9 +214,11 @@ impl StageRenderer {
                 gl.clear_color(r, g, b, a);
                 gl.clear(glow::COLOR_BUFFER_BIT);
             }
-            gl.clear_depth_f32(1.0);
             gl.depth_mask(true);
-            gl.clear(glow::DEPTH_BUFFER_BIT);
+            if frame.clear_depth {
+                gl.clear_depth_f32(1.0);
+                gl.clear(glow::DEPTH_BUFFER_BIT);
+            }
             gl.enable(glow::DEPTH_TEST);
             gl.depth_func(glow::LEQUAL);
             // GX winds front faces clockwise

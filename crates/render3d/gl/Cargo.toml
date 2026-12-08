@@ -14,6 +14,7 @@ glam.workspace = true
 
 [dev-dependencies]
 eframe.workspace = true
+svr-replay.workspace = true
 
 [lints]
 workspace = true

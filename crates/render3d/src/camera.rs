@@ -99,6 +99,40 @@ impl Bounds {
     }
 }
 
+/// What a camera that follows the fighters looks at: each frame's box around the fighters'
+/// positions (`[x, y]`, at least [`FOLLOW_MIN`] big, a margin around them), averaged over the
+/// frames given (the caller passes the last few, so the camera moves smoothly and stays a pure
+/// function of the frame). `None` when no frame has a fighter.
+pub fn follow<'a>(frames: impl IntoIterator<Item = &'a [[f32; 2]]>) -> Option<Bounds> {
+    let (mut sum_min, mut sum_max, mut n) = (Vec3::ZERO, Vec3::ZERO, 0.0f32);
+    for f in frames {
+        let pts = f.iter().filter(|p| p[0].is_finite() && p[1].is_finite());
+        let (mut lo, mut hi) = (Vec3::splat(f32::INFINITY), Vec3::splat(f32::NEG_INFINITY));
+        for p in pts {
+            lo = lo.min(Vec3::new(p[0], p[1], 0.0));
+            hi = hi.max(Vec3::new(p[0], p[1], 0.0));
+        }
+        if !lo.is_finite() {
+            continue;
+        }
+        // fighters stand on their position: the box reaches up from it
+        let (lo, hi) = (lo - FOLLOW_MARGIN, hi + FOLLOW_MARGIN + Vec3::new(0.0, 10.0, 0.0));
+        let c = (lo + hi) * 0.5;
+        let half = ((hi - lo) * 0.5).max(FOLLOW_MIN * 0.5);
+        sum_min += c - half;
+        sum_max += c + half;
+        n += 1.0;
+    }
+    (n > 0.0).then(|| Bounds {
+        min: sum_min / n,
+        max: sum_max / n,
+    })
+}
+
+/// The smallest box [`follow`] frames, and the margin around the fighters (world units).
+pub const FOLLOW_MIN: Vec3 = Vec3::new(60.0, 34.0, 20.0);
+pub const FOLLOW_MARGIN: Vec3 = Vec3::new(12.0, 8.0, 10.0);
+
 /// A camera turning around a target. Melee's world is y up, and its stages face +z.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Camera {
@@ -315,5 +349,22 @@ mod tests {
         c.zoom(f32::NAN);
         c.zoom(-1.0);
         assert!(c.distance > 0.0);
+    }
+
+    #[test]
+    fn follow_boxes_the_fighters_and_averages_frames() {
+        assert_eq!(follow([&[][..]]), None);
+        let one = follow([&[[0.0, 0.0], [100.0, 20.0]][..]]).unwrap();
+        assert!(one.min.x <= -12.0 && one.max.x >= 112.0);
+        assert!(one.min.y <= -8.0 && one.max.y >= 38.0);
+        // close together: the minimum size, centred on them
+        let near = follow([&[[10.0, 0.0], [12.0, 0.0]][..]]).unwrap();
+        assert!((near.size().x - FOLLOW_MIN.x).abs() < 1e-4);
+        assert!((near.center().x - 11.0).abs() < 1e-4);
+        // two frames: the average of their boxes
+        let a = [[0.0, 0.0]];
+        let b = [[40.0, 0.0]];
+        let avg = follow([&a[..], &b[..]]).unwrap();
+        assert!((avg.center().x - 20.0).abs() < 1e-4);
     }
 }

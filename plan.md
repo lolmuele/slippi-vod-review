@@ -1426,3 +1426,26 @@ _(Append here: gotchas, deviations from the plan, things the next agent must kno
     `StageRenderer::update_vertices` (CPU skinning; vertex buffers re-filled each frame).
   - `stage_view PlFxNr.dat --anim Wait1` (or `Dash`) loops it; `--delay <ms>` times the screenshot. Checked on Wait1 and
     Dash (screenshots outside the repo).
+- **2026-12-08 · 6.6 milestone 6/7 stepping stone (done)** — a replay in 3D, dev example.
+  - `actions.rs`: `ACTION_NAMES` (0–340, the Slippi spec's sheet as Slippi Lab's MIT `actionNameById` has them;
+    credited in `THIRD_PARTY_NOTICES`), `animation_for(anims, state)` = same name, or name + `1` (`Wait` → `Wait1`).
+    Nothing else: no aliases, no decomp tables.
+  - **Unmapped common states** (Fox, Falco, Marth, Puff, Falcon, Sheik checked by `unmapped_states_when_available`,
+    173–187 of 341 each): the deaths/respawn (0–13), `KneeBend` (jumpsquat), `LandingFallSpecial`, `RunDirect`,
+    `Attack13`, the `AttackS4*` angles (the files have `AttackS4` only) and for some `AttackS3*`/`Attack100*`,
+    `GuardSetOff` (shield stun), `GuardReflect`, `Escape` (spot dodge), `DownSpot{U,D}`, `CatchPull`, `CatchDashPull`,
+    `CaptureNeck/Foot`, `ReboundStop`, `Thrown*` (the throws' victims: those animations are in the thrower's file),
+    `AppealR/L`, all item-specific states, and every character-specific state (341+). They fall back to the Wait
+    state's animation (the Fall state's in the air). Each would need a game-logic rule, so they wait for the owner.
+  - `fighter.rs`: `character_code(external id)`, `NANA` (`PlNn*`; her own AJ file only has specials, so Popo's
+    animations are appended), `FighterAssets::load(files, code)` (model, data, AJ, prepared meshes, model scale from
+    the common attributes +0x8C as HSDLib names it), `FighterAssets::pose(state, frame, airborne, place)`.
+  - `stage::stage_file(id)` for the six legal stages; `camera::follow(frames)` (fighters' box, averaged over the last
+    20 frames, so the camera is a pure function of the frame); `Frame::clear_depth` so several renderers share a picture.
+  - `examples/replay_view.rs` (svr-render3d-gl): reads the `.slp` through `svr-replay`, draws stage + every character
+    (Nana too), pose per frame from position, facing, action state, state age − 1 (looping past the end); play/pause,
+    frame slider, drag/scroll. `SVR_MELEE_ISO=… cargo run -p svr-render3d-gl --example replay_view -- <replay.slp>`.
+    Checked on `test/fixtures/lras-fod-fox-puff-v3.19.0.slp` (screenshots outside the repo).
+  - Rough edges: Puff's jumps are character-specific states (bind-pose-ish Wait); no root motion handling (TransN);
+    the camera's pitch shows a lot of FoD's floor; stage parts all drawn (FoD trees in front); no items, effects,
+    stage animation, colours (costume 0 only), shield bubble, hitlag shake.
