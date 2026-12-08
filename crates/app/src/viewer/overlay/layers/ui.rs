@@ -79,48 +79,7 @@ pub fn panel(
         let active = state.active == Some(layer.id);
         let now = shown(layer, state.scene);
         ui.horizontal(|ui| {
-            let mut on = !layer.hidden;
-            let eye = ui.checkbox(&mut on, "");
-            remember(ui, row_id(id, layer.id, "eye"), &eye);
-            if eye.on_hover_text("Show or hide this layer").changed() {
-                out.push(LayerAction::SetHidden(layer.id, !on));
-            }
-            match renaming {
-                Some((rid, text)) if *rid == layer.id => {
-                    let r = ui.add(egui::TextEdit::singleline(text).desired_width(140.0));
-                    if !r.has_focus() && !r.lost_focus() && !r.gained_focus() {
-                        r.request_focus();
-                    }
-                    if r.lost_focus() {
-                        let escape = ui.input(|i| i.key_pressed(egui::Key::Escape));
-                        if !escape && !text.trim().is_empty() {
-                            out.push(LayerAction::Rename(layer.id, text.trim().to_string()));
-                        }
-                        *renaming = None;
-                    }
-                }
-                _ => {
-                    let mut name = RichText::new(&layer.name);
-                    if !now {
-                        name = name.weak();
-                    }
-                    let r = ui.selectable_label(active, name);
-                    remember(ui, row_id(id, layer.id, "name"), &r);
-                    let hover = format!(
-                        "{} ({} shape{}). {}. Click to draw into it, double-click to rename.",
-                        if now { "Shown now" } else { "Not shown now" },
-                        layer.shapes.len(),
-                        if layer.shapes.len() == 1 { "" } else { "s" },
-                        rule_text(&layer.visibility, state.scene.markers)
-                    );
-                    let r = r.on_hover_text(hover);
-                    if r.double_clicked() {
-                        *renaming = Some((layer.id, layer.name.clone()));
-                    } else if r.clicked() {
-                        out.push(LayerAction::Select(layer.id));
-                    }
-                }
-            }
+            // Buttons first (right to left), so a long name is cut short instead of covering them.
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 let del = ui.small_button("×");
                 remember(ui, row_id(id, layer.id, "delete"), &del);
@@ -137,6 +96,52 @@ pub fn panel(
                 if up.on_hover_text("Move up (over the others)").clicked() {
                     out.push(LayerAction::Raise(layer.id));
                 }
+                ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                    ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Truncate);
+                    let mut on = !layer.hidden;
+                    let eye = ui.checkbox(&mut on, "");
+                    remember(ui, row_id(id, layer.id, "eye"), &eye);
+                    if eye.on_hover_text("Show or hide this layer").changed() {
+                        out.push(LayerAction::SetHidden(layer.id, !on));
+                    }
+                    match renaming {
+                        Some((rid, text)) if *rid == layer.id => {
+                            let r = ui.add(egui::TextEdit::singleline(text).desired_width(140.0));
+                            if !r.has_focus() && !r.lost_focus() && !r.gained_focus() {
+                                r.request_focus();
+                            }
+                            if r.lost_focus() {
+                                let escape = ui.input(|i| i.key_pressed(egui::Key::Escape));
+                                if !escape && !text.trim().is_empty() {
+                                    out.push(LayerAction::Rename(layer.id, text.trim().to_string()));
+                                }
+                                *renaming = None;
+                            }
+                        }
+                        _ => {
+                            let mut name = RichText::new(&layer.name);
+                            if !now {
+                                name = name.weak();
+                            }
+                            let r = ui.selectable_label(active, name);
+                            remember(ui, row_id(id, layer.id, "name"), &r);
+                            let hover = format!(
+                                "{}\n{} ({} shape{}). {}. Click to draw into it, double-click to rename.",
+                                layer.name,
+                                if now { "Shown now" } else { "Not shown now" },
+                                layer.shapes.len(),
+                                if layer.shapes.len() == 1 { "" } else { "s" },
+                                rule_text(&layer.visibility, state.scene.markers)
+                            );
+                            let r = r.on_hover_text(hover);
+                            if r.double_clicked() {
+                                *renaming = Some((layer.id, layer.name.clone()));
+                            } else if r.clicked() {
+                                out.push(LayerAction::Select(layer.id));
+                            }
+                        }
+                    }
+                });
             });
         });
         if active {
