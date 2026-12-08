@@ -43,7 +43,7 @@ It is written so that independent agents can each pick up one step, finish it, a
 | R0  | Research: Electron vs Tauri, measured ([report](docs/research/R0-desktop-framework.md)); superseded by R0b | — | done |
 | R0b | Research: Rust native (egui + libmpv) video vs Chromium, peppi on a real library, on the main machine ([report](docs/research/R0b-rust-native-desktop.md)) | — | done |
 | R1  | Research: driving Slippi playback Dolphin + frame dumping | — | todo |
-| R2  | Research: 2D renderer assets (animations, stages) | — | todo |
+| R2  | Research: 2D renderer assets (animations, stages) | — | in progress |
 | R3  | Research: player take-over approaches | — | todo |
 | 1.1 | Replay directories settings UI | 0.2 | done |
 | 1.2 | Replay indexer (thread pool + cache + file watching) | 0.2, 0.4 | done |
