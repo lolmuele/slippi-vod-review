@@ -3,17 +3,27 @@
 //!
 //! Plain `f32` maths (glam), not the GameCube's bit-exact float behaviour (see the decision log).
 
+use crate::anim::{Srt, rest_pose};
 use crate::hsd::scene::{JObj, JointTree};
 use glam::{Mat4, Vec3, Vec4};
 
 /// A joint's local matrix: translate * rotZ * rotY * rotX * scale (HSD's Euler order).
 pub fn local_matrix(j: &JObj) -> Mat4 {
-    let [rx, ry, rz] = j.rot;
-    Mat4::from_translation(Vec3::from(j.trans))
+    srt_matrix(&Srt {
+        scale: j.scale,
+        rot: j.rot,
+        trans: j.trans,
+    })
+}
+
+/// [`local_matrix`] for animated values.
+pub fn srt_matrix(s: &Srt) -> Mat4 {
+    let [rx, ry, rz] = s.rot;
+    Mat4::from_translation(Vec3::from(s.trans))
         * Mat4::from_rotation_z(rz)
         * Mat4::from_rotation_y(ry)
         * Mat4::from_rotation_x(rx)
-        * Mat4::from_scale(Vec3::from(j.scale))
+        * Mat4::from_scale(Vec3::from(s.scale))
 }
 
 /// HSD's 3x4 row-major `Mtx` (translation in column 3) as a 4x4.
@@ -33,6 +43,12 @@ pub fn mtx34(m: &[f32; 12]) -> Mat4 {
 /// Not yet: HSD's parent-scale compensation for non-"classical" scale (joints under a
 /// non-uniformly scaled parent can come out sheared), billboards (they need the view).
 pub fn bind_pose(tree: &JointTree, root: Mat4) -> Vec<Mat4> {
+    pose(tree, &rest_pose(tree), root)
+}
+
+/// Every joint's world matrix for the joint values `srt` (one per joint, e.g. from
+/// [`crate::anim::FigaTree::pose`]; joints past its end keep their rest values).
+pub fn pose(tree: &JointTree, srt: &[Srt], root: Mat4) -> Vec<Mat4> {
     let mut world: Vec<Mat4> = Vec::with_capacity(tree.joints.len());
     for (i, j) in tree.joints.iter().enumerate() {
         // (indices that don't point back in the list are a damaged tree: such a joint is left at
@@ -43,7 +59,10 @@ pub fn bind_pose(tree: &JointTree, root: Mat4) -> Vec<Mat4> {
                 (Some(at), Some(tmpl), Some(src)) => at * tmpl.inverse() * src,
                 _ => root,
             },
-            None => j.parent.and_then(earlier).unwrap_or(root) * local_matrix(j),
+            None => {
+                let local = srt.get(i).map_or_else(|| local_matrix(j), srt_matrix);
+                j.parent.and_then(earlier).unwrap_or(root) * local
+            }
         };
         world.push(m);
     }

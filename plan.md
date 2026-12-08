@@ -753,7 +753,7 @@ Goal: at frame N of a replay, hand control of port X to a real controller with t
   - [x] Static stage render in bind pose with glow inside an `egui::PaintCallback` (dev example), stage camera.
   - [x] Textures: I4, I8, IA4, IA8, RGB565, RGB5A3, RGBA8, CMPR, C4/C8/C14X2 with palettes.
   - [x] Fighter model in bind pose (envelope / single-bind skinning at rest).
-  - [ ] Joint animation (figatree tracks) posed by action state + frame from a replay read through `crates/replay`.
+  - [ ] Joint animation (figatree tracks) posed by action state + frame from a replay read through `crates/replay`. (Figatree playback done; replay posing next.)
   - [ ] Materials / TEV, more stages, effects, HUD (melee-3d-viewer's feature list).
   - [ ] Viewer source "3D" in the app, driven by the playback controller.
 - **Rules:** no game data (ISO, `.dat`, anything derived: meshes, textures, tables, screenshots) in the repo; tests needing game files
@@ -1413,3 +1413,16 @@ _(Append here: gotchas, deviations from the plan, things the next agent must kno
   - `Archive::extent(at)`: a structure's size up to the next pointer target, as HSDLib sizes unsized arrays.
   - `hsd::archive::tests::fuzz(builder, read)`: shared truncate/damage/random-bytes test harness for new readers.
   - `model.rs`: `PreparedModel` decodes the visible meshes once; `pose(tree, world)` re-skins them (for animation).
+- **2026-12-08 · 6.6 milestone 6, playback part (done)** — figatree animations play.
+  - `anim.rs` (from HSDLib's description, not melee-3d-viewer): `decode_keys` (packed runs: op in the low 4 bits, count-1
+    above; values **little-endian** in float/s16/u16/s8/u8 over 2^n), `sample` (constant, linear, Hermite with per-frame
+    slopes, slope-only and value-only keys; the key that starts a segment picks its interpolation), `FigaTree::parse`
+    (+8 frame count, +0xC per-joint track counts ended by 0xFF, +0x10 tracks of 0xC: length, start frame, type, value
+    and slope formats, data), `FigaTree::pose` → `Srt` per joint, `AnimationFile::parse` (`PlXxAJ.dat` = archives one
+    after another on 32-byte boundaries, names `..._ACTION_<Name>_figatree`).
+  - A track's start frame moves its clock forward (`sample(frame + start)`); checked by `real_animations_when_available`:
+    looping animations (Wait1, Run, Dash, …) of Fox, Mario, Kirby, Popo meet at the loop point only with that sign.
+  - `pose::pose(tree, srt, root)` (bind pose = rest values), `FighterModel::{prepare, posed}`,
+    `StageRenderer::update_vertices` (CPU skinning; vertex buffers re-filled each frame).
+  - `stage_view PlFxNr.dat --anim Wait1` (or `Dash`) loops it; `--delay <ms>` times the screenshot. Checked on Wait1 and
+    Dash (screenshots outside the repo).

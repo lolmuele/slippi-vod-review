@@ -9,11 +9,12 @@
 //! hides the others; every low-detail mesh is hidden). melee-3d-viewer's handling is not used.
 
 use crate::LoadError;
+use crate::anim::Srt;
 use crate::hsd::archive::{Archive, HsdError, Result};
 use crate::hsd::scene::{JointTree, load_joint};
 use crate::iso::GameFiles;
-use crate::model::{Textures, WorldMesh, world_meshes};
-use crate::pose::bind_pose;
+use crate::model::{PreparedModel, Textures, WorldMesh, world_meshes};
+use crate::pose::{bind_pose, pose};
 use glam::Mat4;
 use std::collections::HashSet;
 
@@ -61,6 +62,19 @@ impl FighterModel {
             !hidden.contains(&d)
         })?;
         Ok((meshes, textures))
+    }
+}
+
+impl FighterModel {
+    /// The meshes not in `hidden`, decoded once for posing (textures into `textures`).
+    pub fn prepare(&self, hidden: &HashSet<usize>, textures: &mut Textures) -> Result<PreparedModel> {
+        PreparedModel::new(&self.archive, &self.tree, textures, &|d| !hidden.contains(&d))
+    }
+
+    /// The prepared meshes in the pose `srt` (from [`crate::anim::FigaTree::pose`]), placed by
+    /// `place`.
+    pub fn posed(&self, prepared: &PreparedModel, srt: &[Srt], place: Mat4) -> Vec<WorldMesh> {
+        prepared.pose(&self.tree, &pose(&self.tree, srt, place))
     }
 }
 

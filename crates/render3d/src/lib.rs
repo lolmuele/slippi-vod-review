@@ -8,6 +8,7 @@
 
 #![forbid(unsafe_code)]
 
+pub mod anim;
 pub mod camera;
 pub mod iso;
 

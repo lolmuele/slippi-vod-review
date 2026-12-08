@@ -4,12 +4,13 @@
 //! scroll to zoom.
 //!
 //! `SVR_MELEE_ISO=<image.iso> cargo run -p svr-render3d-gl --example stage_view -- [GrIz.dat]
-//!  [--model] [--all-meshes] [--parts 1,2,3] [--yaw <radians>] [--screenshot <out.ppm>]`
+//!  [--model] [--all-meshes] [--anim <name>] [--parts 1,2,3] [--yaw <radians>] [--screenshot <out.ppm>]`
 //!
 //! A model shows the meshes its data file (`PlFx.dat` for `PlFxNr.dat`) shows by default;
-//! `--all-meshes` draws every one.
+//! `--all-meshes` draws every one. `--anim Wait1` plays that animation from the fighter's
+//! animation file (`PlFxAJ.dat`) in a loop at 60 frames a second (implies `--model`).
 //!
-//! `--screenshot` saves the window a moment after the first frame and exits. Never save it in the
+//! `--screenshot` saves the window `--delay` ms (default 800) after the start and exits. Never save it in the
 //! repository: it shows game data.
 
 use eframe::egui;
@@ -19,9 +20,11 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
+use svr_render3d::anim::{AnimationFile, FigaTree};
 use svr_render3d::camera::{Bounds, Camera};
 use svr_render3d::fighter::{FighterData, FighterModel};
 use svr_render3d::iso::GameFiles;
+use svr_render3d::model::PreparedModel;
 use svr_render3d::model::{Textures, WorldMesh};
 use svr_render3d::stage::StageFile;
 use svr_render3d_gl::{Frame, StageRenderer};
@@ -31,8 +34,10 @@ struct Args {
     parts: Option<Vec<usize>>,
     model: bool,
     all_meshes: bool,
+    anim: Option<String>,
     yaw: f32,
     screenshot: Option<PathBuf>,
+    delay_ms: u64,
 }
 
 fn parse_args() -> Result<Args, String> {
@@ -41,8 +46,10 @@ fn parse_args() -> Result<Args, String> {
         parts: None,
         model: false,
         all_meshes: false,
+        anim: None,
         yaw: 0.0,
         screenshot: None,
+        delay_ms: 800,
     };
     let mut it = std::env::args().skip(1);
     while let Some(x) = it.next() {
@@ -57,11 +64,21 @@ fn parse_args() -> Result<Args, String> {
             }
             "--model" => a.model = true,
             "--all-meshes" => a.all_meshes = true,
+            "--anim" => {
+                a.anim = Some(it.next().ok_or("--anim needs an animation name")?);
+                a.model = true;
+            }
             "--yaw" => {
                 a.yaw = it
                     .next()
                     .and_then(|v| v.parse().ok())
                     .ok_or("--yaw needs radians")?
+            }
+            "--delay" => {
+                a.delay_ms = it
+                    .next()
+                    .and_then(|v| v.parse().ok())
+                    .ok_or("--delay needs milliseconds")?
             }
             "--screenshot" => a.screenshot = Some(it.next().ok_or("--screenshot needs a path")?.into()),
             f if !f.starts_with("--") => a.file = f.to_owned(),
@@ -71,8 +88,19 @@ fn parse_args() -> Result<Args, String> {
     Ok(a)
 }
 
+/// A fighter playing one animation.
+struct Animated {
+    model: FighterModel,
+    prepared: PreparedModel,
+    anim: FigaTree,
+    name: String,
+}
+
 struct App {
     renderer: Arc<Mutex<Option<StageRenderer>>>,
+    animated: Option<Animated>,
+    /// New vertices for the renderer, handed over to the paint callback.
+    pending: Arc<Mutex<Option<Vec<WorldMesh>>>>,
     camera: Camera,
     focus: Bounds,
     scene: Bounds,
@@ -80,6 +108,7 @@ struct App {
     yaw: f32,
     title: String,
     screenshot: Option<PathBuf>,
+    delay_ms: u64,
     started: Instant,
     requested: bool,
 }
@@ -114,11 +143,28 @@ impl eframe::App for App {
                     light: Vec3::new(0.3, 0.7, 0.6),
                     clear: Some([0.08, 0.09, 0.12, 1.0]),
                 };
+                let mut label = self.title.clone();
+                if let Some(a) = &self.animated {
+                    let len = a.anim.frame_count.max(1.0);
+                    let f = (self.started.elapsed().as_secs_f32() * 60.0) % len;
+                    let f = f.floor();
+                    let srt = a.anim.pose(&a.model.tree, f);
+                    let meshes = a.model.posed(&a.prepared, &srt, glam::Mat4::IDENTITY);
+                    if let Ok(mut p) = self.pending.lock() {
+                        *p = Some(meshes);
+                    }
+                    label = format!("{label} · {} frame {f} of {len}", a.name);
+                    ctx.request_repaint();
+                }
                 let renderer = self.renderer.clone();
+                let pending = self.pending.clone();
                 let cb = egui_glow::CallbackFn::new(move |_info, painter| {
                     if let Ok(r) = renderer.lock()
                         && let Some(r) = r.as_ref()
                     {
+                        if let Some(m) = pending.lock().ok().and_then(|mut p| p.take()) {
+                            r.update_vertices(painter.gl(), &m);
+                        }
                         r.paint(painter.gl(), &frame);
                     }
                 });
@@ -129,14 +175,14 @@ impl eframe::App for App {
                 ui.painter().text(
                     rect.left_top() + egui::vec2(8.0, 8.0),
                     egui::Align2::LEFT_TOP,
-                    &self.title,
+                    &label,
                     egui::FontId::proportional(14.0),
                     egui::Color32::WHITE,
                 );
             });
         if let Some(path) = self.screenshot.clone()
             && !self.requested
-            && self.started.elapsed() > Duration::from_millis(800)
+            && self.started.elapsed() > Duration::from_millis(self.delay_ms)
         {
             self.requested = true;
             let close = ctx.clone();
@@ -187,6 +233,7 @@ fn main() -> ExitCode {
         eprintln!("set SVR_MELEE_ISO to your Melee NTSC 1.02 disc image");
         return ExitCode::FAILURE;
     };
+    let mut animated = None;
     let loaded = if args.model {
         // the meshes shown by default, from the fighter's data file (`PlFxNr.dat` -> `PlFx.dat`)
         let hidden = match args.file.get(..4).map(|f| format!("{f}.dat")) {
@@ -202,13 +249,51 @@ fn main() -> ExitCode {
             },
             _ => Default::default(),
         };
-        FighterModel::load(&mut files, &args.file)
-            .map_err(|e| e.to_string())
-            .and_then(|m| {
-                m.bind_meshes(glam::Mat4::IDENTITY, &hidden)
-                    .map_err(|e| e.to_string())
-            })
-            .map(|(m, t)| (m.into_iter().map(|m| (0, m)).collect(), t))
+        let model = match FighterModel::load(&mut files, &args.file) {
+            Ok(m) => m,
+            Err(e) => {
+                eprintln!("{e}");
+                return ExitCode::FAILURE;
+            }
+        };
+        if let Some(name) = &args.anim {
+            // `PlFxNr.dat` -> `PlFxAJ.dat`
+            let aj = format!("{}AJ.dat", args.file.get(..4).unwrap_or(""));
+            let anims = match files.read(&aj) {
+                Ok(b) => AnimationFile::parse(&b),
+                Err(e) => {
+                    eprintln!("{aj}: {e}");
+                    return ExitCode::FAILURE;
+                }
+            };
+            let Some(a) = anims.get(name) else {
+                let names: Vec<&str> = anims.animations.iter().map(|a| a.name.as_str()).collect();
+                eprintln!("{aj} has no {name}; it has {}", names.join(" "));
+                return ExitCode::FAILURE;
+            };
+            let mut textures = Textures::default();
+            let prepared = match model.prepare(&hidden, &mut textures) {
+                Ok(p) => p,
+                Err(e) => {
+                    eprintln!("{e}");
+                    return ExitCode::FAILURE;
+                }
+            };
+            let first = model.posed(&prepared, &a.tree.pose(&model.tree, 0.0), glam::Mat4::IDENTITY);
+            println!("{name}: {} frames, looping", a.tree.frame_count);
+            animated = Some(Animated {
+                model: model.clone(),
+                prepared,
+                anim: a.tree.clone(),
+                name: name.clone(),
+            });
+            Ok((first.into_iter().map(|m| (0, m)).collect(), textures))
+        } else {
+            model
+                .bind_meshes(glam::Mat4::IDENTITY, &hidden)
+                .map_err(|e| e.to_string())
+                .map(|(m, t)| (m.into_iter().map(|m| (0, m)).collect(), t))
+        }
     } else {
         StageFile::load(&mut files, &args.file)
             .map_err(|e| e.to_string())
@@ -240,9 +325,10 @@ fn main() -> ExitCode {
     };
     let tris: usize = meshes.iter().map(|m| m.indices.len() / 3).sum();
     let title = format!(
-        "{} · {} meshes · {tris} triangles · bind pose",
+        "{} · {} meshes · {tris} triangles{}",
         args.file,
-        meshes.len()
+        meshes.len(),
+        if animated.is_some() { "" } else { " · bind pose" }
     );
     println!("{title}; scene {scene:?}; focus {focus:?}");
     let options = eframe::NativeOptions {
@@ -255,6 +341,7 @@ fn main() -> ExitCode {
     };
     let screenshot = args.screenshot.clone();
     let yaw = args.yaw;
+    let delay_ms = args.delay_ms;
     let result = eframe::run_native(
         "svr-render3d stage view",
         options,
@@ -268,6 +355,8 @@ fn main() -> ExitCode {
             );
             Ok(Box::new(App {
                 renderer: Arc::new(Mutex::new(Some(r))),
+                animated,
+                pending: Arc::new(Mutex::new(None)),
                 camera: Camera::framing(&focus, &scene, 16.0 / 9.0),
                 focus,
                 scene,
@@ -275,6 +364,7 @@ fn main() -> ExitCode {
                 yaw,
                 title,
                 screenshot,
+                delay_ms,
                 started: Instant::now(),
                 requested: false,
             }))

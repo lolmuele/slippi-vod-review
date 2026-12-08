@@ -68,6 +68,9 @@ void main() {
 "#;
 
 struct GpuMesh {
+    /// Its index in the meshes `StageRenderer::new` was given, and its vertex count.
+    source: usize,
+    vertices: usize,
     vao: glow::VertexArray,
     vbo: glow::Buffer,
     ebo: glow::Buffer,
@@ -133,7 +136,7 @@ impl StageRenderer {
             textures: Vec::new(),
         };
         let mut made = std::collections::HashMap::new();
-        for m in meshes {
+        for (source, m) in meshes.into_iter().enumerate() {
             let tex = match m.texture {
                 Some(t) => match images.get(t.image) {
                     Some(img) => {
@@ -158,7 +161,7 @@ impl StageRenderer {
                 None => None,
             };
             match upload(gl, m, tex) {
-                Ok(Some(g)) => r.meshes.push(g),
+                Ok(Some(g)) => r.meshes.push(GpuMesh { source, ..g }),
                 Ok(None) => {}
                 Err(e) => {
                     r.destroy(gl);
@@ -167,6 +170,27 @@ impl StageRenderer {
             }
         }
         Ok(r)
+    }
+
+    /// Replace the vertices of the meshes with new ones in the same order as given to
+    /// [`StageRenderer::new`] (the same model in another pose). A mesh whose vertex count changed
+    /// keeps its old vertices.
+    pub fn update_vertices(&self, gl: &glow::Context, meshes: &[WorldMesh]) {
+        for g in &self.meshes {
+            let Some(m) = meshes.get(g.source) else { continue };
+            if m.pos.len() != g.vertices * 3 {
+                continue;
+            }
+            let bytes: Vec<u8> = interleave(m).iter().flat_map(|f| f.to_ne_bytes()).collect();
+            // SAFETY: `g.vbo` was made on `gl` by `new` with exactly this many bytes (same vertex
+            // count, same layout), so the write stays inside it.
+            unsafe {
+                gl.bind_buffer(glow::ARRAY_BUFFER, Some(g.vbo));
+                gl.buffer_sub_data_u8_slice(glow::ARRAY_BUFFER, 0, &bytes);
+            }
+        }
+        // SAFETY: unbinding is always valid.
+        unsafe { gl.bind_buffer(glow::ARRAY_BUFFER, None) };
     }
 
     pub fn texture_count(&self) -> usize {
@@ -378,7 +402,7 @@ fn upload(
         let ebo = gl.create_buffer()?;
         gl.bind_vertex_array(Some(vao));
         gl.bind_buffer(glow::ARRAY_BUFFER, Some(vbo));
-        gl.buffer_data_u8_slice(glow::ARRAY_BUFFER, &bytes, glow::STATIC_DRAW);
+        gl.buffer_data_u8_slice(glow::ARRAY_BUFFER, &bytes, glow::DYNAMIC_DRAW);
         gl.bind_buffer(glow::ELEMENT_ARRAY_BUFFER, Some(ebo));
         gl.buffer_data_u8_slice(glow::ELEMENT_ARRAY_BUFFER, &idx, glow::STATIC_DRAW);
         let stride = (STRIDE * 4) as i32;
@@ -393,6 +417,8 @@ fn upload(
         gl.bind_vertex_array(None);
         gl.bind_buffer(glow::ARRAY_BUFFER, None);
         Ok(Some(GpuMesh {
+            source: 0,
+            vertices: n,
             vao,
             vbo,
             ebo,
