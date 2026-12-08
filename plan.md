@@ -55,7 +55,7 @@ It is written so that independent agents can each pick up one step, finish it, a
 | 2.4 | Keybinding system | 2.1 | done |
 | 2.5 | Timeline (scrubber, zoom, tracks framework) | 2.1 | done |
 | 2.6 | Multiple viewer tabs | 2.3 | done |
-| 3.1 | Drawing layer (tools, undo) | 2.3 | todo |
+| 3.1 | Drawing layer (tools, undo) | 2.3 | in progress |
 | 3.2 | Annotation layers + show/hide | 3.1 | todo |
 | 3.3 | Markers (create, edit, jump) | 2.5 | todo |
 | 3.4 | Marker actions & bindings (pause, show/hide layers, …) | 3.2, 3.3 | todo |
