@@ -53,7 +53,7 @@ It is written so that independent agents can each pick up one step, finish it, a
 | 2.2 | 2D renderer v1 (shapes-based) | 0.2, 0.4, R2 (soft) | done |
 | 2.3 | Viewer tab shell + transport controls | 2.1, 2.2 | done |
 | 2.4 | Keybinding system | 2.1 | done |
-| 2.5 | Timeline (scrubber, zoom, tracks framework) | 2.1 | todo |
+| 2.5 | Timeline (scrubber, zoom, tracks framework) | 2.1 | done |
 | 2.6 | Multiple viewer tabs | 2.3 | todo |
 | 3.1 | Drawing layer (tools, undo) | 2.3 | todo |
 | 3.2 | Annotation layers + show/hide | 3.1 | todo |
@@ -485,11 +485,12 @@ Goal: at frame N of a replay, hand control of port X to a real controller with t
 ### 2.5 Timeline
 - **Touches:** `crates/app/src/viewer/timeline/`
 - **Do:**
-  - [ ] Scrubber with a playhead; click or drag to seek; zoom (Ctrl+scroll) and pan.
-  - [ ] A **track framework**: a list of horizontal tracks, each rendering items `{frame | range,
+  - [x] Scrubber with a playhead; click or drag to seek; zoom (Ctrl+scroll) and pan.
+        _Also − / + / Fit buttons, an overview strip to drag the visible part, and the view follows the playhead._
+  - [x] A **track framework**: a list of horizontal tracks, each rendering items `{frame | range,
         color, label, tooltip}`. The markers track (3.3) and event tracks (5.2) plug into this.
-  - [ ] Stock-loss ticks per player always shown (cheap, from replay data).
-  - [ ] Hover shows the frame and time.
+  - [x] Stock-loss ticks per player always shown (cheap, from replay data).
+  - [x] Hover shows the frame and time.
 - **Done when:** the scrubber is smooth on an 8-minute replay at full zoom out, and tracks can be added from outside the widget.
 
 ### 2.6 Multiple viewer tabs
@@ -1008,3 +1009,25 @@ _(Append here: gotchas, deviations from the plan, things the next agent must kno
     over the viewer and over fullscreen (first Esc closes the sheet, the second leaves fullscreen), F, Ctrl+Tab
     both ways, Ctrl+W. Play/pause was rebound to K in the window: saved as `"viewer.togglePlay": "K"`, Space then did
     nothing, K played, and K still worked after a restart. Not checked on Windows or by hand on the owner's desktop.
+- **2026-12-08 · 2.5** — Timeline in `crates/app/src/viewer/timeline/`; it replaces 2.3's seek slider
+  (`transport::scrubber` is gone).
+  - `view.rs` (pure): `View { start, end }` is the visible stretch in whole frames, with zoom around an anchor,
+    pan, clamping to the replay, `follow` (pages the view when the playhead leaves it), frame ⇄ x mapping and
+    ruler ticks aligned to the game clock (0:00 = frame −39; labels count down before it).
+  - `track.rs`: `Track { id, label, label_color, items }` and `TrackItem { start, end: Option, color, label,
+    tooltip }` (builders `TrackItem::at` / `range` / `.label()` / `.tooltip()`). **For 3.3 / 5.2:** build a `Track`
+    and call `ViewerTab::set_track` (replaces the track with the same id) or `remove_track`. Clicking an item seeks
+    to its start and reports `TimelineAction::ItemClicked { track, index }`; the tab ignores it for now (see the
+    match in `ViewerTab::show`). Tracks are drawn in order, after the stock tracks.
+  - Stock-loss tracks (`stock_tracks`, ids `stocks.p1`…): one row per port (Nana left out), a tick in the port
+    colour on the frame the stock count went down, tooltip "P2 Puff lost stock 3 of 4".
+  - `Timeline` (the tab owns one) keeps only the view (`None` = zoomed out). Seeks are emitted only when the frame
+    changes, so holding the button still costs nothing. Ctrl+scroll uses egui's `zoom_delta()` and plain scroll
+    the smoothed `smooth_scroll_delta` (both are spread over a few passes; tests run idle passes after the wheel).
+    A press and release in the same pass (a quick tap) is handled like the 2.3 slider fix.
+  - Speed: a full egui pass with the timeline, 7 tracks and 6,000 items on the 8-minute fixture takes 0.66 ms in
+    release (2.9 ms in debug); `many_items_paint_quickly` guards it. Items outside the view are skipped.
+  - Outside `Touches`: `viewer/tab/` (owns the timeline and tracks, maps seeks; the slider and its tests removed).
+  - Checked in the real app on Xvfb (release, 8-minute fixture): stock ticks and their tooltips, hover time,
+    Ctrl+wheel zoom (overview and Fit appear, ruler goes to 5 s ticks), Fit, drag-scrubbing across the whole
+    timeline while paused. Not checked on Windows or by hand.

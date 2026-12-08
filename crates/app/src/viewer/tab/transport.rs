@@ -389,45 +389,6 @@ fn paint_icon(painter: &egui::Painter, r: Rect, icon: Icon, color: Color32) {
     };
 }
 
-/// The seek bar in the timeline's place until the timeline (2.5) replaces it.
-pub fn scrubber(ui: &mut Ui, tab: Id, state: Option<&BarState>) -> Option<TransportAction> {
-    let s = state?;
-    let mut frame = s.frame;
-    ui.spacing_mut().slider_width = ui.available_width();
-    let slider = egui::Slider::new(&mut frame, s.first_frame..=s.last_frame).show_value(false);
-    let r = ui.push_id(tab.with("scrubber"), |ui| ui.add(slider)).inner;
-    // egui's slider ignores a click whose press and release arrive in the same UI pass (a quick
-    // tap; it reports neither a click nor a pointer position then). Seek to the tapped spot,
-    // using the slider's rail (inset by its handle).
-    let tapped = ui.input(|i| i.pointer.primary_pressed() && i.pointer.primary_released());
-    if frame == s.frame
-        && tapped
-        && r.hovered()
-        && let Some(pos) = r.hover_pos()
-    {
-        let inset = r.rect.height() / 2.5;
-        frame = frame_at(
-            pos.x,
-            r.rect.left() + inset,
-            r.rect.right() - inset,
-            s.first_frame,
-            s.last_frame,
-        );
-    }
-    r.on_hover_text(format!("{} (frame {})", format_frame_time(s.frame), s.frame));
-    (frame != s.frame).then_some(TransportAction::Seek(frame))
-}
-
-/// The frame under `x` on a rail from `left` (first frame) to `right` (last frame), clamped.
-pub fn frame_at(x: f32, left: f32, right: f32, first: Frame, last: Frame) -> Frame {
-    if right <= left || last <= first {
-        return first;
-    }
-    let t = f64::from(((x - left) / (right - left)).clamp(0.0, 1.0));
-    let span = f64::from(last) - f64::from(first);
-    (f64::from(first) + (t * span).round()) as Frame
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -557,62 +518,6 @@ mod tests {
             assert!(!apply(&mut pb, a));
         }
         assert_eq!(pb.frame(), FIRST_FRAME);
-    }
-
-    #[test]
-    fn rail_positions_map_to_frames() {
-        assert_eq!(frame_at(10.0, 10.0, 110.0, -123, 877), -123);
-        assert_eq!(frame_at(110.0, 10.0, 110.0, -123, 877), 877);
-        assert_eq!(frame_at(60.0, 10.0, 110.0, -123, 877), 377);
-        assert_eq!(frame_at(-50.0, 10.0, 110.0, -123, 877), -123);
-        assert_eq!(frame_at(500.0, 10.0, 110.0, -123, 877), 877);
-        assert_eq!(frame_at(50.0, 10.0, 10.0, -123, 877), -123, "empty rail");
-        assert_eq!(frame_at(50.0, 10.0, 110.0, 5, 5), 5, "one-frame replay");
-    }
-
-    /// A quick tap (press and release in one UI pass) on the scrubber seeks there.
-    #[test]
-    fn scrubber_seeks_on_a_quick_tap() {
-        use egui::{Event, Modifiers, PointerButton, RawInput};
-        let ctx = egui::Context::default();
-        let state = BarState {
-            frame: FIRST_FRAME,
-            first_frame: FIRST_FRAME,
-            last_frame: 877,
-            playing: false,
-            speed: 1.0,
-            side_panel: false,
-            fullscreen: false,
-        };
-        let run = |events: Vec<Event>| {
-            let (mut action, mut rect) = (None, Rect::NOTHING);
-            let input = RawInput {
-                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1000.0, 100.0))),
-                events,
-                ..Default::default()
-            };
-            let mut out = ctx.run_ui(input, |ui| {
-                action = scrubber(ui, Id::unique("tab"), Some(&state));
-                rect = ui.min_rect();
-            });
-            out.textures_delta.clear();
-            (action, rect)
-        };
-        let (none, rect) = run(Vec::new());
-        assert_eq!(none, None);
-        let mid = rect.center();
-        run(vec![Event::PointerMoved(mid)]);
-        let button = |pressed| Event::PointerButton {
-            pos: mid,
-            button: PointerButton::Primary,
-            pressed,
-            modifiers: Modifiers::NONE,
-        };
-        let (action, _) = run(vec![button(true), button(false)]);
-        let Some(TransportAction::Seek(f)) = action else {
-            panic!("no seek: {action:?}");
-        };
-        assert!((f - 377).abs() <= 2, "seeked to {f}");
     }
 
     #[test]

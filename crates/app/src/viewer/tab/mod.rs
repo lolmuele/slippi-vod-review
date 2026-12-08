@@ -16,6 +16,7 @@ use crate::viewer::playback::PlaybackController;
 use crate::viewer::sources::twod::camera::CameraMode;
 use crate::viewer::sources::twod::paint::port_color;
 use crate::viewer::sources::twod::{Loaded, TwoDSource};
+use crate::viewer::timeline::{self, Playhead, Timeline, TimelineAction, Track};
 use eframe::egui::{self, Color32, Id, Sense, Ui};
 use std::path::{Path, PathBuf};
 use svr_core::Frame;
@@ -31,6 +32,9 @@ pub struct ViewerTab {
     /// Frame to show first (`--frame`), applied when the replay is loaded.
     start_frame: Option<Frame>,
     side_panel: bool,
+    timeline: Timeline,
+    /// Timeline rows: the stock-loss tracks, then whatever [`ViewerTab::set_track`] added.
+    tracks: Vec<Track>,
 }
 
 impl ViewerTab {
@@ -43,6 +47,8 @@ impl ViewerTab {
             playback: None,
             start_frame,
             side_panel: true,
+            timeline: Timeline::default(),
+            tracks: Vec::new(),
         }
     }
 
@@ -65,6 +71,21 @@ impl ViewerTab {
 
     pub fn error(&self) -> Option<&str> {
         self.source.error()
+    }
+
+    /// Add a timeline track, or replace the one with the same id (markers 3.3, events 5.2).
+    #[allow(dead_code)] // first caller: 3.3
+    pub fn set_track(&mut self, track: Track) {
+        match self.tracks.iter_mut().find(|t| t.id == track.id) {
+            Some(t) => *t = track,
+            None => self.tracks.push(track),
+        }
+    }
+
+    /// Remove the timeline track with this id, if there is one.
+    #[allow(dead_code)] // first caller: 5.2
+    pub fn remove_track(&mut self, id: &str) {
+        self.tracks.retain(|t| t.id != id);
     }
 
     /// Stop playing (the tab was hidden).
@@ -98,6 +119,11 @@ impl ViewerTab {
                 pb.seek(f);
             }
             self.playback = Some(pb);
+            if let Some(l) = self.source.loaded() {
+                for track in timeline::track::stock_tracks(&l.game) {
+                    self.set_track(track);
+                }
+            }
         }
         let fullscreen = Self::is_fullscreen(&ctx);
         let mut actions: Vec<_> = commands
@@ -133,8 +159,23 @@ impl ViewerTab {
                 );
             }
             actions.extend(transport::bar(ui, self.id, state.as_ref(), keys));
-            // The timeline (2.5) goes here.
-            actions.extend(transport::scrubber(ui, self.id, state.as_ref()));
+            let playhead = state.as_ref().map(|s| Playhead {
+                frame: s.frame,
+                first: s.first_frame,
+                last: s.last_frame,
+                playing: s.playing,
+            });
+            let timeline_id = self.id.with("timeline");
+            for a in self
+                .timeline
+                .show(ui, timeline_id, playhead.as_ref(), &self.tracks)
+            {
+                match a {
+                    TimelineAction::Seek(f) => actions.push(TransportAction::Seek(f)),
+                    // Markers and events (3.3, 5.3) react to their items here.
+                    TimelineAction::ItemClicked { .. } => {}
+                }
+            }
             ui.add_space(2.0);
         });
 
@@ -299,7 +340,7 @@ fn side_panel(ui: &mut Ui, source: &mut TwoDSource) {
 mod tests {
     use super::*;
     use crate::app::keybinds::{self, KeyContext};
-    use eframe::egui::{Event, Modifiers, PointerButton, Pos2, RawInput, Rect, ViewportCommand, vec2};
+    use eframe::egui::{Event, Modifiers, PointerButton, Pos2, RawInput, Rect, ViewportCommand, pos2, vec2};
     use std::time::{Duration, Instant};
     use svr_core::consts::{SKIP_LARGE, SKIP_SMALL};
 
@@ -574,6 +615,51 @@ mod tests {
             !h.playing(),
             "Enter isn't a shortcut, so the focused button still gets it"
         );
+    }
+
+    #[test]
+    fn timeline_shows_stock_losses_and_seeks() {
+        let mut h = Harness::new(fixture("ko-ps-roy-puff-v3.19.1.slp"));
+        let ids: Vec<_> = h.tab.tracks.iter().map(|t| t.id.as_str()).collect();
+        assert_eq!(ids, ["stocks.p1", "stocks.p2"]);
+        let pb = h.tab.playback.as_ref().unwrap();
+        let (first, last) = (pb.first_frame(), pb.last_frame());
+        let scrub = h
+            .ctx
+            .read_response(h.tab.id.with("timeline").with("scrub"))
+            .expect("timeline")
+            .rect;
+        // Click the middle of the ruler.
+        h.click_at(pos2(scrub.center().x, scrub.top() + timeline::RULER_H / 2.0));
+        let middle = (first + last) / 2;
+        assert!((h.frame_no() - middle).abs() <= 5, "{} vs {middle}", h.frame_no());
+        // Click Puff's second stock loss (second track row).
+        let tick = h.tab.tracks[1].items[1].start;
+        let x = scrub.left() + (tick - first) as f32 / (last - first) as f32 * scrub.width();
+        let y = scrub.top() + timeline::RULER_H + 1.5 * timeline::ROW_H;
+        h.click_at(pos2(x, y));
+        assert_eq!(h.frame_no(), tick);
+    }
+
+    /// Keys still work after the pointer showed a tooltip (on the timeline) and moved on.
+    #[test]
+    fn keys_work_after_a_tooltip() {
+        let mut h = Harness::new(fixture("ko-ps-roy-puff-v3.19.1.slp"));
+        let scrub = h
+            .ctx
+            .read_response(h.tab.id.with("timeline").with("scrub"))
+            .expect("timeline")
+            .rect;
+        h.frame(vec![Event::PointerMoved(scrub.center())]);
+        for _ in 0..60 {
+            h.frame(Vec::new());
+        }
+        h.frame(vec![Event::PointerMoved(Pos2::new(400.0, 300.0))]);
+        for _ in 0..5 {
+            h.frame(Vec::new());
+        }
+        h.frame(vec![key(egui::Key::Space, Modifiers::NONE)]);
+        assert!(h.playing());
     }
 
     #[test]

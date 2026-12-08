@@ -5,3 +5,4 @@
 pub mod playback;
 pub mod sources;
 pub mod tab;
+pub mod timeline;
