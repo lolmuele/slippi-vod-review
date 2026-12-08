@@ -19,6 +19,7 @@ mod services;
 mod session;
 mod viewer;
 
+use app::dolphin::{DolphinAction, DolphinWindow};
 use app::keybinds::{self, CommandId, KeyContext, Keymap, ShortcutsWindow};
 use app::tabs::OpenTabs;
 use eframe::egui;
@@ -146,6 +147,7 @@ struct SvrApp {
     cheat_sheet: bool,
     /// Shortcut commands taken from the input in `raw_input_hook`, handled in `ui`.
     pending_keys: Vec<CommandId>,
+    dolphin: DolphinWindow,
 }
 
 impl SvrApp {
@@ -172,7 +174,48 @@ impl SvrApp {
                         self.service_warning = Some(w);
                     }
                 }
+                Event::Dolphin(e) => {
+                    if let Some(retry) = self.dolphin.on_event(e, self.settings.as_ref()) {
+                        services.send(Command::Dolphin(retry));
+                    }
+                }
             }
+        }
+    }
+
+    /// Show the open replay in playback Dolphin from the frame on screen (6.1).
+    fn open_in_dolphin(&mut self) {
+        let Some(v) = self.tabs.active_tab_mut() else {
+            return;
+        };
+        let Some(frame) = v.shown_frame() else { return };
+        v.pause();
+        let cmd = self.dolphin.request_open(self.settings.as_ref(), v.path(), frame);
+        if let Some(services) = &self.services {
+            services.send(Command::Dolphin(cmd));
+        }
+    }
+
+    /// The "Open in Dolphin" button (when a replay tab is shown) and its outcome, in the top bar.
+    fn dolphin_buttons(&mut self, ui: &mut egui::Ui) {
+        if self.tabs.active_tab().is_some_and(|v| v.shown_frame().is_some()) {
+            if ui
+                .button("Open in Dolphin")
+                .on_hover_text("Show this replay in Slippi's playback Dolphin, from the frame on screen")
+                .clicked()
+            {
+                self.open_in_dolphin();
+            }
+            if let Some(m) = self.dolphin.message.clone() {
+                app::dolphin::tone_label(ui, m);
+            }
+        }
+        if ui
+            .button("Dolphin")
+            .on_hover_text("The playback Dolphin and Melee ISO used for \"Open in Dolphin\"")
+            .clicked()
+        {
+            self.dolphin.open = true;
         }
     }
 
@@ -374,6 +417,7 @@ impl eframe::App for SvrApp {
                             ui.label("loading settings…");
                         }
                     }
+                    self.dolphin_buttons(ui);
                     if ui
                         .button("Shortcuts")
                         .on_hover_text(match self.keymap.label(CommandId::Shortcuts) {
@@ -416,6 +460,13 @@ impl eframe::App for SvrApp {
             for command in self.replay_dirs.show(ui.ctx(), settings) {
                 if let Some(services) = &self.services {
                     services.send(Command::Settings(command));
+                }
+            }
+            for action in self.dolphin.show(ui.ctx(), settings) {
+                let Some(services) = &self.services else { break };
+                match action {
+                    DolphinAction::Send(c) => services.send(Command::Dolphin(c)),
+                    DolphinAction::Save(s) => services.send(Command::Settings(SettingsCommand::Update(s))),
                 }
             }
         }
@@ -551,6 +602,7 @@ fn main() -> std::process::ExitCode {
                 shortcuts: ShortcutsWindow::default(),
                 cheat_sheet: false,
                 pending_keys: Vec::new(),
+                dolphin: DolphinWindow::default(),
             }))
         }),
     );
