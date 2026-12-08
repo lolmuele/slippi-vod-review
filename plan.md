@@ -48,7 +48,7 @@ It is written so that independent agents can each pick up one step, finish it, a
 | 1.1 | Replay directories settings UI | 0.2 | done |
 | 1.2 | Replay indexer (thread pool + cache + file watching) | 0.2, 0.4 | done |
 | 1.3 | Replay browser list (players, result, stock diff, filters) | 1.1, 1.2 | done |
-| 1.4 | Replay details panel (full stats) | 1.3, 5.0, 5.1 (soft) | todo |
+| 1.4 | Replay details panel (full stats) | 1.3, 5.0, 5.1 (soft) | done |
 | 2.1 | Playback controller (frame clock, speed, commands) | 0.2 | done |
 | 2.2 | 2D renderer v1 (shapes-based) | 0.2, 0.4, R2 (soft) | done |
 | 2.3 | Viewer tab shell + transport controls | 2.1, 2.2 | done |
@@ -137,6 +137,7 @@ but they aren't tested), live spectating of games in progress.
 | 2026-12-08 | HQ dump frame mapping: **video frame k = replay frame `startFrame + 1 + k`**; request one frame early and ≥ 4 late, trim, pad ≤ 4 frames at game end | Measured on three ranges by HUD percent and game timer; the last 3–4 frames before a stop are never dumped |
 | 2026-12-08 | Stats (5.0) are a **line-by-line port of slippi-js 9.1.3** over a small owned input (`stats::Game`: the pre/post fields the stats use, extracted once from `svr_replay::Replay`), and serialize to slippi-js's JSON | Same numbers as Slippi Launcher and other tools, checked field by field against slippi-js on every fixture; computers are plain functions, testable with hand-built frames |
 | 2026-12-08 | Replays without a Game End: stats use **every complete frame**, where slippi-js stops at its last "finalized" frame (~8 frames before the end) | Those frames were played; slippi-js's cut-off is a side effect of its live-streaming parser, not a rule about the game |
+| 2026-12-08 | Details panel: the killing move of a lost stock is **the last move of the opponent's punish that ended on that frame, else a self-destruct** (a punish with no moves is a "Grab Release"), as Slippi Launcher's kill table decides it | Same answer users see in Launcher; slippi-js has no kill-move field |
 | 2026-12-07 | Step backwards with an **exact seek to frame N−1**, never mpv's `frame-back-step` | `frame-back-step` stalled on 6/30 back-steps in R0b; exact seeks were 100 % exact and fast |
 | 2026-12-08 | Take-over stage A = **TM-CE Lab savestate from `tm_replay`** (MIT; what rwing uses); stage B = **spike a Gecko code + `shouldResync: false`** in our playback user folder before any fork (see [R3](docs/research/R3-takeover.md)) | The exporter exists and works on our fixtures; Dolphin savestates can't move between playback and TM-CE. Playback's overwrites are inputs, plus position/RNG only when resync is on, which the comm file can turn off |
 | 2026-12-07 | **Take-over is staged**: research first, then the simplest working approach (savestate / TM CE), then optionally a patched playback Dolphin | Smooth take-over probably needs C++/ASM changes to Slippi; it shouldn't block the rest of the app |
@@ -437,12 +438,16 @@ Goal: at frame N of a replay, hand control of port X to a real controller with t
 ### 1.4 Replay details panel
 - **Touches:** `crates/app/src/library/details/`
 - **Do:**
-  - [ ] Computed on demand on a background thread with `crates/analysis` stats (5.0), cached.
-  - [ ] Per player: kills, damage done, openings per kill, damage per opening, neutral wins,
+  - [x] Computed on demand on a background thread with `crates/analysis` stats (5.0), cached.
+  - [x] Per player: kills, damage done, openings per kill, damage per opening, neutral wins,
         counter-hits, trades, inputs per minute, L-cancel %, techs/missed techs, grabs,
         ledge-grabs, wavedashes and dashdances (action counts from 5.0).
-  - [ ] Stock timeline: when each stock was lost, with the killing move (links into the viewer at that frame).
+        _"Trades" is slippi-js's beneficial-trade ratio. Only inputs per minute for games that aren't 1v1:
+        slippi-js computes the rest for 1v1 only._
+  - [x] Stock timeline: when each stock was lost, with the killing move (links into the viewer at that frame).
+        _The link opens 2 s before the killing hit, so the lead-up shows._
   - [ ] Event summary from 5.1 once it exists (counts of edgeguards, long punishes, …).
+        _Not done: 5.1 doesn't exist yet (soft dependency). See the implementer notes._
 - **Done when:** clicking a replay shows stats within ~1 s and every number matches slippi-js output on the fixtures (5.0 provides the reference files).
 
 ---
@@ -1462,10 +1467,36 @@ _(Append here: gotchas, deviations from the plan, things the next agent must kno
     `--3d` turns it on from the command line; `--screenshot` waits for the 3D load. `NativeOptions::depth_buffer: 24`.
   - Checked in the real app (nested `kwin_wayland --virtual`, scratch HOME, `SVR_MELEE_ISO`) on the FoD, FD, Stadium,
     Dream Land and doubles fixtures; screenshots kept outside the repo.
-  - **The branch is behind `main`** (PRs #19–#26). Merging `main` into it was not done: the original task forbade it and
-    the permission check refused it. `git diff` of `main` since the merge base touches `viewer/tab/mod.rs` lightly
-    (12 lines) and `main.rs` (16), so the merge should be small; the owner decides.
+  - `main` (PRs #19–#26) was merged into the branch on the owner's request (merge commit, no rebase).
   - Missing / wrong: GL objects of a closed tab aren't freed (no GL context in `Drop`); costume colours (always `Nr`);
     shields, items, projectiles, effects, stage animations, TEV and the stage's lights and fog; FD's edge lines magenta;
     unmapped action states (above) show the Wait/Fall animation; no root-motion handling; Ganondorf shows his sword
     (default visibility); not tested on Windows.
+- **2026-12-08 · 1.4** — Details panel in `crates/app/src/library/details/`: a right-hand panel in the library for the
+  selected replay.
+  - `model.rs` is the pure, tested part: `Details::new(&Stats, ports)` formats every number once (sections of
+    `StatRow`s, one value per player) and builds the `StockLoss` list (who, when, percent, `Kill::By { move_name, … }`
+    or `Kill::SelfDestruct`, blast-zone `Direction`, `jump_to`). `every_number_matches_slippi_js` builds `Details`
+    from our stats and from slippi-js's reference JSON (`test/fixtures/expected/stats/`) on the 8 fixtures and
+    compares them, so the panel shows exactly what slippi-js's numbers would.
+  - `mod.rs`: one `details` thread, started on first use, that works only on the **latest** request (arrowing
+    through the list doesn't queue every replay passed); stats panics are caught. Results are cached in memory by
+    path + size + mtime (64 entries). The 8-minute fixture takes 93 ms from reading the file to the finished numbers
+    in a release build ("Computed in … ms" under the table).
+  - Stock rows are links: `DetailsAction::Open { path, frame }` → `OpenTabs::open(ctx, path, Some(frame))`, which now
+    also **moves an already open tab** to that frame (paused, `ViewerTab::seek`); `open(…, None)` still leaves it
+    where it was.
+  - **For 5.1:** the event summary isn't there yet. Add it as another `Section` (or its own list) in `Details::new`
+    from 5.1's output, and compute it in the same worker (`compute` in `mod.rs`). 5.1's results could share this
+    cache or replace it with its hash-keyed one.
+  - The default proportional font has no arrow glyphs (the monospace one does): the blast-zone arrow is drawn in
+    monospace (`fonts_have_the_glyphs` checks it).
+  - Outside `Touches`: `svr_core::melee::move_name` (additive: slippi-js 9.1.3 `moves.json`), `svr-analysis` added
+    to the app's dependencies, `main.rs` (the panel), `app/tabs/mod.rs` (`open` seeks an open tab),
+    `viewer/tab/mod.rs` (`seek`).
+  - Checked in the real app (Xvfb, release build, the fixtures as the library): stats and stock list for 1v1,
+    doubles (inputs only, with the 1v1 note), unfinished replays (note on where the stats stop), the hover text, and a
+    click on a stock opening the viewer paused 2 s before the kill; clicking and double-clicking in the list.
+  - The panel is **always shown in the library** (a hint when nothing is selected): when it only appeared on the
+    first selection, the filter bar wrapped and the list moved down a row under the pointer, so the second click of
+    a double-click could open a different replay.

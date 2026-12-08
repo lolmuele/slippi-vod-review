@@ -15,6 +15,7 @@ path = "src/main.rs"
 [dependencies]
 eframe.workspace = true
 libmpv2.workspace = true
+svr-analysis.workspace = true
 svr-core.workspace = true
 svr-dolphin.workspace = true
 svr-indexer.workspace = true

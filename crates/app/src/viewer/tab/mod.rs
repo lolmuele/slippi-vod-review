@@ -214,6 +214,18 @@ impl ViewerTab {
         self.tracks.retain(|t| t.id != id);
     }
 
+    /// Pause and show `frame` (a link from elsewhere in the app, like the details panel's
+    /// stocks); before the replay is loaded, it's shown from there.
+    pub fn seek(&mut self, frame: Frame) {
+        match &mut self.playback {
+            Some(pb) => {
+                pb.pause();
+                pb.seek(frame);
+            }
+            None => self.start_frame = Some(frame),
+        }
+    }
+
     /// Stop playing (the tab was hidden).
     pub fn pause(&mut self) {
         if let Some(pb) = &mut self.playback {
