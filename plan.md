@@ -60,7 +60,7 @@ It is written so that independent agents can each pick up one step, finish it, a
 | 3.3 | Markers (create, edit, jump) | 2.5 | done |
 | 3.4 | Marker actions & bindings (pause, show/hide layers, …) | 3.2, 3.3 | done |
 | 3.5 | Presentation mode | 3.4 | done |
-| 4.1 | Session file format + save/load/autosave | 3.4, 2.6 | todo |
+| 4.1 | Session file format + save/load/autosave | 3.4, 2.6 | in progress |
 | 4.2 | Missing-replay relinking + portability hooks | 4.1 | todo |
 | 5.0 | Stats library (port of slippi-js stats: conversions, combos, actions, overall) | 0.4 | done |
 | 5.1 | Game event detection library | 5.0 | todo |
