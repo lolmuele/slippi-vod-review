@@ -352,3 +352,50 @@ fn summaries_and_seconds() {
     assert_eq!(seconds_text(250), "0.25 s");
     assert_eq!(seconds_text(100), "0.1 s");
 }
+
+#[test]
+fn arriving_at_a_marker_runs_it_like_playback_reaching_it() {
+    let (arrows, circles) = (Uuid::new_v4(), Uuid::new_v4());
+    let a = marker(
+        100,
+        vec![
+            MarkerAction::Pause {
+                auto_resume_after_ms: None,
+            },
+            MarkerAction::ShowLayer { layer_id: arrows },
+        ],
+    );
+    let b = marker(
+        200,
+        vec![
+            MarkerAction::Pause {
+                auto_resume_after_ms: Some(500),
+            },
+            MarkerAction::ShowLayer { layer_id: circles },
+            MarkerAction::SetSpeed { speed: 0.5 },
+        ],
+    );
+    let mut r = Rig::new(vec![a.clone(), b.clone()]);
+    r.pb.play();
+    r.tick(16);
+    r.rt.arrive(&mut r.pb, &b);
+    r.tick(0);
+    assert_eq!((r.pb.frame(), r.pb.is_playing()), (200, false));
+    assert_eq!(r.shown(circles), Some(true));
+    assert_eq!(r.pb.speed(), 0.5);
+    assert_eq!(r.rt.resume_in(r.clock.now()), Some(Duration::from_millis(500)));
+
+    r.rt.arrive(&mut r.pb, &a);
+    r.tick(0);
+    assert_eq!(r.pb.frame(), 100);
+    assert_eq!(r.shown(circles), None, "what B did is dropped going back");
+    assert_eq!(r.shown(arrows), Some(true));
+    assert_eq!(r.rt.resume_in(r.clock.now()), None, "A waits for the user");
+    r.tick(1000);
+    assert!(!r.pb.is_playing());
+
+    r.rt.set_armed(false);
+    r.rt.arrive(&mut r.pb, &b);
+    assert_eq!(r.pb.frame(), 200, "disarmed: just goes there");
+    assert_eq!(r.rt.forced(), &[]);
+}

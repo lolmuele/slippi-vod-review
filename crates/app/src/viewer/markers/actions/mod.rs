@@ -143,6 +143,41 @@ impl MarkerRuntime {
         paused
     }
 
+    /// Go to `marker` as if playback had just reached it (presentation mode's `←` / `→`, 3.5):
+    /// what actions did so far is dropped, its show / hide / speed actions run (when armed), and
+    /// playback stops on it, resuming by itself if its pause says so.
+    pub fn arrive<C: Clock>(&mut self, pb: &mut PlaybackController<C>, marker: &Marker) {
+        self.reset();
+        pb.pause();
+        pb.seek(marker.frame);
+        if self.armed {
+            self.run_actions(pb, marker);
+        }
+        pb.take_events();
+    }
+
+    /// Run `marker`'s actions except the pause; returns its pause's auto-resume (`None`: no
+    /// pause, `Some(None)`: a pause that waits for the user).
+    fn run_actions<C: Clock>(
+        &mut self,
+        pb: &mut PlaybackController<C>,
+        marker: &Marker,
+    ) -> Option<Option<u32>> {
+        let mut pause = None;
+        for action in &marker.actions {
+            match action {
+                MarkerAction::Pause { auto_resume_after_ms } => pause = Some(*auto_resume_after_ms),
+                MarkerAction::ShowLayer { layer_id } => self.forced.push((*layer_id, true)),
+                MarkerAction::HideLayer { layer_id } => self.forced.push((*layer_id, false)),
+                MarkerAction::SetSpeed { speed } => pb.set_speed(*speed),
+            }
+        }
+        if let Some(auto) = pause {
+            self.resume_at = auto.map(|ms| pb.clock().now() + Duration::from_millis(u64::from(ms)));
+        }
+        pause
+    }
+
     /// Run the actions of the markers in `from + 1 ..= to`; returns whether one paused.
     fn fire<C: Clock>(
         &mut self,
@@ -157,19 +192,9 @@ impl MarkerRuntime {
             .collect();
         reached.sort_by_key(|m| m.frame);
         for m in reached {
-            let mut pause = None;
-            for action in &m.actions {
-                match action {
-                    MarkerAction::Pause { auto_resume_after_ms } => pause = Some(*auto_resume_after_ms),
-                    MarkerAction::ShowLayer { layer_id } => self.forced.push((*layer_id, true)),
-                    MarkerAction::HideLayer { layer_id } => self.forced.push((*layer_id, false)),
-                    MarkerAction::SetSpeed { speed } => pb.set_speed(*speed),
-                }
-            }
-            if let Some(auto) = pause {
+            if self.run_actions(pb, m).is_some() {
                 pb.pause();
                 pb.seek(m.frame);
-                self.resume_at = auto.map(|ms| pb.clock().now() + Duration::from_millis(u64::from(ms)));
                 return true;
             }
         }

@@ -10,6 +10,7 @@
 //! keybinding system (`app::keybinds`) as commands, which map onto the same
 //! [`TransportAction`]s as the buttons.
 
+pub mod present;
 pub mod transport;
 
 use crate::app::keybinds::{CommandId, Keymap};
@@ -49,6 +50,10 @@ pub struct ViewerTab {
     editing_marker: Option<uuid::Uuid>,
     /// What markers do when playback reaches them (3.4).
     marker_rt: MarkerRuntime,
+    /// Presentation mode (3.5), and whether marker actions were on before it turned them on.
+    presenting: Option<bool>,
+    /// Show the note of the marker paused on as a caption while presenting.
+    captions: bool,
 }
 
 /// Behind the letterbox bars of the viewport box.
@@ -75,6 +80,8 @@ impl ViewerTab {
             markers: Markers::default(),
             editing_marker: None,
             marker_rt: MarkerRuntime::default(),
+            presenting: None,
+            captions: true,
         }
     }
 
@@ -93,6 +100,7 @@ impl ViewerTab {
         copy.overlay = self.overlay.duplicate(copy.overlay.id());
         copy.markers = self.markers.clone();
         copy.marker_rt = self.marker_rt.duplicate();
+        copy.captions = self.captions;
         copy
     }
 
@@ -224,13 +232,17 @@ impl ViewerTab {
         for &cmd in commands {
             if cmd == CommandId::Back && self.overlay.draw_mode() {
                 self.overlay.set_draw_mode(false); // Esc leaves draw mode before fullscreen
+            } else if cmd == CommandId::Back && self.presenting() {
+                self.set_presenting(false); // then presentation mode
+            } else if self.presenting() && self.present_command(cmd) {
+                // ← / → went to a marker
             } else if !self.overlay.command(cmd) && !self.marker_command(cmd, &mut actions) {
                 actions.extend(transport::for_command(cmd));
             }
         }
         let mut marker_actions = Vec::new();
 
-        if !fullscreen {
+        if !fullscreen && !self.presenting() {
             let side = egui::Panel::right(self.id.with("side"))
                 .resizable(true)
                 .default_size(270.0)
@@ -245,6 +257,10 @@ impl ViewerTab {
                     ui.separator();
                     ui.heading("Markers");
                     marker_switches(ui, self.id, &mut self.marker_rt, bind_key.as_deref());
+                    ui.checkbox(&mut self.captions, "Notes as captions when presenting")
+                        .on_hover_text(
+                            "In presentation mode, show a marker's note over the view while paused on it",
+                        );
                     marker_actions.extend(markers::ui::list(
                         ui,
                         list_id,
@@ -270,6 +286,7 @@ impl ViewerTab {
             side_panel: self.side_panel,
             fullscreen,
             draw_mode: self.overlay.draw_mode(),
+            presenting: self.presenting(),
         });
         egui::Panel::bottom(self.id.with("controls")).show(ui, |ui| {
             ui.add_space(2.0);
@@ -287,9 +304,16 @@ impl ViewerTab {
                 playing: s.playing,
             });
             let timeline_id = self.id.with("timeline");
+            // Presenting keeps only the markers' row.
+            let shown_tracks: std::borrow::Cow<[Track]> = if self.presenting() {
+                let markers_only = |t: &&Track| t.id == markers::TRACK_ID;
+                self.tracks.iter().filter(markers_only).cloned().collect()
+            } else {
+                std::borrow::Cow::Borrowed(&self.tracks)
+            };
             for a in self
                 .timeline
-                .show(ui, timeline_id, playhead.as_ref(), &self.tracks)
+                .show(ui, timeline_id, playhead.as_ref(), &shown_tracks)
             {
                 match a {
                     TimelineAction::Seek(f) => actions.push(TransportAction::Seek(f)),
@@ -360,6 +384,12 @@ impl ViewerTab {
                 self.source.paint(&ui.painter_at(view), view);
                 let scene = scene(self.playback.as_ref(), &self.markers, &self.marker_rt);
                 self.overlay.show(ui, view, keys, &scene);
+                if self.presenting()
+                    && self.captions
+                    && let Some(text) = present::caption(scene.frame, scene.playing, scene.markers)
+                {
+                    present::paint_caption(ui, view, text);
+                }
                 let mut clicks = Vec::new();
                 let Some(response) = response else {
                     return clicks;
@@ -399,6 +429,52 @@ impl ViewerTab {
         if drawn && let Some(m) = self.markers.get_mut(id) {
             marker_actions::ensure_pause(m);
         }
+    }
+
+    /// Whether the tab is in presentation mode (the app hides its bars then too).
+    pub fn presenting(&self) -> bool {
+        self.presenting.is_some()
+    }
+
+    /// Enter or leave presentation mode. Entering leaves draw mode and turns marker actions on;
+    /// leaving puts them back as they were.
+    pub fn set_presenting(&mut self, on: bool) {
+        match (on, self.presenting) {
+            (true, None) => {
+                self.presenting = Some(self.marker_rt.armed());
+                self.marker_rt.set_armed(true);
+                self.overlay.set_draw_mode(false);
+                self.editing_marker = None;
+            }
+            (false, Some(armed)) => {
+                self.presenting = None;
+                self.marker_rt.set_armed(armed);
+            }
+            _ => {}
+        }
+    }
+
+    /// A key while presenting: `←` / `→` and `N` / `Shift+N` go to the previous / next marker
+    /// as if playback had reached it; `←` before the first marker goes to the start. Returns
+    /// whether `cmd` was one of them.
+    fn present_command(&mut self, cmd: CommandId) -> bool {
+        let step = match cmd {
+            CommandId::SkipBack | CommandId::PreviousMarker => present::Step::Previous,
+            CommandId::SkipForward | CommandId::NextMarker => present::Step::Next,
+            _ => return false,
+        };
+        let Some(pb) = &mut self.playback else {
+            return true;
+        };
+        match present::target(step, pb.frame(), self.markers.all()) {
+            Some(m) => self.marker_rt.arrive(pb, m),
+            None if step == present::Step::Previous => {
+                pb.pause();
+                pb.seek(pb.first_frame());
+            }
+            None => {}
+        }
+        true
     }
 
     /// Handle a marker key: `M` adds a marker at the current frame, `N` / `Shift+N` jump to the
@@ -445,6 +521,10 @@ impl ViewerTab {
                     ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(on));
                 }
                 TransportAction::LeaveFullscreen => Self::leave_fullscreen(ctx),
+                TransportAction::TogglePresentation => {
+                    let on = !self.presenting();
+                    self.set_presenting(on);
+                }
                 TransportAction::ToggleDrawMode => {
                     let on = !self.overlay.draw_mode();
                     self.overlay.set_draw_mode(on);
@@ -1340,5 +1420,105 @@ mod tests {
         h.frame(vec![key(egui::Key::Space, Modifiers::NONE)]);
         assert!(h.playing());
         assert!(!shown(&h), "resuming hides it");
+    }
+
+    /// 3.5's "done when": a prepared tab walked through with only `Space` and `←` / `→`.
+    #[test]
+    fn presentation_walks_through_markers_with_space_and_arrows() {
+        use svr_core::types::MarkerAction as Action;
+        let mut h = Harness::new(fixture("ko-ps-roy-puff-v3.19.1.slp"));
+        let arrows = uuid::Uuid::new_v4();
+        for (f, actions) in [
+            (
+                300,
+                vec![
+                    Action::Pause {
+                        auto_resume_after_ms: None,
+                    },
+                    Action::ShowLayer { layer_id: arrows },
+                ],
+            ),
+            (
+                400,
+                vec![Action::Pause {
+                    auto_resume_after_ms: None,
+                }],
+            ),
+        ] {
+            let id = h.tab.markers.add(f);
+            let m = h.tab.markers.get_mut(id).unwrap();
+            m.actions = actions;
+            if f == 300 {
+                m.note = Some("Watch his DI".into());
+            }
+        }
+        h.tab.marker_rt.set_armed(false); // preparing
+        seek(&mut h, 280);
+
+        // Press and release, like a user: egui ignores clicks while a key is held.
+        let press = |h: &mut Harness, k| {
+            h.frame(vec![key(k, Modifiers::NONE)]);
+            let up = Event::Key {
+                key: k,
+                physical_key: None,
+                pressed: false,
+                repeat: false,
+                modifiers: Modifiers::NONE,
+            };
+            h.frame(vec![up]);
+        };
+        press(&mut h, egui::Key::P);
+        assert!(h.tab.presenting());
+        assert!(h.tab.marker_rt.armed(), "presenting arms the markers");
+        assert_eq!(
+            h.ctx
+                .read_response(h.tab.id.with("side"))
+                .map(|r| r.rect.width() > 1.0),
+            None,
+            "no side panel"
+        );
+        let caption = |h: &Harness| {
+            let pb = h.tab.playback.as_ref().unwrap();
+            present::caption(pb.frame(), pb.is_playing(), h.tab.markers.all()).map(String::from)
+        };
+
+        play_until(&mut h, 300); // Space
+        assert_eq!(
+            (h.frame_no(), h.playing()),
+            (300, false),
+            "stops at the first marker"
+        );
+        assert_eq!(h.tab.marker_rt.forced(), &[(arrows, true)]);
+        assert_eq!(caption(&h).as_deref(), Some("Watch his DI"));
+        play_until(&mut h, 400); // Space again
+        assert_eq!((h.frame_no(), h.playing()), (400, false), "on to the next");
+        assert_eq!(caption(&h), None);
+
+        press(&mut h, egui::Key::ArrowLeft);
+        assert_eq!((h.frame_no(), h.playing()), (300, false), "← goes back a marker");
+        assert_eq!(h.tab.marker_rt.forced(), &[(arrows, true)], "as if reached");
+        press(&mut h, egui::Key::ArrowRight);
+        assert_eq!(h.frame_no(), 400, "→ to the next");
+        assert_eq!(
+            h.tab.marker_rt.forced(),
+            &[],
+            "the arrows were the first marker's"
+        );
+        press(&mut h, egui::Key::ArrowRight);
+        assert_eq!(h.frame_no(), 400, "no marker after the last");
+        press(&mut h, egui::Key::ArrowLeft);
+        press(&mut h, egui::Key::ArrowLeft);
+        assert_eq!(h.frame_no(), -123, "before the first marker: the start");
+
+        press(&mut h, egui::Key::Escape);
+        assert!(!h.tab.presenting(), "Esc leaves");
+        assert!(!h.tab.marker_rt.armed(), "markers as they were");
+        press(&mut h, egui::Key::ArrowRight);
+        assert_eq!(h.frame_no(), -123 + SKIP_LARGE, "→ skips 10 s again");
+
+        h.click(TransportAction::TogglePresentation);
+        assert!(h.tab.presenting(), "the button enters");
+        h.click(TransportAction::TogglePresentation);
+        assert!(!h.tab.presenting(), "and leaves");
     }
 }
