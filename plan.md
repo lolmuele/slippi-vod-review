@@ -754,7 +754,7 @@ Goal: at frame N of a replay, hand control of port X to a real controller with t
   - [x] Static stage render in bind pose with glow inside an `egui::PaintCallback` (dev example), stage camera.
   - [x] Textures: I4, I8, IA4, IA8, RGB565, RGB5A3, RGBA8, CMPR, C4/C8/C14X2 with palettes.
   - [x] Fighter model in bind pose (envelope / single-bind skinning at rest).
-  - [ ] Joint animation (figatree tracks) posed by action state + frame from a replay read through `crates/replay`. (Figatree playback done; replay posing next.)
+  - [x] Joint animation (figatree tracks) posed by action state + frame from a replay read through `crates/replay`.
   - [ ] Materials / TEV, more stages, effects, HUD (melee-3d-viewer's feature list).
   - [x] Viewer source "3D" in the app, driven by the playback controller (first version: see the notes; not yet
         checked on Windows, and the branch still needs `main` merged in).
