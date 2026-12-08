@@ -142,8 +142,16 @@ pub struct AnnotationLayer {
     pub source: LayerSource,
     #[serde(default)]
     pub visibility: Visibility,
+    /// Switched off by the user (the layer panel's eye): hidden whatever `visibility` says,
+    /// which is kept for when it is switched on again (3.2).
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub hidden: bool,
     #[serde(default)]
     pub shapes: Vec<Shape>,
+}
+
+fn is_false(b: &bool) -> bool {
+    !*b
 }
 
 /// What the viewer shows: the built-in 2D renderer or the pre-rendered HQ video.
@@ -242,6 +250,7 @@ mod tests {
                     marker_id,
                     until: VisibleUntil::Resume,
                 },
+                hidden: false,
                 shapes: vec![
                     Shape::Arrow {
                         from: NPoint { x: 0.1, y: 0.2 },

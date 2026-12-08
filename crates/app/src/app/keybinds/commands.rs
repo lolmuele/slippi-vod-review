@@ -47,6 +47,7 @@ pub enum CommandId {
     // App
     SaveSession,
     NextTab,
+    PreviousTab,
     CloseTab,
     Shortcuts,
 }
@@ -174,26 +175,27 @@ pub const COMMANDS: &[CommandDef] = &[
     later(def(C::SwitchSource, "viewer.switchSource", "Switch 2D / HQ video", G::View, S::Viewer, key(Key::V))),
     later(def(C::Presentation, "viewer.presentation", "Presentation mode", G::View, S::Viewer, key(Key::P))),
     def(C::Back, "app.back", "Leave fullscreen, draw or presentation mode", G::View, S::Global, key(Key::Escape)),
-    later(def(C::ToggleDrawMode, "draw.toggleMode", "Draw mode (pauses)", G::Drawing, S::Viewer, key(Key::D))),
-    later(def(C::ToggleDrawings, "draw.toggleVisible", "Show / hide all drawings", G::Drawing, S::Viewer, key(Key::H))),
-    later(def(C::ToolPen, "draw.toolPen", "Pen", G::Drawing, S::Draw, key(Key::Num1))),
-    later(def(C::ToolArrow, "draw.toolArrow", "Arrow", G::Drawing, S::Draw, key(Key::Num2))),
-    later(def(C::ToolLine, "draw.toolLine", "Line", G::Drawing, S::Draw, key(Key::Num3))),
-    later(def(C::ToolRectangle, "draw.toolRectangle", "Rectangle", G::Drawing, S::Draw, key(Key::Num4))),
-    later(def(C::ToolEllipse, "draw.toolEllipse", "Ellipse", G::Drawing, S::Draw, key(Key::Num5))),
-    later(def(C::ToolText, "draw.toolText", "Text", G::Drawing, S::Draw, key(Key::Num6))),
-    later(def(C::ToolEraser, "draw.toolEraser", "Eraser", G::Drawing, S::Draw, key(Key::Num7))),
-    later(repeating(def(C::Undo, "draw.undo", "Undo", G::Drawing, S::Viewer, ctrl(Key::Z)))),
-    later(repeating(def(C::Redo, "draw.redo", "Redo", G::Drawing, S::Viewer, Some(KeyChord::ctrl_shift(Key::Z))))),
+    def(C::ToggleDrawMode, "draw.toggleMode", "Draw mode (pauses)", G::Drawing, S::Viewer, key(Key::D)),
+    def(C::ToggleDrawings, "draw.toggleVisible", "Show / hide all drawings", G::Drawing, S::Viewer, key(Key::H)),
+    def(C::ToolPen, "draw.toolPen", "Pen", G::Drawing, S::Draw, key(Key::Num1)),
+    def(C::ToolArrow, "draw.toolArrow", "Arrow", G::Drawing, S::Draw, key(Key::Num2)),
+    def(C::ToolLine, "draw.toolLine", "Line", G::Drawing, S::Draw, key(Key::Num3)),
+    def(C::ToolRectangle, "draw.toolRectangle", "Rectangle", G::Drawing, S::Draw, key(Key::Num4)),
+    def(C::ToolEllipse, "draw.toolEllipse", "Ellipse", G::Drawing, S::Draw, key(Key::Num5)),
+    def(C::ToolText, "draw.toolText", "Text", G::Drawing, S::Draw, key(Key::Num6)),
+    def(C::ToolEraser, "draw.toolEraser", "Eraser", G::Drawing, S::Draw, key(Key::Num7)),
+    repeating(def(C::Undo, "draw.undo", "Undo", G::Drawing, S::Viewer, ctrl(Key::Z))),
+    repeating(def(C::Redo, "draw.redo", "Redo", G::Drawing, S::Viewer, Some(KeyChord::ctrl_shift(Key::Z)))),
     later(def(C::ClearLayer, "draw.clearLayer", "Clear the active layer here (asks first)", G::Drawing, S::Viewer, key(Key::Delete))),
-    later(def(C::AddMarker, "marker.add", "Add a marker here", G::Markers, S::Viewer, key(Key::M))),
-    later(repeating(def(C::NextMarker, "marker.next", "Next marker", G::Markers, S::Viewer, key(Key::N)))),
-    later(repeating(def(C::PreviousMarker, "marker.previous", "Previous marker", G::Markers, S::Viewer, shift(Key::N)))),
+    def(C::AddMarker, "marker.add", "Add a marker here", G::Markers, S::Viewer, key(Key::M)),
+    repeating(def(C::NextMarker, "marker.next", "Next marker", G::Markers, S::Viewer, key(Key::N))),
+    repeating(def(C::PreviousMarker, "marker.previous", "Previous marker", G::Markers, S::Viewer, shift(Key::N))),
     later(repeating(def(C::NextEvent, "event.next", "Next event", G::Markers, S::Viewer, key(Key::E)))),
     later(repeating(def(C::PreviousEvent, "event.previous", "Previous event", G::Markers, S::Viewer, shift(Key::E)))),
     later(def(C::TakeOver, "viewer.takeOver", "Take over a player…", G::Markers, S::Viewer, key(Key::T))),
     later(def(C::SaveSession, "session.save", "Save session", G::App, S::Global, ctrl(Key::S))),
-    def(C::NextTab, "app.nextTab", "Next tab", G::App, S::Global, ctrl(Key::Tab)),
+    repeating(def(C::NextTab, "app.nextTab", "Next tab", G::App, S::Global, ctrl(Key::Tab))),
+    repeating(def(C::PreviousTab, "app.previousTab", "Previous tab", G::App, S::Global, Some(KeyChord::ctrl_shift(Key::Tab)))),
     def(C::CloseTab, "app.closeTab", "Close tab", G::App, S::Global, ctrl(Key::W)),
     def(C::Shortcuts, "app.shortcuts", "Keyboard shortcuts", G::App, S::Global, key(Key::Questionmark)),
 ];
@@ -264,6 +266,7 @@ mod tests {
         assert_eq!(k(C::Redo).as_deref(), Some("Ctrl+Shift+Z"));
         assert_eq!(k(C::ToolEraser).as_deref(), Some("7"));
         assert_eq!(k(C::NextTab).as_deref(), Some("Ctrl+Tab"));
+        assert_eq!(k(C::PreviousTab).as_deref(), Some("Ctrl+Shift+Tab"));
         assert_eq!(k(C::Shortcuts).as_deref(), Some("Questionmark"));
     }
 }
