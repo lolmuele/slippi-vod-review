@@ -44,7 +44,7 @@ It is written so that independent agents can each pick up one step, finish it, a
 | R0b | Research: Rust native (egui + libmpv) video vs Chromium, peppi on a real library, on the main machine ([report](docs/research/R0b-rust-native-desktop.md)) | — | done |
 | R1  | Research: driving Slippi playback Dolphin + frame dumping | — | todo |
 | R2  | Research: 2D renderer assets (animations, stages) | — | todo |
-| R3  | Research: player take-over approaches | — | todo |
+| R3  | Research: player take-over approaches ([report](docs/research/R3-takeover.md)) | — | done |
 | 1.1 | Replay directories settings UI | 0.2 | done |
 | 1.2 | Replay indexer (thread pool + cache + file watching) | 0.2, 0.4 | done |
 | 1.3 | Replay browser list (players, result, stock diff, filters) | 1.1, 1.2 | done |
@@ -125,6 +125,7 @@ but they aren't tested), live spectating of games in progress.
 | 2026-12-08 | Viewer widgets only emit **`TransportAction`s**, applied in one place (`viewer::tab::transport::apply`) | Buttons, viewport clicks and keys already share it; 2.4's command registry maps its commands onto the same actions instead of calling the controller from each widget |
 | 2026-12-08 | Shortcut keys are taken out of egui's **raw input** (`eframe::App::raw_input_hook`), before egui runs the frame; keys are blocked only while a text field has focus or a popup is open | egui counts *any* focused widget (even a button) as wanting the keyboard, moves focus on arrow keys and Tab, and clicks the focused widget on Space, all from the raw input. Reading keys inside the frame meant shortcuts either did nothing after a click or fired twice |
 | 2026-12-07 | Step backwards with an **exact seek to frame N−1**, never mpv's `frame-back-step` | `frame-back-step` stalled on 6/30 back-steps in R0b; exact seeks were 100 % exact and fast |
+| 2026-12-08 | Take-over stage A = **TM-CE Lab savestate from `tm_replay`** (MIT; what rwing uses); stage B = **spike a Gecko code + `shouldResync: false`** in our playback user folder before any fork (see [R3](docs/research/R3-takeover.md)) | The exporter exists and works on our fixtures; Dolphin savestates can't move between playback and TM-CE. Playback's overwrites are inputs, plus position/RNG only when resync is on, which the comm file can turn off |
 | 2026-12-07 | **Take-over is staged**: research first, then the simplest working approach (savestate / TM CE), then optionally a patched playback Dolphin | Smooth take-over probably needs C++/ASM changes to Slippi; it shouldn't block the rest of the app |
 | 2026-12-07 | Session files reference replays by **path + content hash**, never by path alone | Lets missing replays be relinked, and keeps portable sessions possible later |
 | 2026-12-07 | Internal time unit is the **Slippi frame index** (integer, starts at −123) everywhere: markers, events, drawings, video sync | One unit, no float drift; matches peppi and slippi-js |
@@ -347,6 +348,10 @@ Goal: at frame N of a replay, hand control of port X to a real controller with t
    protection), which would need disabling. What happens to the *other* port: keep replaying its
    recorded inputs, stand still, or a second controller? Estimate the effort.
 - **Recommendation:** which approach 7.1 implements (stage A) and whether 7.3 (stage B) is worth it.
+- **Done** (2026-12-08, [report](docs/research/R3-takeover.md)): exists (rwing / Melee Improover via the MIT crate
+  `tm_replay`, which works on our 1v1 fixtures); stage A = export a TM-CE Lab savestate with it (owner to accept its
+  embedded game-derived data); stage B looks doable with a Gecko code in our own playback user folder plus
+  `shouldResync: false`, to be proven by a spike. The owner's own workflow (item 2) is still an open question.
 
 ---
 
@@ -680,6 +685,11 @@ Goal: at frame N of a replay, hand control of port X to a real controller with t
   - [ ] Clear step-by-step instructions shown in-app for any steps that stay manual.
 - **Done when:** the coach can go from "paused at a frame" to "controlling port X in that
   situation" in under ~30 s, on Linux and Windows.
+- _R3: export a TM-CE Lab savestate (`.gci`) with the `tm_replay` crate (MIT) into the netplay Dolphin's
+  `User/GC/USA/Card A` GCI folder, launch the user's TM-CE ISO, then Lab → Import is manual. Check the frame range
+  and catch panics (it indexes out of bounds); show the frame really exported (it moves back to a "safe" frame,
+  often ~1 s in combos); refuse doubles/special states with a message. **Blocked on the owner** accepting the
+  crate's embedded game-derived blobs (R3 §4). Don't read or copy TM-CE's source (its README forbids it)._
 
 ### 7.2 Take-over UX
 - **Touches:** viewer UI
@@ -691,6 +701,10 @@ Goal: at frame N of a replay, hand control of port X to a real controller with t
 - **Done when:** a take-over point prepared in a session can be launched with one key during a review.
 
 ### 7.3 Take-over stage B: patched playback Dolphin (optional)
+- _R3: first a 1–2 day spike of a fork-free version: `shouldResync: false` in the comm file plus a Gecko code in
+  our own playback user folder (`GameSettings/GALE01.ini`) that, from frame N, copies port X's real pad status
+  over the inputs `RestoreGameFrame` wrote. Only if that fails, the fork below. If it works, consider making it the
+  main take-over path (exact state, no menus, no ISO patch)._
 - **Touches:** a separate fork repo (Dolphin and/or slippi-ssbm-asm) + `crates/takeover/`
 - **Do:** only if R3 judged it feasible: a playback build where, from frame N, port X's inputs come
   from a real controller. Build it in CI for Linux and Windows; the app downloads or locates it.
@@ -1031,3 +1045,9 @@ _(Append here: gotchas, deviations from the plan, things the next agent must kno
   - Checked in the real app on Xvfb (release, 8-minute fixture): stock ticks and their tooltips, hover time,
     Ctrl+wheel zoom (overview and Fit appear, ruler goes to 5 s ticks), Fit, drag-scrubbing across the whole
     timeline while paused. Not checked on Windows or by hand.
+- **2026-12-08 · R3** — [Report](docs/research/R3-takeover.md); export check in `docs/research/R3-test/` (standalone
+  crate: `cargo run -- <replay.slp>` exports every 37 frames and measures how far `tm_replay` moves back).
+  - No TM-CE source was read (its README forbids LLM use); only its README and release list.
+  - `tm_replay` / `slp_parser` revisions used: `fe4063c` / `f18c533`. Both are git-only (not on crates.io).
+  - Not done: importing the `.gci` in TM-CE (needs the TM-CE ISO and menu input; no input tool on this machine), and
+    any stage B experiment. The owner's own take-over workflow wasn't asked (no questions this round).
