@@ -19,6 +19,7 @@ use crate::viewer::sources::twod::{Loaded, TwoDSource};
 use crate::viewer::timeline::{self, Playhead, Timeline, TimelineAction, Track};
 use eframe::egui::{self, Color32, Id, Sense, Ui};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use svr_core::Frame;
 use svr_core::consts::format_frame_time;
 use svr_core::melee;
@@ -35,33 +36,111 @@ pub struct ViewerTab {
     timeline: Timeline,
     /// Timeline rows: the stock-loss tracks, then whatever [`ViewerTab::set_track`] added.
     tracks: Vec<Track>,
+    /// The name the user gave the tab; `None` = the automatic title.
+    custom_title: Option<String>,
 }
+
+/// Numbers the tabs, so two tabs of the same replay don't share egui state.
+static NEXT_TAB: AtomicU64 = AtomicU64::new(0);
 
 impl ViewerTab {
     /// Start loading `path` (in the background) and show it from `start_frame` (or the start).
     pub fn open(path: PathBuf, ctx: &egui::Context, start_frame: Option<Frame>) -> Self {
         let wake = ctx.clone();
         Self {
-            id: Id::unique(("viewer-tab", &path)),
+            id: Id::unique(("viewer-tab", NEXT_TAB.fetch_add(1, Ordering::Relaxed))),
             source: TwoDSource::open(path, move || wake.request_repaint()),
             playback: None,
             start_frame,
             side_panel: true,
             timeline: Timeline::default(),
             tracks: Vec::new(),
+            custom_title: None,
         }
+    }
+
+    /// A new tab on the same replay, at the same frame, with the same display options and
+    /// name. The copy reads the file again (in the background, like any new tab).
+    pub fn duplicate(&self, ctx: &egui::Context) -> Self {
+        let frame = match &self.playback {
+            Some(pb) => Some(pb.frame()),
+            None => self.start_frame,
+        };
+        let mut copy = Self::open(self.path().to_path_buf(), ctx, frame);
+        copy.source.options = self.source.options;
+        copy.side_panel = self.side_panel;
+        copy.custom_title = self.custom_title.clone();
+        copy
+    }
+
+    /// Stable egui id of this tab (unique even for two tabs of the same replay).
+    pub fn id(&self) -> Id {
+        self.id
     }
 
     pub fn path(&self) -> &Path {
         self.source.path()
     }
 
-    /// "Fox vs Marth – Battlefield" once loaded, the file name before.
+    /// The name the user gave the tab, else [`ViewerTab::auto_title`].
     pub fn title(&self) -> String {
+        match &self.custom_title {
+            Some(t) => t.clone(),
+            None => self.auto_title(),
+        }
+    }
+
+    /// "Fox vs Marth – Battlefield" once loaded, the file name before.
+    pub fn auto_title(&self) -> String {
         match self.source.loaded() {
             Some(l) => title(l),
             None => file_name(self.path()),
         }
+    }
+
+    pub fn custom_title(&self) -> Option<&str> {
+        self.custom_title.as_deref()
+    }
+
+    /// Rename the tab; empty text (or `None`) goes back to the automatic title.
+    pub fn set_custom_title(&mut self, title: Option<String>) {
+        self.custom_title = title.map(|t| t.trim().to_string()).filter(|t| !t.is_empty());
+    }
+
+    /// Whether the replay is still being read.
+    pub fn is_loading(&self) -> bool {
+        self.source.loaded().is_none() && self.source.error().is_none()
+    }
+
+    /// Pick up the replay once it's read. [`ViewerTab::show`] does this too; the app calls it
+    /// for hidden tabs so their titles are right in the tab bar.
+    pub fn poll(&mut self) {
+        if self.source.poll()
+            && let Some((first, last)) = self.source.frame_range()
+        {
+            let mut pb = PlaybackController::new(Default::default(), first, last);
+            if let Some(f) = self.start_frame.take() {
+                pb.seek(f);
+            }
+            self.playback = Some(pb);
+            if let Some(l) = self.source.loaded() {
+                for track in timeline::track::stock_tracks(&l.game) {
+                    self.set_track(track);
+                }
+            }
+        }
+    }
+
+    /// The current frame, once loaded.
+    #[cfg(test)]
+    pub fn frame(&self) -> Option<Frame> {
+        self.playback.as_ref().map(PlaybackController::frame)
+    }
+
+    /// Whether the replay is playing.
+    #[cfg(test)]
+    pub fn is_playing(&self) -> bool {
+        self.playback.as_ref().is_some_and(PlaybackController::is_playing)
     }
 
     /// The frame on screen, once the replay is loaded.
@@ -111,20 +190,7 @@ impl ViewerTab {
     /// keyboard commands (the app takes them from the input); `keys` labels the tooltips.
     pub fn show(&mut self, ui: &mut Ui, keys: &Keymap, commands: &[CommandId]) {
         let ctx = ui.ctx().clone();
-        if self.source.poll()
-            && let Some((first, last)) = self.source.frame_range()
-        {
-            let mut pb = PlaybackController::new(Default::default(), first, last);
-            if let Some(f) = self.start_frame.take() {
-                pb.seek(f);
-            }
-            self.playback = Some(pb);
-            if let Some(l) = self.source.loaded() {
-                for track in timeline::track::stock_tracks(&l.game) {
-                    self.set_track(track);
-                }
-            }
-        }
+        self.poll();
         let fullscreen = Self::is_fullscreen(&ctx);
         let mut actions: Vec<_> = commands
             .iter()

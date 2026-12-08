@@ -54,7 +54,7 @@ It is written so that independent agents can each pick up one step, finish it, a
 | 2.3 | Viewer tab shell + transport controls | 2.1, 2.2 | done |
 | 2.4 | Keybinding system | 2.1 | done |
 | 2.5 | Timeline (scrubber, zoom, tracks framework) | 2.1 | done |
-| 2.6 | Multiple viewer tabs | 2.3 | todo |
+| 2.6 | Multiple viewer tabs | 2.3 | done |
 | 3.1 | Drawing layer (tools, undo) | 2.3 | todo |
 | 3.2 | Annotation layers + show/hide | 3.1 | todo |
 | 3.3 | Markers (create, edit, jump) | 2.5 | todo |
@@ -124,6 +124,7 @@ but they aren't tested), live spectating of games in progress.
 | 2026-12-07 | Dates and times in the UI use **`jiff`** (system time zone on Linux and Windows) | Needed for local dates in the list and the date filter; `std` has no time zones. Smaller API surface than `chrono`, tz database handled on both OSes |
 | 2026-12-08 | Viewer widgets only emit **`TransportAction`s**, applied in one place (`viewer::tab::transport::apply`) | Buttons, viewport clicks and keys already share it; 2.4's command registry maps its commands onto the same actions instead of calling the controller from each widget |
 | 2026-12-08 | Shortcut keys are taken out of egui's **raw input** (`eframe::App::raw_input_hook`), before egui runs the frame; keys are blocked only while a text field has focus or a popup is open | egui counts *any* focused widget (even a button) as wanting the keyboard, moves focus on arrow keys and Tab, and clicks the focused widget on Space, all from the raw input. Reading keys inside the frame meant shortcuts either did nothing after a click or fired twice |
+| 2026-12-08 | Viewer tabs: opening a replay that is already open **shows its tab**; a second tab on the same replay comes from "Duplicate". Tab order is Library first, Ctrl+Tab cycles through it | Double-clicking in the library twice shouldn't pile up copies; preparing two moments of one game is still possible |
 | 2026-12-07 | Step backwards with an **exact seek to frame N−1**, never mpv's `frame-back-step` | `frame-back-step` stalled on 6/30 back-steps in R0b; exact seeks were 100 % exact and fast |
 | 2026-12-07 | **Take-over is staged**: research first, then the simplest working approach (savestate / TM CE), then optionally a patched playback Dolphin | Smooth take-over probably needs C++/ASM changes to Slippi; it shouldn't block the rest of the app |
 | 2026-12-07 | Session files reference replays by **path + content hash**, never by path alone | Lets missing replays be relinked, and keeps portable sessions possible later |
@@ -475,7 +476,7 @@ Goal: at frame N of a replay, hand control of port X to a real controller with t
 | `F` | Fullscreen viewport |
 | `P` | Presentation mode |
 | `Ctrl+S` | Save session |
-| `Ctrl+Tab` / `Ctrl+W` | Next tab / close tab |
+| `Ctrl+Tab` / `Ctrl+Shift+Tab` / `Ctrl+W` | Next tab / previous tab / close tab |
 | `Esc` | Leave draw mode / presentation mode |
 
 - **Done when:** every default works, rebinding persists, and conflicts are detected and shown.
@@ -496,9 +497,12 @@ Goal: at frame N of a replay, hand control of port X to a real controller with t
 ### 2.6 Multiple viewer tabs
 - **Touches:** `crates/app/src/app/` (tab bar, `egui_dock` or a custom bar), `crates/app/src/session/` (tab state store)
 - **Do:**
-  - [ ] Tab bar: Library tab (fixed) + N viewer tabs; each tab keeps its own playback controller and annotation state.
-  - [ ] Only the active tab renders; background tabs pause.
-  - [ ] Tab title = "P1 char vs P2 char – stage", renamable.
+  - [x] Tab bar: Library tab (fixed) + N viewer tabs; each tab keeps its own playback controller and annotation state.
+        _A custom bar: close cross, middle-click, right-click menu (rename, duplicate, move left/right, close, close others);
+        tabs shrink to share the width, then the bar scrolls._
+  - [x] Only the active tab renders; background tabs pause.
+  - [x] Tab title = "P1 char vs P2 char – stage", renamable.
+        _Double-click to rename; an empty name goes back to the automatic one._
 - **Done when:** 5 tabs open at once, and switching keeps each tab's frame, markers and drawings.
 
 ---
@@ -1031,3 +1035,26 @@ _(Append here: gotchas, deviations from the plan, things the next agent must kno
   - Checked in the real app on Xvfb (release, 8-minute fixture): stock ticks and their tooltips, hover time,
     Ctrl+wheel zoom (overview and Fit appear, ruler goes to 5 s ticks), Fit, drag-scrubbing across the whole
     timeline while paused. Not checked on Windows or by hand.
+- **2026-12-08 · 2.6** — Viewer tabs.
+  - `session/tabs.rs`: `Tabs<T>` is the pure tab store (generic, unit-tested): the viewer tabs in order plus `Active`
+    (`Library` | `Viewer(i)`). Closing the shown tab shows its right neighbour, else the left one, else the Library;
+    `next` / `previous` cycle Library → tabs → Library; `move_tab` and `insert_after` keep the shown tab shown.
+  - `app/tabs/` (`OpenTabs`): owns `Tabs<ViewerTab>` and the bar; `open` (shows an already-open replay's tab instead of
+    opening it twice), `command` (NextTab / PreviousTab / CloseTab), `update` (polls every tab so hidden ones get
+    their titles once loaded, and pauses every tab that isn't shown), `show_bar`. Only the shown tab's `show` runs.
+    `main.rs` lost `MainView`, `viewer` and `view_switch`; the bar is its own row under the top bar (hidden in fullscreen).
+  - `app/tabs/bar.rs`: painted tabs with stable ids (`bar::tab_id(tab.id())`, `close_id`, `rename_id`, `library_id`)
+    for tests. The shown tab is scrolled into view whenever it or any title changes (a replay finishing loading
+    widens its tab).
+  - New command `app.previousTab` (Ctrl+Shift+Tab); NextTab / PreviousTab repeat when held.
+  - `ViewerTab` (outside `Touches`, small): ids are now numbered per tab (`Id::unique(("viewer-tab", n))`), because
+    egui's `Id::unique` is a plain hash and two tabs of one replay shared panel state before. New: `poll`,
+    `duplicate` (re-reads the file, same frame, display options and name), `custom_title` / `set_custom_title`,
+    `auto_title`, `is_loading`. **For 3.x:** markers and drawings live in `ViewerTab`, so they are per tab without
+    more work; `duplicate` should copy them. **For 4.1:** `Tabs` is the list a session saves; closing a tab doesn't
+    ask anything yet (nothing to lose before 3.1), 4.1 should ask when a tab has unsaved changes.
+  - `--replay` can be given several times (one tab each; the last is shown, `--frame` applies to it).
+  - Checked in the real app: five fixtures opened with `--replay` in a nested headless compositor
+    (`kwin_wayland --virtual --socket <name>`, then `WAYLAND_DISPLAY=<name>`; this machine now runs KDE and has no
+    Xvfb/xdotool), `--screenshot` shows all five tabs and the Library in 1280 px with the hidden tabs' titles loaded.
+    Clicking, renaming and keys were driven only by the headless egui tests (real pointer and key events), not by hand.
