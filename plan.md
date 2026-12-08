@@ -1332,5 +1332,7 @@ _(Append here: gotchas, deviations from the plan, things the next agent must kno
     `viewer/tab/mod.rs` (`seek`).
   - Checked in the real app (Xvfb, release build, the fixtures as the library): stats and stock list for 1v1,
     doubles (inputs only, with the 1v1 note), unfinished replays (note on where the stats stop), the hover text, and a
-    click on a stock opening the viewer paused 2 s before the kill. Mouse clicks on the *library list* didn't
-    register through `xdotool` on Xvfb (the arrow keys did); clicks in the panel worked.
+    click on a stock opening the viewer paused 2 s before the kill; clicking and double-clicking in the list.
+  - The panel is **always shown in the library** (a hint when nothing is selected): when it only appeared on the
+    first selection, the filter bar wrapped and the list moved down a row under the pointer, so the second click of
+    a double-click could open a different replay.

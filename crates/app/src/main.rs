@@ -502,7 +502,9 @@ impl eframe::App for SvrApp {
                     ui.add(image.maintain_aspect_ratio(true));
                 });
         }
-        if !in_viewer && let Some(row) = self.browser.selected().and_then(|p| self.library.get(p)) {
+        if !in_viewer {
+            // Always there in the library, so the list doesn't move when a replay is selected.
+            let row = self.browser.selected().and_then(|p| self.library.get(p));
             let mut open = None;
             egui::Panel::right("details")
                 .resizable(true)

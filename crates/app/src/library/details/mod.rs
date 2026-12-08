@@ -142,9 +142,14 @@ impl DetailsPanel {
         self.cache.get(&key)
     }
 
-    /// The panel for the selected replay.
-    pub fn show(&mut self, ui: &mut Ui, row: &Row) -> Option<DetailsAction> {
+    /// The panel for the selected replay, if there is one.
+    pub fn show(&mut self, ui: &mut Ui, row: Option<&Row>) -> Option<DetailsAction> {
         let mut action = None;
+        let Some(row) = row else {
+            ui.add_space(8.0);
+            ui.weak("Select a replay to see its stats and the stocks lost in it.");
+            return None;
+        };
         egui::ScrollArea::vertical().show(ui, |ui| {
             header(ui, row);
             ui.separator();
@@ -369,7 +374,7 @@ mod tests {
             };
             let mut action = None;
             let mut out = self.ctx.run_ui(raw, |ui| {
-                egui::CentralPanel::default().show(ui, |ui| action = self.panel.show(ui, row));
+                egui::CentralPanel::default().show(ui, |ui| action = self.panel.show(ui, Some(row)));
             });
             out.textures_delta.clear();
             action
