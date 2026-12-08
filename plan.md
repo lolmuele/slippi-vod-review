@@ -58,7 +58,7 @@ It is written so that independent agents can each pick up one step, finish it, a
 | 3.1 | Drawing layer (tools, undo) | 2.3 | done |
 | 3.2 | Annotation layers + show/hide | 3.1 | done |
 | 3.3 | Markers (create, edit, jump) | 2.5 | done |
-| 3.4 | Marker actions & bindings (pause, show/hide layers, …) | 3.2, 3.3 | todo |
+| 3.4 | Marker actions & bindings (pause, show/hide layers, …) | 3.2, 3.3 | done |
 | 3.5 | Presentation mode | 3.4 | todo |
 | 4.1 | Session file format + save/load/autosave | 3.4, 2.6 | todo |
 | 4.2 | Missing-replay relinking + portability hooks | 4.1 | todo |
@@ -145,6 +145,7 @@ but they aren't tested), live spectating of games in progress.
 | 2026-12-08 | **No game data in the repo or installer, ever**: 2D v2 outlines are downloaded at first use (pinned Slippi Lab commit + sha256), 3D renders read the user's own ISO (see [R2](docs/research/R2-2d-renderer-assets.md)) | Melee's models/animations are Nintendo's; Slippi Lab's MIT licence covers its code, not the traced outlines |
 | 2026-12-08 | **HQ video can also come from melee-3d-viewer** (MIT, pinned commit) driven headless, as a second backend to Dolphin frame dumping (step 6.5); its GX player / Export Video (`public/gx`, built from the unlicensed decompilation) are stripped and never used | Measured: real 3D stage and fighters, ~1 s load, 26 fps frame-exact in-page capture; no Dolphin config or real-time limit. Not a live in-app view, so R0b's "no browser in the app" stands |
 | 2026-12-08 | **Don't port the 3D renderer to Rust** | ~41.5k lines of TS (HSD scene graph, skinning, GX materials) for a picture we can already capture |
+| 2026-12-08 | Marker **show / hide layer actions are playback state, not edits**: they override the layer's rule (not its eye or its view) until the next jump (seek, step, skip, scrub) or until actions are switched off; the layer's saved rule never changes | A prepared tab looks the same every time it's opened or scrubbed; playing across the marker again redoes it (3.4) |
 | 2026-12-08 | Take-over 7.1 ships **none of `tm_replay`'s game-derived blobs** (R3 §4 option b): the function tables are generated from the user's ISO at first use (the crate's `extract_fn_table`), and the 54 KB match-init savestate has to come from the user's machine too, or 7.1 waits. Provisional: the owner was asked on PR #23 and may choose (a), using the crate as it is | Follows the R2 row above (no game data in the repo or installer). Switching to (a) later only removes work; shipping the blobs first couldn't be undone for copies already given out |
 
 ---
@@ -502,6 +503,7 @@ Goal: at frame N of a replay, hand control of port X to a real controller with t
 | `Delete` | Clear the active layer's shapes at this point (with confirm) |
 | `M` | Add marker at current frame |
 | `N` / `Shift+N` | Jump to next / previous marker |
+| `B` | Bind new drawings to the marker paused on (3.4) |
 | `E` / `Shift+E` | Jump to next / previous enabled event |
 | `V` | Switch source 2D ⇄ HQ video |
 | `T` | Take over… (opens the port picker) |
@@ -576,14 +578,17 @@ Goal: at frame N of a replay, hand control of port X to a real controller with t
 ### 3.4 Marker actions & bindings
 - **Touches:** `crates/app/src/viewer/markers/actions/`, `crates/core/src/types.rs`
 - **Do:**
-  - [ ] Marker editor: add actions — **pause** (optionally auto-resume after N s), **show layer X**,
+  - [x] Marker editor: add actions — **pause** (optionally auto-resume after N s), **show layer X**,
         **hide layer X**, **set speed**.
-  - [ ] A "bind drawing to marker" shortcut: while paused on a marker, newly drawn layers are
+  - [x] A "bind drawing to marker" shortcut: while paused on a marker, newly drawn layers are
         bound to it with `until: 'resume'` (shown when playback reaches the marker, hidden on resume).
         This is the main coaching flow: *pause here → show the arrows → resume*.
-  - [ ] Actions fire from `crossedFrames` during playback (2.1), never from seeks or scrubbing.
+        _`B` (or the side panel's "Bind drawings to markers") turns binding on for the tab; the marker gets a pause action
+        with its first bound drawing, if it has none._
+  - [x] Actions fire from `crossedFrames` during playback (2.1), never from seeks or scrubbing.
         A per-tab "markers armed" toggle turns them off entirely while preparing.
-  - [ ] Re-running playback across a marker fires its actions again.
+        _"Run marker actions" in the side panel._
+  - [x] Re-running playback across a marker fires its actions again.
 - **Done when:** a prepared sequence (marker A: pause + show arrows; resume hides them; marker B:
   slow to 0.25×) plays back correctly at 1× and 2×; actions are unit-tested against the controller.
 
@@ -1256,3 +1261,26 @@ _(Append here: gotchas, deviations from the plan, things the next agent must kno
     any stage B experiment.
   - Asked the owner on PR #23 (2026-12-08): may we ship `tm_replay`'s blobs (default until answered: no, see the
     decision log), and what is their current take-over workflow (R3 §2)?
+- **2026-12-08 · 3.4** — Marker actions in `crates/app/src/viewer/markers/actions/` (`MarkerRuntime`, pure, tested against
+  the real `PlaybackController` with a hand-moved clock) and its editor section (`actions/ui.rs`, in the marker editor).
+  - The tab calls `poll` (auto-resume) before `tick`, then `handle(pb, events, markers)` with all of the tick's events.
+    Only `Crossed` fires actions; a `FrameChanged` not right after a `Crossed` is a jump and drops what actions did to
+    layers and a pending auto-resume (so does the user playing or pausing themselves, for the auto-resume).
+  - A tick that crosses several markers runs them in frame order and stops at the first pause; the later ones fire
+    on the next crossing. A pause **seeks back to the marker's exact frame** (at 2× playback overshoots by a frame
+    or two), and the tab ticks once more so the source shows that frame. Playing on from a marker never re-fires it
+    (`Crossed` excludes `from`); a marker on the very first frame never fires.
+  - Show / hide layer: `Scene::forced` (id, on), last entry wins, checked after the eye and the view, before the rule
+    (see the decision log). `Scene::bind_to` is the marker paused on when binding is on; the overlay then draws into a
+    layer bound to it `until: Resume` (the active one, else the top one shown, else a new "Drawing @ <label>").
+    `VisibleUntil::Resume` is still "paused exactly on the marker" (3.2), which a pause action makes exact.
+  - Outside `Touches`: `overlay/layers/mod.rs` (`Scene` fields, `marker_layer`, `bound_until_resume`), `overlay/mod.rs`
+    (bound drawing, toolbar hint; `Overlay::layers()` is no longer test-only), `markers/ui.rs` (editor section, action
+    summary in the list's hover), `viewer/tab/` (wiring, switches), `keybinds/commands.rs` (`marker.bindDrawings`, `B`).
+    No change to `crates/core`: `MarkerAction` already had everything.
+  - **For 3.5:** `MarkerRuntime::armed`/`set_armed` is the presentation mode's "markers armed"; `resume_in` gives the
+    time until an auto-resume (the tab repaints after it). **For 4.1:** armed and binding are per-tab switches that
+    could be saved with the tab; the runtime state (`forced`, auto-resume) must not be.
+  - Checked in the real app (nested `kwin_wayland --virtual`, `--screenshot`, a temporary seeding patch, reverted): the
+    editor's action rows, the side-panel switches and the draw toolbar's binding hint. Playing through markers was
+    driven only by the tests (headless egui tab tests with the real clock, and the runtime tests).

@@ -24,6 +24,10 @@ pub struct Scene<'a> {
     pub markers: &'a [Marker],
     /// The view on screen (`TwoD` until the video source of 6.3).
     pub source: LayerSource,
+    /// Layers shown (`true`) or hidden (`false`) by marker actions (3.4), whatever their rule.
+    pub forced: &'a [(Uuid, bool)],
+    /// The marker new drawings are bound to (paused on it with binding on, 3.4).
+    pub bind_to: Option<Uuid>,
 }
 
 impl Scene<'_> {
@@ -35,11 +39,14 @@ impl Scene<'_> {
             playing: false,
             markers: &[],
             source: LayerSource::TwoD,
+            forced: &[],
+            bind_to: None,
         }
     }
 }
 
-/// Whether `layer` is shown at `scene` (ignoring `H`, which the overlay applies).
+/// Whether `layer` is shown at `scene` (ignoring `H`, which the overlay applies). The eye and
+/// the view come first, then a marker action's show / hide, then the layer's rule.
 pub fn shown(layer: &AnnotationLayer, scene: &Scene) -> bool {
     if layer.hidden {
         return false;
@@ -47,7 +54,19 @@ pub fn shown(layer: &AnnotationLayer, scene: &Scene) -> bool {
     if layer.source != LayerSource::Any && layer.source != scene.source {
         return false;
     }
+    if let Some(&(_, on)) = scene.forced.iter().rev().find(|(id, _)| *id == layer.id) {
+        return on;
+    }
     rule_holds(&layer.visibility, scene)
+}
+
+/// Whether `layer` is bound to marker `marker_id` until playback resumes (3.4's binding).
+pub fn bound_until_resume(layer: &AnnotationLayer, marker_id: Uuid) -> bool {
+    layer.visibility
+        == Visibility::Marker {
+            marker_id,
+            until: VisibleUntil::Resume,
+        }
 }
 
 fn rule_holds(rule: &Visibility, scene: &Scene) -> bool {
@@ -63,8 +82,8 @@ fn rule_holds(rule: &Visibility, scene: &Scene) -> bool {
                 return false;
             }
             match until {
-                // Up while paused on the marker; playing on hides it. (3.4 adds the pause that
-                // stops there.)
+                // Up while paused on the marker; playing on hides it. A pause action (3.4) stops
+                // playback exactly there.
                 VisibleUntil::Resume => !scene.playing && frame == m.frame,
                 VisibleUntil::NextMarker => {
                     let next = scene
@@ -91,6 +110,22 @@ pub fn auto_layer(frame: Frame, source: LayerSource) -> AnnotationLayer {
         visibility: Visibility::Range {
             from: frame,
             to: frame + AUTO_LAYER_FRAMES,
+        },
+        hidden: false,
+        shapes: Vec::new(),
+    }
+}
+
+/// The layer drawing makes while paused on `marker` with binding on (3.4): shown when playback
+/// reaches the marker, hidden when it resumes.
+pub fn marker_layer(marker: &Marker, source: LayerSource) -> AnnotationLayer {
+    AnnotationLayer {
+        id: Uuid::new_v4(),
+        name: format!("Drawing @ {}", marker.label),
+        source,
+        visibility: Visibility::Marker {
+            marker_id: marker.id,
+            until: VisibleUntil::Resume,
         },
         hidden: false,
         shapes: Vec::new(),
@@ -184,7 +219,7 @@ mod tests {
             frame,
             playing,
             markers: &markers,
-            source: LayerSource::TwoD,
+            ..Scene::still(0)
         };
         let until = |until| {
             layer(Visibility::Marker {
@@ -217,6 +252,53 @@ mod tests {
             until: VisibleUntil::NextMarker,
         });
         assert!(!shown(&gone, &scene(200, false)), "its marker was deleted");
+    }
+
+    #[test]
+    fn marker_actions_override_the_rule_but_not_the_eye_or_the_view() {
+        let never = layer(Visibility::Manual { visible: false });
+        let always = layer(Visibility::Manual { visible: true });
+        let forced = [(never.id, true), (always.id, false)];
+        let scene = Scene {
+            forced: &forced,
+            ..Scene::still(5)
+        };
+        assert!(shown(&never, &scene), "shown by an action");
+        assert!(!shown(&always, &scene), "hidden by an action");
+        let later = [(never.id, true), (never.id, false)];
+        let scene2 = Scene {
+            forced: &later,
+            ..Scene::still(5)
+        };
+        assert!(!shown(&never, &scene2), "the last action wins");
+        let off = AnnotationLayer {
+            hidden: true,
+            ..never.clone()
+        };
+        assert!(!shown(&off, &scene), "the eye still wins");
+        let video = AnnotationLayer {
+            source: LayerSource::Video,
+            ..never
+        };
+        assert!(!shown(&video, &scene), "so does the view");
+    }
+
+    #[test]
+    fn marker_layers_are_bound_until_resume() {
+        let m = marker(100);
+        let l = marker_layer(&m, LayerSource::TwoD);
+        assert_eq!(l.name, "Drawing @ M100");
+        assert!(bound_until_resume(&l, m.id));
+        assert!(!bound_until_resume(&l, Uuid::new_v4()));
+        assert!(!bound_until_resume(&auto_layer(100, LayerSource::TwoD), m.id));
+        let markers = [m];
+        let at = |frame, playing| Scene {
+            frame,
+            playing,
+            markers: &markers,
+            ..Scene::still(0)
+        };
+        assert!(shown(&l, &at(100, false)) && !shown(&l, &at(100, true)));
     }
 
     #[test]

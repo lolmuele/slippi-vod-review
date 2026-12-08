@@ -13,9 +13,10 @@
 pub mod transport;
 
 use crate::app::keybinds::{CommandId, Keymap};
+use crate::viewer::markers::actions::{self as marker_actions, MarkerRuntime};
 use crate::viewer::markers::{self, Markers, ui::MarkerAction};
 use crate::viewer::overlay::{self, Overlay};
-use crate::viewer::playback::PlaybackController;
+use crate::viewer::playback::{Clock, PlaybackController};
 use crate::viewer::sources::twod::camera::CameraMode;
 use crate::viewer::sources::twod::paint::port_color;
 use crate::viewer::sources::twod::{Loaded, TwoDSource};
@@ -46,6 +47,8 @@ pub struct ViewerTab {
     markers: Markers,
     /// The marker whose editor window is open.
     editing_marker: Option<uuid::Uuid>,
+    /// What markers do when playback reaches them (3.4).
+    marker_rt: MarkerRuntime,
 }
 
 /// Behind the letterbox bars of the viewport box.
@@ -71,6 +74,7 @@ impl ViewerTab {
             overlay: Overlay::new(id.with("overlay")),
             markers: Markers::default(),
             editing_marker: None,
+            marker_rt: MarkerRuntime::default(),
         }
     }
 
@@ -88,6 +92,7 @@ impl ViewerTab {
         copy.custom_title = self.custom_title.clone();
         copy.overlay = self.overlay.duplicate(copy.overlay.id());
         copy.markers = self.markers.clone();
+        copy.marker_rt = self.marker_rt.duplicate();
         copy
     }
 
@@ -232,15 +237,24 @@ impl ViewerTab {
                 .min_size(200.0);
             let list_id = self.id.with("markers");
             let add_key = keys.label(CommandId::AddMarker);
+            let bind_key = keys.label(CommandId::BindDrawings);
+            let names = layer_names(&self.overlay);
             side.show_collapsible(ui, &mut self.side_panel, |ui| {
                 egui::ScrollArea::vertical().show(ui, |ui| {
                     side_panel(ui, &mut self.source);
                     ui.separator();
                     ui.heading("Markers");
-                    marker_actions.extend(markers::ui::list(ui, list_id, &self.markers, add_key.as_deref()));
+                    marker_switches(ui, self.id, &mut self.marker_rt, bind_key.as_deref());
+                    marker_actions.extend(markers::ui::list(
+                        ui,
+                        list_id,
+                        &self.markers,
+                        add_key.as_deref(),
+                        &names,
+                    ));
                     ui.separator();
                     ui.heading("Layers");
-                    let scene = scene(self.playback.as_ref(), &self.markers);
+                    let scene = scene(self.playback.as_ref(), &self.markers, &self.marker_rt);
                     self.overlay.layers_panel(ui, keys, &scene);
                     placeholders(ui);
                 });
@@ -297,11 +311,13 @@ impl ViewerTab {
             ui.add_space(2.0);
         });
 
+        let names = layer_names(&self.overlay);
         marker_actions.extend(markers::ui::editor(
             &ctx,
             self.id.with("marker-editor"),
             &mut self.markers,
             &mut self.editing_marker,
+            &names,
         ));
         for a in marker_actions {
             match a {
@@ -318,10 +334,17 @@ impl ViewerTab {
 
         self.run(&ctx, actions);
         if let Some(pb) = &mut self.playback {
+            self.marker_rt.poll(pb);
             pb.tick(&mut self.source);
-            pb.take_events();
+            let events = pb.take_events();
+            if self.marker_rt.handle(pb, &events, self.markers.all()) {
+                pb.tick(&mut self.source); // show the marker's frame, not the one past it
+                pb.take_events();
+            }
             if pb.is_animating() {
                 ctx.request_repaint();
+            } else if let Some(wait) = self.marker_rt.resume_in(pb.clock().now()) {
+                ctx.request_repaint_after(wait);
             }
         }
 
@@ -335,7 +358,7 @@ impl ViewerTab {
                     .then(|| ui.interact(rect, self.id.with("viewport"), Sense::click()));
                 ui.painter().rect_filled(rect, 0.0, LETTERBOX);
                 self.source.paint(&ui.painter_at(view), view);
-                let scene = scene(self.playback.as_ref(), &self.markers);
+                let scene = scene(self.playback.as_ref(), &self.markers, &self.marker_rt);
                 self.overlay.show(ui, view, keys, &scene);
                 let mut clicks = Vec::new();
                 let Some(response) = response else {
@@ -355,11 +378,37 @@ impl ViewerTab {
             self.run(&ctx, clicks);
             ctx.request_repaint();
         }
+        self.pause_where_bound();
+    }
+
+    /// Drawings bound to a marker until resume (3.4) need playback to stop there: once the
+    /// marker paused on has a drawn layer bound to it, give it a pause action if it has none.
+    fn pause_where_bound(&mut self) {
+        let Some(pb) = &self.playback else { return };
+        let Some(id) = self
+            .marker_rt
+            .bind_target(pb.frame(), pb.is_playing(), self.markers.all())
+        else {
+            return;
+        };
+        let drawn = self
+            .overlay
+            .layers()
+            .iter()
+            .any(|l| overlay::layers::bound_until_resume(l, id) && !l.shapes.is_empty());
+        if drawn && let Some(m) = self.markers.get_mut(id) {
+            marker_actions::ensure_pause(m);
+        }
     }
 
     /// Handle a marker key: `M` adds a marker at the current frame, `N` / `Shift+N` jump to the
     /// next / previous one. Returns whether `cmd` was one of them.
     fn marker_command(&mut self, cmd: CommandId, actions: &mut Vec<TransportAction>) -> bool {
+        if cmd == CommandId::BindDrawings {
+            let on = !self.marker_rt.bind_drawings();
+            self.marker_rt.set_bind_drawings(on);
+            return true;
+        }
         let Some(frame) = self.playback.as_ref().map(PlaybackController::frame) else {
             return matches!(
                 cmd,
@@ -502,12 +551,62 @@ fn side_panel(ui: &mut Ui, source: &mut TwoDSource) {
 
 /// Side-panel sections that later steps fill.
 /// The moment the overlay and the layer panel are drawn for.
-fn scene<'a>(playback: Option<&PlaybackController>, markers: &'a Markers) -> overlay::layers::Scene<'a> {
+fn scene<'a>(
+    playback: Option<&PlaybackController>,
+    markers: &'a Markers,
+    rt: &'a MarkerRuntime,
+) -> overlay::layers::Scene<'a> {
+    let frame = playback.map_or(svr_core::consts::FIRST_FRAME, PlaybackController::frame);
+    let playing = playback.is_some_and(PlaybackController::is_playing);
     overlay::layers::Scene {
-        frame: playback.map_or(svr_core::consts::FIRST_FRAME, PlaybackController::frame),
-        playing: playback.is_some_and(PlaybackController::is_playing),
+        frame,
+        playing,
         markers: markers.all(),
         source: svr_core::types::LayerSource::TwoD,
+        forced: rt.forced(),
+        bind_to: rt.bind_target(frame, playing, markers.all()),
+    }
+}
+
+/// The tab's layers as (id, name), top first, for the marker list and editor.
+fn layer_names(overlay: &Overlay) -> Vec<(uuid::Uuid, String)> {
+    overlay
+        .layers()
+        .iter()
+        .rev()
+        .map(|l| (l.id, l.name.clone()))
+        .collect()
+}
+
+/// Key under which a marker switch (`"armed"`, `"bind"`) stores its rect, so tests can click it.
+pub fn switch_id(tab: Id, what: &str) -> Id {
+    tab.with(("marker-switch", what))
+}
+
+/// The markers section's switches: whether actions run, and whether drawings bind to markers.
+fn marker_switches(ui: &mut Ui, tab: Id, rt: &mut MarkerRuntime, bind_key: Option<&str>) {
+    let mut armed = rt.armed();
+    let r = ui.checkbox(&mut armed, "Run marker actions").on_hover_text(
+        "Pause, show and hide layers, change speed when playback reaches a marker. Turn off while preparing.",
+    );
+    ui.ctx()
+        .data_mut(|d| d.insert_temp(switch_id(tab, "armed"), r.rect));
+    if r.changed() {
+        rt.set_armed(armed);
+    }
+    let mut bind = rt.bind_drawings();
+    let tip = "While paused on a marker, new drawings show when playback reaches it and hide when it resumes (the marker gets a pause)";
+    let tip = match bind_key {
+        Some(k) => format!("{tip} ({k})"),
+        None => tip.to_string(),
+    };
+    let r = ui
+        .checkbox(&mut bind, "Bind drawings to markers")
+        .on_hover_text(tip);
+    ui.ctx()
+        .data_mut(|d| d.insert_temp(switch_id(tab, "bind"), r.rect));
+    if r.changed() {
+        rt.set_bind_drawings(bind);
     }
 }
 
@@ -1129,5 +1228,117 @@ mod tests {
             let mut out = ctx.run_ui(RawInput::default(), |ui| tab.show(ui, &Keymap::defaults(), &[]));
             out.textures_delta.clear();
         }
+    }
+
+    /// Plays (with the real clock) until playback stops or passes `past`; at most 5 s.
+    fn play_until(h: &mut Harness, past: Frame) {
+        h.frame(vec![key(egui::Key::Space, Modifiers::NONE)]);
+        assert!(h.playing());
+        let start = Instant::now();
+        while h.playing() && h.frame_no() <= past {
+            assert!(start.elapsed() < Duration::from_secs(5), "playback stalled");
+            std::thread::sleep(Duration::from_millis(5));
+            h.frame(Vec::new());
+        }
+    }
+
+    /// 3.4 through the real tab: the editor's "Pause" button makes playback stop exactly on
+    /// the marker; with "Run marker actions" off it plays through.
+    #[test]
+    fn a_pause_action_stops_playback_on_the_marker() {
+        use svr_core::types::MarkerAction as Action;
+        let mut h = Harness::new(fixture("ko-ps-roy-puff-v3.19.1.slp"));
+        seek(&mut h, 300);
+        h.frame(vec![key(egui::Key::M, Modifiers::NONE)]);
+        let id = h.tab.markers.all()[0].id;
+        h.tab.editing_marker = Some(id);
+        h.frame(Vec::new());
+        let editor = h.tab.id.with("marker-editor").with("editor-actions");
+        let rect = |h: &Harness, what: &str| {
+            let key = marker_actions::ui::control_id(editor, what);
+            h.ctx.data(|d| d.get_temp::<Rect>(key)).expect("editor control")
+        };
+        h.click_at(rect(&h, "add-pause").center());
+        assert_eq!(
+            h.tab.markers.all()[0].actions,
+            [Action::Pause {
+                auto_resume_after_ms: None
+            }]
+        );
+        h.click_at(rect(&h, "add-speed").center());
+        assert_eq!(h.tab.markers.all()[0].actions.len(), 2);
+        h.click_at(rect(&h, "remove-1").center());
+        assert_eq!(h.tab.markers.all()[0].actions.len(), 1, "removed again");
+        h.tab.editing_marker = None;
+
+        seek(&mut h, 280);
+        play_until(&mut h, 300);
+        assert!(!h.playing(), "paused by the marker");
+        assert_eq!(h.frame_no(), 300);
+        assert_eq!(h.tab.shown_frame(), Some(300), "and the view shows that frame");
+
+        let armed = h
+            .ctx
+            .data(|d| d.get_temp::<Rect>(switch_id(h.tab.id, "armed")))
+            .expect("armed switch");
+        h.click_at(armed.center());
+        assert!(!h.tab.marker_rt.armed());
+        seek(&mut h, 290);
+        play_until(&mut h, 305);
+        assert!(h.frame_no() > 300, "plays through while disarmed");
+    }
+
+    /// 3.4's coaching flow: paused on a marker with binding on (`B`), a drawing goes into a
+    /// layer shown when playback reaches the marker and hidden when it resumes; the marker gets
+    /// the pause that stops there.
+    #[test]
+    fn drawings_bound_to_a_marker_show_there_until_resume() {
+        use crate::viewer::overlay::layers;
+        let mut h = Harness::new(fixture("ko-ps-roy-puff-v3.19.1.slp"));
+        seek(&mut h, 600);
+        h.frame(vec![key(egui::Key::M, Modifiers::NONE)]);
+        let marker = h.tab.markers.all()[0].id;
+        h.frame(vec![key(egui::Key::B, Modifiers::NONE)]);
+        assert!(h.tab.marker_rt.bind_drawings());
+        h.frame(vec![key(egui::Key::D, Modifiers::NONE)]);
+        let (a, b) = (Pos2::new(300.0, 200.0), Pos2::new(400.0, 300.0));
+        let button = |pos, pressed| Event::PointerButton {
+            pos,
+            button: PointerButton::Primary,
+            pressed,
+            modifiers: Modifiers::NONE,
+        };
+        h.frame(vec![Event::PointerMoved(a)]);
+        h.frame(vec![button(a, true)]);
+        h.frame(vec![Event::PointerMoved(b)]);
+        h.frame(vec![button(b, false)]);
+        h.frame(vec![key(egui::Key::D, Modifiers::NONE)]);
+        let layer = h.tab.overlay.layers()[0].clone();
+        assert!(
+            layers::bound_until_resume(&layer, marker),
+            "{:?}",
+            layer.visibility
+        );
+        assert_eq!(layer.name, "Drawing @ Marker 1");
+        assert!(
+            matches!(
+                h.tab.markers.all()[0].actions[..],
+                [svr_core::types::MarkerAction::Pause { .. }]
+            ),
+            "the marker got a pause"
+        );
+
+        let shown = |h: &Harness| {
+            let s = scene(h.tab.playback.as_ref(), &h.tab.markers, &h.tab.marker_rt);
+            layers::shown(&h.tab.overlay.layers()[0], &s)
+        };
+        seek(&mut h, 570);
+        assert!(!shown(&h));
+        play_until(&mut h, 600);
+        assert_eq!((h.frame_no(), h.playing()), (600, false));
+        assert!(shown(&h), "shown on the marker");
+        h.frame(vec![key(egui::Key::Space, Modifiers::NONE)]);
+        assert!(h.playing());
+        assert!(!shown(&h), "resuming hides it");
     }
 }

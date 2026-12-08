@@ -3,8 +3,10 @@
 //! to move, double-click to edit), and the side panel lists them.
 //!
 //! [`Markers`] is pure bookkeeping (tested without egui); [`ui`] holds the side-panel list and
-//! the editor window. Marker actions (pause, show layer, …) are step 3.4.
+//! the editor window. What markers do when playback reaches them (pause, show a layer, …) is
+//! [`actions`] (3.4).
 
+pub mod actions;
 pub mod ui;
 
 use crate::viewer::timeline::Track;
