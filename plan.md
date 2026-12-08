@@ -57,7 +57,7 @@ It is written so that independent agents can each pick up one step, finish it, a
 | 2.6 | Multiple viewer tabs | 2.3 | done |
 | 3.1 | Drawing layer (tools, undo) | 2.3 | done |
 | 3.2 | Annotation layers + show/hide | 3.1 | todo |
-| 3.3 | Markers (create, edit, jump) | 2.5 | todo |
+| 3.3 | Markers (create, edit, jump) | 2.5 | done |
 | 3.4 | Marker actions & bindings (pause, show/hide layers, …) | 3.2, 3.3 | todo |
 | 3.5 | Presentation mode | 3.4 | todo |
 | 4.1 | Session file format + save/load/autosave | 3.4, 2.6 | todo |
@@ -535,9 +535,12 @@ Goal: at frame N of a replay, hand control of port X to a real controller with t
 ### 3.3 Markers
 - **Touches:** `crates/app/src/viewer/markers/`, timeline track
 - **Do:**
-  - [ ] `M` adds a marker at the current frame; click a marker on the timeline to jump to it;
+  - [x] `M` adds a marker at the current frame; click a marker on the timeline to jump to it;
         drag it to move; double-click to edit the label, color and note.
-  - [ ] Markers list in the side panel (sorted by frame), with jump/delete.
+        _A second `M` on a frame that has a marker adds nothing. Dragging also seeks, so the view
+        shows the frame the marker is dropped on._
+  - [x] Markers list in the side panel (sorted by frame), with jump/delete.
+        _Plus an Edit button; the editor is a small window (label, colour, note, jump, delete)._
 - **Done when:** markers render on the timeline track and `N`/`Shift+N` navigation works.
 
 ### 3.4 Marker actions & bindings
@@ -1092,3 +1095,11 @@ _(Append here: gotchas, deviations from the plan, things the next agent must kno
     pre-filled one shape of each kind and turned draw mode on): border, toolbar, letterbox, Draw button, every
     shape. Drawing itself was driven only by the headless egui tests (real pointer and key events), not by hand or
     with a pen tablet.
+- **2026-12-08 · 3.3** — Markers live in `viewer::markers::Markers` (pure, tested), one per tab; `ViewerTab::duplicate` copies them.
+  - Built on the 3.1 branch (PR #16), so it merges after #15 and #16.
+  - Timeline items can be `.draggable()`: the timeline then reports `ItemMoved { track, index, to }` while
+    dragging and `ItemDoubleClicked`. The index is the item's position in the track, so the markers track lists
+    markers **in creation order** (not by frame); an item keeps its index while it is dragged past others.
+  - The markers track is always shown (after the stock tracks), even when empty, as the place markers appear.
+  - The side panel's list stores each row button's rect in egui temp data (`markers::ui::row_id`) so tests can click it.
+  - Not saved yet: markers live in memory until sessions (4.1). Actions on markers are 3.4.

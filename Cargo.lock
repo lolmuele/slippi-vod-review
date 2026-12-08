@@ -72,6 +72,7 @@ dependencies = [
  "svr-indexer",
  "svr-replay",
  "tempfile",
+ "uuid",
 ]
 
 [[package]]

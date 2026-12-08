@@ -24,6 +24,7 @@ directories.workspace = true
 egui_extras.workspace = true
 jiff.workspace = true
 serde_json.workspace = true
+uuid.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true
