@@ -174,9 +174,14 @@ mod tests {
             "GrNLa.dat",
         ] {
             let stage = StageFile::load(&mut files, name).unwrap();
-            let (mut pobjs, mut tris) = (0, 0);
+            let (mut pobjs, mut tris, mut textures) = (0, 0, 0);
             for p in &stage.parts {
                 for d in &p.tree.dobjs {
+                    for t in d.mobj.iter().flat_map(|m| &m.tobjs) {
+                        let img = crate::gx::texture::decode_image(&stage.archive, &t.image, t.tlut.as_ref());
+                        assert!(img.is_ok(), "{name}: {:?}: {img:?}", t.image);
+                        textures += 1;
+                    }
                     for po in &d.pobjs {
                         let m = decode_pobj(&stage.archive, po).unwrap();
                         assert_eq!(m.pos.len(), m.vertex_count() * 3);
@@ -194,7 +199,7 @@ mod tests {
                     .all(|(_, m)| m.pos.iter().chain(&m.nrm).all(|v| v.is_finite()))
             );
             eprintln!(
-                "{name}: scale {}, {} parts, {pobjs} meshes, {tris} triangles",
+                "{name}: scale {}, {} parts, {pobjs} meshes, {tris} triangles, {textures} textures",
                 stage.scale,
                 stage.parts.len()
             );
