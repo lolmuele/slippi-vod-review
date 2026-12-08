@@ -43,7 +43,7 @@ It is written so that independent agents can each pick up one step, finish it, a
 | R0  | Research: Electron vs Tauri, measured ([report](docs/research/R0-desktop-framework.md)); superseded by R0b | — | done |
 | R0b | Research: Rust native (egui + libmpv) video vs Chromium, peppi on a real library, on the main machine ([report](docs/research/R0b-rust-native-desktop.md)) | — | done |
 | R1  | Research: driving Slippi playback Dolphin + frame dumping ([report](docs/research/R1-dolphin-playback.md)) | — | done |
-| R2  | Research: 2D renderer assets (animations, stages) | — | todo |
+| R2  | Research: 2D renderer assets (animations, stages) ([report](docs/research/R2-2d-renderer-assets.md)) | — | done |
 | R3  | Research: player take-over approaches | — | todo |
 | 1.1 | Replay directories settings UI | 0.2 | done |
 | 1.2 | Replay indexer (thread pool + cache + file watching) | 0.2, 0.4 | done |
@@ -70,6 +70,7 @@ It is written so that independent agents can each pick up one step, finish it, a
 | 6.2 | HQ render jobs (frame dump → video) | 6.1 | todo |
 | 6.3 | Video playback source with frame sync | 6.2, 2.3 | todo |
 | 6.4 | Source switching (2D ⇄ video) | 6.3 | todo |
+| 6.5 | HQ 3D render backend (melee-3d-viewer in a headless browser → video) | R2, 6.2 | todo |
 | 7.1 | Take-over stage A (simplest working approach from R3) | R3, 6.1 | todo |
 | 7.2 | Take-over UX in the viewer | 7.1, 2.3 | todo |
 | 7.3 | Take-over stage B: patched playback Dolphin (optional) | 7.2 | todo |
@@ -83,7 +84,7 @@ It is written so that independent agents can each pick up one step, finish it, a
 Lane A  Library   : 0.4 → 1.1 → 1.2 → 1.3 → 1.4
 Lane B  Viewer    : 2.1 → 2.3 → 2.6        (2.2, 2.4 and 2.5 in parallel with 2.3)
 Lane C  Analysis  : 5.0 → 5.1 → 5.2 → 5.3
-Lane D  Dolphin   : R1 → 6.1 → 6.2 → 6.3 → 6.4
+Lane D  Dolphin   : R1 → 6.1 → 6.2 → 6.3 → 6.4   (6.5 after 6.2)
 Lane E  Take-over : R3 → 7.1 → 7.2 → 7.3
 Lane F  Annotate  : 3.1 → 3.2 → 3.3 → 3.4 → 3.5 → 4.1 → 4.2   (starts once 2.3/2.5 land)
 ```
@@ -140,6 +141,9 @@ but they aren't tested), live spectating of games in progress.
 | 2026-12-07 | Session files reference replays by **path + content hash**, never by path alone | Lets missing replays be relinked, and keeps portable sessions possible later |
 | 2026-12-07 | Internal time unit is the **Slippi frame index** (integer, starts at −123) everywhere: markers, events, drawings, video sync | One unit, no float drift; matches peppi and slippi-js |
 | 2026-12-07 | 2D renderer v1 draws **shapes only** (port-coloured bodies, measured stage geometry), and its camera and picture are a **pure function of the frame** (follow camera = players' box averaged over the last 20 frames) | No assets or licences needed before R2; seeking is as cheap as playing and gives exactly the picture playback would |
+| 2026-12-08 | **No game data in the repo or installer, ever**: 2D v2 outlines are downloaded at first use (pinned Slippi Lab commit + sha256), 3D renders read the user's own ISO (see [R2](docs/research/R2-2d-renderer-assets.md)) | Melee's models/animations are Nintendo's; Slippi Lab's MIT licence covers its code, not the traced outlines |
+| 2026-12-08 | **HQ video can also come from melee-3d-viewer** (MIT, pinned commit) driven headless, as a second backend to Dolphin frame dumping (step 6.5); its GX player / Export Video (`public/gx`, built from the unlicensed decompilation) are stripped and never used | Measured: real 3D stage and fighters, ~1 s load, 26 fps frame-exact in-page capture; no Dolphin config or real-time limit. Not a live in-app view, so R0b's "no browser in the app" stands |
+| 2026-12-08 | **Don't port the 3D renderer to Rust** | ~41.5k lines of TS (HSD scene graph, skinning, GX materials) for a picture we can already capture |
 
 ---
 
@@ -345,6 +349,11 @@ Questions to answer, **tested on Linux and Windows** where possible:
 - Stage geometry (main platform, side platforms, ledges, blast zones) for the 6 legal stages plus
   a fallback for others.
 - **Recommendation:** what 2.2 ships (v1) and what a later v2 might do.
+- **Done** ([report](docs/research/R2-2d-renderer-assets.md)):
+  - [x] Survey with licences (Slippi Lab, slippi-viewer, melee-3d-viewer, HSDLib, unlicensed ones to avoid).
+  - [x] Options 1–3 assessed; option 4 found and measured: melee-3d-viewer rendering the owner's ISO headless.
+  - [x] Stage geometry: already measured and shipped in 2.2.
+  - [x] Recommendation: v1 shapes stay; F.3 = Slippi Lab outlines downloaded at first use; new step 6.5.
 
 ### R3 Player take-over approaches
 Goal: at frame N of a replay, hand control of port X to a real controller with the game state
@@ -699,6 +708,18 @@ Goal: at frame N of a replay, hand control of port X to a real controller with t
         framing differs between 2D and video), with a warning icon on the layer.
 - **Done when:** switching mid-review keeps frame, playback state and markers.
 
+### 6.5 HQ 3D render backend (optional)
+- **Touches:** `crates/dolphin/src/render/` (a second backend for 6.2's queue), ISO extraction helper
+- **Do (following [R2](docs/research/R2-2d-renderer-assets.md) option 4):**
+  - [ ] Extract the ISO's files (GameCube FST + `main.dol`) once into the app data dir; validate NTSC 1.02.
+  - [ ] Obtain melee-3d-viewer's build at a pinned commit **without `public/gx/`** (how it reaches the user is the
+        owner's call; not in this repo), serve it plus the replay on `127.0.0.1`.
+  - [ ] Find a system Chromium/Chrome/Edge, launch it headless with hardware GL flags, drive it over CDP.
+  - [ ] Per frame: seek, wait for the player's `frame` message, read pixels in the page, stream to ffmpeg; same
+        sidecar JSON as 6.2 (`verified: true` when every frame was captured once).
+  - [ ] Clear message when no browser or no GPU (software GL is ~100× slower).
+- **Done when:** a 3-minute replay renders to a silent MP4 unattended on both OSes and plays frame-exact in 6.3.
+
 ### 7.1 Take-over stage A
 - **Touches:** `crates/takeover/`
 - **Do:** implement the approach R3 recommends as "simplest that works". Expected shape:
@@ -761,7 +782,9 @@ Goal: at frame N of a replay, hand control of port X to a real controller with t
   optionally the HQ renders); "Import" unpacks and relinks. Optional read-only "student mode".
 - **F.2 Video export:** render a tab to MP4 with drawings, pauses (as freeze-frames), and captions
   burned in, to send to students after a lesson.
-- **F.3 2D renderer v2:** real character animations (see R2 option 2 or 3).
+- **F.3 2D renderer v2:** character outline animations from Slippi Lab's per-animation SVG paths, downloaded at
+  first use from a pinned commit (sha256-checked, cached in the app data dir, never committed), tessellated with
+  `lyon` and cached per frame; falls back to v1 shapes. See [R2](docs/research/R2-2d-renderer-assets.md) option 2.
 - **F.4 Doubles support** in the renderer and event detectors.
 - **F.5 Student profiles:** connect code → saved filter, list of past sessions, recurring notes.
 - **F.6 Stats across many replays** for one student (e.g. ledge option habits, tech direction tendencies).
@@ -1202,3 +1225,9 @@ _(Append here: gotchas, deviations from the plan, things the next agent must kno
   - Outside Touches: `test/fixtures/expected/stats/` (reference output, next to the existing
     `slippi-js-summary.json`) and a line in `test/fixtures/README.md`. `crates/analysis` now depends on
     `svr-replay` (for `Game::from_replay`), `svr-core` and `serde`.
+- **2026-12-08 · R2** — [Report](docs/research/R2-2d-renderer-assets.md); test scripts in `docs/research/R2-test/`.
+  - Never commit anything from the ISO or Slippi Lab's zips; fixtures stay anonymized `.slp` only.
+  - melee-3d-viewer's `embed.html` only posts messages to a **parent** window: frame it from a host page.
+  - Headless Chromium defaults to SwiftShader (125 s per load); pass `--use-gl=angle --use-angle=gl-egl --ignore-gpu-blocklist`.
+  - In-page capture needs `preserveDrawingBuffer: true` (`src/render3d/renderer.ts:744` at `d58321c`) or a hook after the draw.
+  - Ambient stage particles differ by ~0.5 % of pixels between jumping and playing to a frame; everything else is identical.
