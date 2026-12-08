@@ -1,0 +1,274 @@
+{
+ "lastFrame": 1365,
+ "playableFrameCount": 1404,
+ "stocks": [
+  {
+   "playerIndex": 0,
+   "startFrame": -123,
+   "endFrame": 1147,
+   "startPercent": 0,
+   "endPercent": 0,
+   "currentPercent": 0,
+   "count": 4,
+   "deathAnimation": 0
+  },
+  {
+   "playerIndex": 1,
+   "startFrame": -123,
+   "endFrame": 974,
+   "startPercent": 0,
+   "endPercent": 0,
+   "currentPercent": 0,
+   "count": 4,
+   "deathAnimation": 2
+  },
+  {
+   "playerIndex": 1,
+   "startFrame": 1034,
+   "endFrame": 1344,
+   "startPercent": 0,
+   "endPercent": 0,
+   "currentPercent": 0,
+   "count": 3,
+   "deathAnimation": 0
+  },
+  {
+   "playerIndex": 0,
+   "startFrame": 1207,
+   "endFrame": null,
+   "startPercent": 0,
+   "endPercent": null,
+   "currentPercent": 0,
+   "count": 3,
+   "deathAnimation": null
+  }
+ ],
+ "conversions": [],
+ "combos": [],
+ "actionCounts": [
+  {
+   "playerIndex": 0,
+   "wavedashCount": 2,
+   "wavelandCount": 0,
+   "airDodgeCount": 0,
+   "dashDanceCount": 7,
+   "spotDodgeCount": 0,
+   "ledgegrabCount": 0,
+   "rollCount": 0,
+   "tauntCount": 0,
+   "edgeCancelCount": {
+    "success": 0,
+    "slow": 0
+   },
+   "lCancelCount": {
+    "success": 3,
+    "fail": 4
+   },
+   "attackCount": {
+    "jab1": 0,
+    "jab2": 0,
+    "jab3": 0,
+    "jabm": 0,
+    "dash": 0,
+    "ftilt": 0,
+    "utilt": 0,
+    "dtilt": 0,
+    "fsmash": 0,
+    "usmash": 0,
+    "dsmash": 0,
+    "nair": 0,
+    "fair": 0,
+    "bair": 0,
+    "uair": 0,
+    "dair": 7
+   },
+   "grabCount": {
+    "success": 0,
+    "fail": 0
+   },
+   "throwCount": {
+    "up": 0,
+    "forward": 0,
+    "back": 0,
+    "down": 0
+   },
+   "groundTechCount": {
+    "away": 0,
+    "in": 0,
+    "neutral": 0,
+    "fail": 0
+   },
+   "wallTechCount": {
+    "success": 0,
+    "fail": 0
+   }
+  },
+  {
+   "playerIndex": 1,
+   "wavedashCount": 0,
+   "wavelandCount": 0,
+   "airDodgeCount": 0,
+   "dashDanceCount": 0,
+   "spotDodgeCount": 0,
+   "ledgegrabCount": 0,
+   "rollCount": 0,
+   "tauntCount": 0,
+   "edgeCancelCount": {
+    "success": 0,
+    "slow": 0
+   },
+   "lCancelCount": {
+    "success": 0,
+    "fail": 0
+   },
+   "attackCount": {
+    "jab1": 0,
+    "jab2": 0,
+    "jab3": 0,
+    "jabm": 0,
+    "dash": 0,
+    "ftilt": 0,
+    "utilt": 0,
+    "dtilt": 0,
+    "fsmash": 0,
+    "usmash": 0,
+    "dsmash": 0,
+    "nair": 0,
+    "fair": 0,
+    "bair": 0,
+    "uair": 0,
+    "dair": 0
+   },
+   "grabCount": {
+    "success": 0,
+    "fail": 0
+   },
+   "throwCount": {
+    "up": 0,
+    "forward": 0,
+    "back": 0,
+    "down": 0
+   },
+   "groundTechCount": {
+    "away": 0,
+    "in": 0,
+    "neutral": 0,
+    "fail": 0
+   },
+   "wallTechCount": {
+    "success": 0,
+    "fail": 0
+   }
+  }
+ ],
+ "overall": [
+  {
+   "playerIndex": 0,
+   "inputCounts": {
+    "buttons": 31,
+    "triggers": 8,
+    "cstick": 7,
+    "joystick": 50,
+    "total": 96
+   },
+   "conversionCount": 0,
+   "totalDamage": 0,
+   "killCount": 0,
+   "successfulConversions": {
+    "count": 0,
+    "total": 0,
+    "ratio": null
+   },
+   "inputsPerMinute": {
+    "count": 96,
+    "total": 0.39,
+    "ratio": 246.15384615384613
+   },
+   "digitalInputsPerMinute": {
+    "count": 31,
+    "total": 0.39,
+    "ratio": 79.48717948717949
+   },
+   "openingsPerKill": {
+    "count": 0,
+    "total": 0,
+    "ratio": null
+   },
+   "damagePerOpening": {
+    "count": 0,
+    "total": 0,
+    "ratio": null
+   },
+   "neutralWinRatio": {
+    "count": 0,
+    "total": 0,
+    "ratio": null
+   },
+   "counterHitRatio": {
+    "count": 0,
+    "total": 0,
+    "ratio": null
+   },
+   "beneficialTradeRatio": {
+    "count": 0,
+    "total": 0,
+    "ratio": null
+   }
+  },
+  {
+   "playerIndex": 1,
+   "inputCounts": {
+    "buttons": 2,
+    "triggers": 0,
+    "cstick": 0,
+    "joystick": 10,
+    "total": 12
+   },
+   "conversionCount": 0,
+   "totalDamage": 0,
+   "killCount": 0,
+   "successfulConversions": {
+    "count": 0,
+    "total": 0,
+    "ratio": null
+   },
+   "inputsPerMinute": {
+    "count": 12,
+    "total": 0.39,
+    "ratio": 30.769230769230766
+   },
+   "digitalInputsPerMinute": {
+    "count": 2,
+    "total": 0.39,
+    "ratio": 5.128205128205128
+   },
+   "openingsPerKill": {
+    "count": 0,
+    "total": 0,
+    "ratio": null
+   },
+   "damagePerOpening": {
+    "count": 0,
+    "total": 0,
+    "ratio": null
+   },
+   "neutralWinRatio": {
+    "count": 0,
+    "total": 0,
+    "ratio": null
+   },
+   "counterHitRatio": {
+    "count": 0,
+    "total": 0,
+    "ratio": null
+   },
+   "beneficialTradeRatio": {
+    "count": 0,
+    "total": 0,
+    "ratio": null
+   }
+  }
+ ],
+ "gameComplete": true,
+ "_lastProcessedFrame": 1365
+}

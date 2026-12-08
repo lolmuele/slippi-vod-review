@@ -12,6 +12,8 @@ Total size is about 16 MB. Put larger personal sets in `test/fixtures/local/` (g
 What slippi-js 9.1.3 reads from each file (frame counts, game end, final stocks) is in
 [`expected/slippi-js-summary.json`](expected/slippi-js-summary.json), written by
 [`tools/slippi_js_summary.mjs`](tools/slippi_js_summary.mjs). Step 0.4 tests against it.
+slippi-js's `getStats()` for each fixture is in [`expected/stats/`](expected/stats/), written by
+[`tools/slippi-js-reference/stats.mjs`](../../tools/slippi-js-reference/stats.mjs); step 5.0 tests against it.
 
 Character and stage IDs below are Slippi's external IDs (as in slippi-js `getSettings()`).
 
