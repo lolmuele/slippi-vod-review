@@ -317,14 +317,16 @@ pub fn run(config: DolphinConfig, commands: Receiver<DolphinCommand>, emit: &dyn
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::io::Write;
 
+    #[cfg(unix)]
     fn fake_iso(path: &Path) {
+        use std::io::Write;
         let mut v = b"GALE01\0\x02".to_vec();
         v.resize(0x440, 0);
         std::fs::File::create(path).unwrap().write_all(&v).unwrap();
     }
 
+    #[cfg(unix)]
     fn recv(rx: &Receiver<DolphinEvent>) -> DolphinEvent {
         rx.recv_timeout(Duration::from_secs(10)).expect("an event")
     }
