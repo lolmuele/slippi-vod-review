@@ -25,6 +25,7 @@ use app::tabs::OpenTabs;
 use eframe::egui;
 use library::Library;
 use library::browser::{Browser, BrowserAction};
+use library::details::{DetailsAction, DetailsPanel};
 use library::settings::{ReplayDirsWindow, format_count};
 use services::{ServiceConfig, Services};
 use std::path::{Path, PathBuf};
@@ -135,6 +136,7 @@ struct SvrApp {
     replay_dirs: ReplayDirsWindow,
     library: Library,
     browser: Browser,
+    details: DetailsPanel,
     /// Short-lived message in the status bar.
     status: Option<String>,
     /// The open replays (viewer tabs) and which tab is shown.
@@ -500,6 +502,19 @@ impl eframe::App for SvrApp {
                     ui.add(image.maintain_aspect_ratio(true));
                 });
         }
+        if !in_viewer {
+            // Always there in the library, so the list doesn't move when a replay is selected.
+            let row = self.browser.selected().and_then(|p| self.library.get(p));
+            let mut open = None;
+            egui::Panel::right("details")
+                .resizable(true)
+                .default_size(360.0)
+                .min_size(240.0)
+                .show(ui, |ui| open = self.details.show(ui, row));
+            if let Some(DetailsAction::Open { path, frame }) = open {
+                self.tabs.open(ui.ctx(), path, Some(frame));
+            }
+        }
         if let Some(v) = self.tabs.active_tab_mut() {
             v.show(ui, &self.keymap, &viewer_commands);
         } else {
@@ -598,6 +613,7 @@ fn main() -> std::process::ExitCode {
                 replay_dirs: ReplayDirsWindow::default(),
                 library: Library::default(),
                 browser: Browser::default(),
+                details: DetailsPanel::default(),
                 status: None,
                 tabs,
                 screenshot,
