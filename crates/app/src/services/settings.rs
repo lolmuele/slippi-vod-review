@@ -210,6 +210,11 @@ mod tests {
             settings_path: dir.join("cfg").join("settings.json"),
             launcher_settings_path: Some(dir.join("launcher-settings")),
             index_cache_path: None,
+            dolphin: svr_dolphin::DolphinConfig {
+                data_dir: dir.join("dolphin"),
+                config_dir: None,
+                launcher_settings: None,
+            },
         };
         Services::start(config, Arc::new(|| {})).unwrap()
     }

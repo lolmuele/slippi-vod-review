@@ -8,6 +8,15 @@ license.workspace = true
 publish = false
 
 [dependencies]
+svr-core.workspace = true
+crossbeam-channel.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+uuid.workspace = true
+md-5.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
 
 [lints]
 workspace = true

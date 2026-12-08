@@ -1,3 +1,6 @@
-//! App-wide pieces outside the library and the viewer: keybindings (2.4), later the tab bar (2.6).
+//! App-wide pieces outside the library and the viewer: keybindings (2.4), the viewer tabs (2.6) and
+//! the Dolphin window (6.1).
 
+pub mod dolphin;
 pub mod keybinds;
+pub mod tabs;
