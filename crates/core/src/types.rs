@@ -172,6 +172,10 @@ pub struct ViewState {
     /// Event type ids (5.1 registry) shown in the timeline.
     #[serde(default)]
     pub enabled_event_types: Vec<String>,
+    /// The app's display options for the tab (2D camera, HUD, side panel, marker switches …),
+    /// which the core doesn't interpret. Unknown keys are kept as they are (4.1).
+    #[serde(default, skip_serializing_if = "serde_json::Map::is_empty")]
+    pub display: serde_json::Map<String, serde_json::Value>,
 }
 
 impl Default for ViewState {
@@ -181,6 +185,7 @@ impl Default for ViewState {
             speed: 1.0,
             source: SourceKind::TwoD,
             enabled_event_types: Vec::new(),
+            display: serde_json::Map::new(),
         }
     }
 }
@@ -188,7 +193,11 @@ impl Default for ViewState {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct ViewerTabState {
     pub id: Uuid,
+    /// The title the tab showed when it was saved.
     pub title: String,
+    /// `title` is a name the user gave the tab (else it was the automatic one) (4.1).
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub custom_title: bool,
     pub replay: ReplayRef,
     #[serde(default)]
     pub markers: Vec<Marker>,
@@ -198,22 +207,25 @@ pub struct ViewerTabState {
     pub view: ViewState,
 }
 
-/// A saved review session (`.svrsession`, plan 4.1 adds I/O and migrations).
+/// A saved review session (`.svrsession`; I/O and migrations in [`crate::session`]).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct SessionFile {
     pub schema_version: u32,
     pub name: String,
     pub tabs: Vec<ViewerTabState>,
+    /// Index into `tabs` of the tab that was shown; `None` = the Library (4.1).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub active_tab: Option<usize>,
     /// RFC 3339 timestamps.
     pub created_at: String,
     pub updated_at: String,
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
-    fn sample_tab() -> ViewerTabState {
+    pub(crate) fn sample_tab() -> ViewerTabState {
         let marker_id = Uuid::new_v4();
         let layer_id = Uuid::new_v4();
         let stroke = Stroke {
@@ -223,6 +235,7 @@ mod tests {
         ViewerTabState {
             id: Uuid::new_v4(),
             title: "Fox vs Puff – FoD".into(),
+            custom_title: true,
             replay: ReplayRef {
                 path: "a/b.slp".into(),
                 sha256: "ab".repeat(32),
@@ -270,6 +283,10 @@ mod tests {
                 speed: 0.5,
                 source: SourceKind::Video,
                 enabled_event_types: vec!["edgeguard".into()],
+                display: serde_json::json!({"camera": "follow"})
+                    .as_object()
+                    .cloned()
+                    .unwrap(),
             },
         }
     }
@@ -280,6 +297,7 @@ mod tests {
             schema_version: 1,
             name: "lesson 1".into(),
             tabs: vec![sample_tab()],
+            active_tab: Some(0),
             created_at: "2026-12-07T20:00:00Z".into(),
             updated_at: "2026-12-07T20:00:00Z".into(),
         };
@@ -306,7 +324,7 @@ mod tests {
             "replay": {"path": "x.slp", "sha256": "00", "size": 1}
         });
         let tab: ViewerTabState = serde_json::from_value(json).unwrap();
-        assert!(tab.markers.is_empty() && tab.layers.is_empty());
+        assert!(tab.markers.is_empty() && tab.layers.is_empty() && !tab.custom_title);
         assert_eq!(tab.view, ViewState::default());
     }
 }

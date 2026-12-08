@@ -25,6 +25,8 @@ pub struct TabLabel {
     pub loading: bool,
     /// The replay couldn't be read.
     pub error: bool,
+    /// The tab has changes that aren't saved in a session (4.1): a dot instead of the cross.
+    pub unsaved: bool,
 }
 
 /// Something the user asked for in the bar; indexes are viewer-tab indexes.
@@ -41,6 +43,8 @@ pub enum TabBarAction {
         from: usize,
         to: usize,
     },
+    /// Save just this tab as a session file of its own (4.1).
+    SaveAsSession(usize),
 }
 
 const TAB_H: f32 = 24.0;
@@ -138,6 +142,7 @@ impl TabBar {
                         library_id(),
                         "Library".into(),
                         None,
+                        false,
                         active == Active::Library,
                         MAX_TITLE_W,
                     );
@@ -218,7 +223,7 @@ impl TabBar {
             text
         };
         let close = Some(close_id(t.id));
-        let painted = paint_tab(ui, tab_id(t.id), text.into(), close, selected, title_w);
+        let painted = paint_tab(ui, tab_id(t.id), text.into(), close, t.unsaved, selected, title_w);
         let tab = painted.tab;
         if scroll_to_active && selected {
             tab.scroll_to_me(None);
@@ -226,6 +231,9 @@ impl TabBar {
         let mut tooltip = t.tooltip.clone();
         if t.loading {
             tooltip += "\nReading the replay…";
+        }
+        if t.unsaved {
+            tooltip += "\nUnsaved changes (markers, drawings or name).";
         }
         tooltip += "\nDouble-click to rename; right-click for more.";
         let tab = tab.on_hover_text(tooltip);
@@ -252,6 +260,13 @@ impl TabBar {
             }
             if ui.button("Duplicate").clicked() {
                 actions.push(TabBarAction::Duplicate(i));
+            }
+            if ui
+                .button("Save tab as session…")
+                .on_hover_text("Save just this tab to a session file of its own")
+                .clicked()
+            {
+                actions.push(TabBarAction::SaveAsSession(i));
             }
             ui.separator();
             if ui.add_enabled(i > 0, egui::Button::new("Move left")).clicked() {
@@ -305,12 +320,14 @@ struct PaintedTab {
     close: Option<egui::Response>,
 }
 
-/// One tab: its title (cut with "…" past `title_w`) and, with `close`, a cross.
+/// One tab: its title (cut with "…" past `title_w`) and, with `close`, a cross (a dot when
+/// `unsaved`, until the pointer is on it).
 fn paint_tab(
     ui: &mut Ui,
     id: Id,
     text: WidgetText,
     close: Option<Id>,
+    unsaved: bool,
     selected: bool,
     title_w: f32,
 ) -> PaintedTab {
@@ -358,9 +375,13 @@ fn paint_tab(
             if c.hovered() {
                 painter.rect_filled(c.rect, 3.0, v.widgets.hovered.bg_fill);
             }
-            let stroke = Stroke::new(1.5, text_color);
-            painter.line_segment([r.left_top(), r.right_bottom()], stroke);
-            painter.line_segment([r.right_top(), r.left_bottom()], stroke);
+            if unsaved && !c.hovered() {
+                painter.circle_filled(c.rect.center(), 4.0, text_color);
+            } else {
+                let stroke = Stroke::new(1.5, text_color);
+                painter.line_segment([r.left_top(), r.right_bottom()], stroke);
+                painter.line_segment([r.right_top(), r.left_bottom()], stroke);
+            }
         }
     }
     PaintedTab { tab, close }

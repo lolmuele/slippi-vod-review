@@ -137,6 +137,15 @@ impl Overlay {
         self.id
     }
 
+    /// Replace the layers (a tab opened from a session, 4.1), with a fresh undo history.
+    pub fn set_layers(&mut self, layers: Vec<AnnotationLayer>) {
+        self.finish_text();
+        self.gesture = None;
+        self.layers = layers;
+        self.active = None;
+        self.history = History::new(UNDO_LIMIT);
+    }
+
     /// Every shape of every layer, bottom layer first.
     #[cfg(test)]
     pub fn shapes(&self) -> Vec<Shape> {

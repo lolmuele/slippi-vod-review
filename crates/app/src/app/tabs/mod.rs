@@ -7,6 +7,10 @@
 //!
 //! Opening a replay that is already open shows its tab instead of opening it twice; "Duplicate"
 //! in a tab's menu makes a second tab on the same replay (to prepare two moments of one game).
+//!
+//! Sessions (4.1): the tabs are what a session saves ([`OpenTabs::session_tabs`]) and opens
+//! ([`OpenTabs::replace`]). A tab with unsaved changes shows a dot instead of its cross, and
+//! closing it asks first.
 
 pub mod bar;
 
@@ -17,11 +21,36 @@ use bar::{TabBar, TabBarAction, TabLabel};
 use eframe::egui::{self, Ui};
 use std::path::PathBuf;
 use svr_core::Frame;
+use svr_core::session::SessionFile;
+use svr_core::types::ViewerTabState;
+use uuid::Uuid;
 
 #[derive(Default)]
 pub struct OpenTabs {
     tabs: Tabs<ViewerTab>,
     bar: TabBar,
+    /// Closing tabs with unsaved changes waits for the user's answer.
+    confirm: Option<ConfirmClose>,
+}
+
+/// Tabs about to be closed that have unsaved changes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ConfirmClose {
+    One(Uuid),
+    /// Every tab but this one.
+    Others(Uuid),
+}
+
+/// What the tab bar asks the app for (things the tabs can't do themselves).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum TabRequest {
+    /// Save just this tab as a session ("Save tab as session…").
+    SaveAsSession(Uuid),
+}
+
+/// The buttons of the close prompt (for tests).
+pub fn confirm_close_id() -> egui::Id {
+    egui::Id::unique("tabs.confirm-close")
 }
 
 impl OpenTabs {
@@ -74,6 +103,65 @@ impl OpenTabs {
         self.tabs.get(index)
     }
 
+    /// Every tab as a session saves it, and which one is shown.
+    pub fn session_tabs(&self) -> (Vec<ViewerTabState>, Option<usize>) {
+        (
+            self.tabs.iter().map(ViewerTab::state).collect(),
+            self.tabs.active_index(),
+        )
+    }
+
+    /// The tab with this session id, as a session saves it.
+    pub fn tab_state(&self, uuid: Uuid) -> Option<ViewerTabState> {
+        self.tabs.iter().find(|t| t.uuid() == uuid).map(ViewerTab::state)
+    }
+
+    /// The session ids of the open tabs, in order.
+    pub fn uuids(&self) -> Vec<Uuid> {
+        self.tabs.iter().map(ViewerTab::uuid).collect()
+    }
+
+    /// Whether any tab has changes a save would keep.
+    pub fn any_unsaved(&self) -> bool {
+        self.tabs.iter().any(ViewerTab::is_unsaved)
+    }
+
+    /// The tabs of `file` were saved (as written there, with their replays' hashes).
+    pub fn mark_saved(&mut self, file: &SessionFile) {
+        for state in &file.tabs {
+            if let Some(t) = self.tabs.iter_mut().find(|t| t.uuid() == state.id) {
+                t.mark_saved(state);
+            }
+        }
+    }
+
+    /// Close every tab and open the session's instead (without asking: the caller did).
+    /// `saved`: the tabs are as in a saved file (else they were recovered, and count as unsaved
+    /// work).
+    pub fn replace(&mut self, ctx: &egui::Context, file: &SessionFile, saved: bool) {
+        self.clear(ctx);
+        for state in &file.tabs {
+            let mut tab = ViewerTab::from_state(state, ctx);
+            if !saved {
+                tab.forget_saved();
+            }
+            self.tabs.push(tab);
+        }
+        match file.active_tab {
+            Some(i) => self.tabs.activate(i),
+            None => self.tabs.show_library(),
+        }
+    }
+
+    /// Close every tab (without asking).
+    pub fn clear(&mut self, ctx: &egui::Context) {
+        if self.tabs.active_index().is_some() {
+            ViewerTab::leave_fullscreen(ctx);
+        }
+        self.tabs = Tabs::default();
+        self.confirm = None;
+    }
+
     /// Handle a tab key. Returns whether `cmd` was one.
     pub fn command(&mut self, ctx: &egui::Context, cmd: CommandId) -> bool {
         match cmd {
@@ -81,7 +169,7 @@ impl OpenTabs {
             CommandId::PreviousTab => self.tabs.previous(),
             CommandId::CloseTab => {
                 if let Some(i) = self.tabs.active_index() {
-                    self.close(ctx, i);
+                    self.request_close(ctx, i);
                 }
             }
             _ => return false,
@@ -100,8 +188,9 @@ impl OpenTabs {
         }
     }
 
-    /// The tab bar (a row of its own, below the app's top bar).
-    pub fn show_bar(&mut self, ui: &mut Ui, keys: &Keymap) {
+    /// The tab bar (a row of its own, below the app's top bar), and the prompt before closing
+    /// tabs with unsaved changes.
+    pub fn show_bar(&mut self, ui: &mut Ui, keys: &Keymap) -> Vec<TabRequest> {
         let labels: Vec<TabLabel> = self
             .tabs
             .iter()
@@ -116,6 +205,7 @@ impl OpenTabs {
                     tooltip,
                     loading: t.is_loading(),
                     error: t.error().is_some(),
+                    unsaved: t.is_unsaved(),
                 }
             })
             .collect();
@@ -124,18 +214,116 @@ impl OpenTabs {
             .bar
             .show(ui, self.tabs.active(), &labels, close_key.as_deref());
         let ctx = ui.ctx().clone();
+        let mut requests = Vec::new();
         for a in actions {
-            self.apply(&ctx, a);
+            if let Some(r) = self.apply(&ctx, a) {
+                requests.push(r);
+            }
+        }
+        self.show_confirm(&ctx);
+        requests
+    }
+
+    /// Ask before closing tabs with unsaved changes.
+    fn show_confirm(&mut self, ctx: &egui::Context) {
+        let Some(confirm) = self.confirm else { return };
+        let index_of = |id: Uuid| self.tabs.position(|t| t.uuid() == id);
+        let (index, question, detail) = match confirm {
+            ConfirmClose::One(id) => {
+                let Some(i) = index_of(id) else {
+                    self.confirm = None;
+                    return;
+                };
+                let title = self.tabs.get(i).map(ViewerTab::title).unwrap_or_default();
+                (
+                    i,
+                    format!("Close \u{201c}{title}\u{201d}?"),
+                    "Its markers, drawings and name since the last save will be lost.".to_string(),
+                )
+            }
+            ConfirmClose::Others(id) => {
+                let Some(i) = index_of(id) else {
+                    self.confirm = None;
+                    return;
+                };
+                let n = self
+                    .tabs
+                    .iter()
+                    .enumerate()
+                    .filter(|(j, t)| *j != i && t.is_unsaved())
+                    .count();
+                (
+                    i,
+                    "Close the other tabs?".to_string(),
+                    format!(
+                        "{n} of them {} unsaved markers, drawings or names, which will be lost.",
+                        if n == 1 { "has" } else { "have" }
+                    ),
+                )
+            }
+        };
+        let mut answer = None;
+        let modal = egui::Modal::new(confirm_close_id()).show(ctx, |ui| {
+            ui.set_max_width(360.0);
+            ui.strong(question);
+            ui.label(detail);
+            ui.add_space(8.0);
+            ui.horizontal(|ui| {
+                let close = ui.add(egui::Button::new("Close"));
+                ctx.data_mut(|d| d.insert_temp(confirm_close_id().with("close"), close.rect));
+                if close.clicked() {
+                    answer = Some(true);
+                }
+                if ui.button("Cancel").clicked() {
+                    answer = Some(false);
+                }
+            });
+        });
+        if modal.should_close() && answer.is_none() {
+            answer = Some(false);
+        }
+        match answer {
+            Some(true) => {
+                self.confirm = None;
+                match confirm {
+                    ConfirmClose::One(_) => self.close(ctx, index),
+                    ConfirmClose::Others(_) => {
+                        self.tabs.close_others(index);
+                    }
+                }
+            }
+            Some(false) => self.confirm = None,
+            None => {}
         }
     }
 
-    fn apply(&mut self, ctx: &egui::Context, action: TabBarAction) {
+    /// Close a tab, asking first if it has unsaved changes.
+    fn request_close(&mut self, ctx: &egui::Context, index: usize) {
+        match self.tabs.get(index) {
+            Some(t) if t.is_unsaved() => self.confirm = Some(ConfirmClose::One(t.uuid())),
+            Some(_) => self.close(ctx, index),
+            None => {}
+        }
+    }
+
+    fn apply(&mut self, ctx: &egui::Context, action: TabBarAction) -> Option<TabRequest> {
         match action {
             TabBarAction::ShowLibrary => self.tabs.show_library(),
             TabBarAction::Activate(i) => self.tabs.activate(i),
-            TabBarAction::Close(i) => self.close(ctx, i),
+            TabBarAction::Close(i) => self.request_close(ctx, i),
             TabBarAction::CloseOthers(i) => {
-                self.tabs.close_others(i);
+                let others_unsaved = self
+                    .tabs
+                    .iter()
+                    .enumerate()
+                    .any(|(j, t)| j != i && t.is_unsaved());
+                match self.tabs.get(i) {
+                    Some(t) if others_unsaved => self.confirm = Some(ConfirmClose::Others(t.uuid())),
+                    Some(_) => {
+                        self.tabs.close_others(i);
+                    }
+                    None => {}
+                }
             }
             TabBarAction::Duplicate(i) => {
                 if let Some(copy) = self.tabs.get(i).map(|t| t.duplicate(ctx)) {
@@ -148,7 +336,11 @@ impl OpenTabs {
                 }
             }
             TabBarAction::Move { from, to } => self.tabs.move_tab(from, to),
+            TabBarAction::SaveAsSession(i) => {
+                return self.tabs.get(i).map(|t| TabRequest::SaveAsSession(t.uuid()));
+            }
         }
+        None
     }
 
     /// Close a tab; closing the shown one leaves fullscreen.
@@ -513,7 +705,24 @@ mod tests {
 
         h.tabs.apply(&ctx, TabBarAction::Move { from: 1, to: 2 });
         assert_eq!(h.tabs.active(), Active::Viewer(2), "the moved tab stays shown");
+        // The original has a name the user gave it, unsaved (4.1): closing it asks first.
         h.tabs.apply(&ctx, TabBarAction::CloseOthers(2));
+        assert_eq!(h.tabs.len(), 3);
+        h.idle(2);
+        let close: Rect = h
+            .ctx
+            .data(|d| d.get_temp(confirm_close_id().with("close")))
+            .expect("the close prompt");
+        let pos = close.center();
+        let ev = |pressed| Event::PointerButton {
+            pos,
+            button: PointerButton::Primary,
+            pressed,
+            modifiers: Modifiers::NONE,
+        };
+        h.frame(vec![Event::PointerMoved(pos)]);
+        h.frame(vec![ev(true)]);
+        h.frame(vec![ev(false)]);
         assert_eq!(h.tabs.len(), 1);
         assert_eq!(h.tabs.get(0).unwrap().frame(), Some(500));
     }

@@ -1,5 +1,17 @@
-//! Session state: the open viewer tabs (plan 2.6); saving and loading them comes in 4.1.
+//! Sessions (plan 4.1): the open viewer tabs (2.6), saving them to `.svrsession` files and
+//! opening them again, autosave and recovery after a crash, and the recent-sessions list.
+//!
+//! - [`tabs`]: the tab list itself (pure).
+//! - [`state`]: display options saved with a tab and the "unsaved changes" rule (pure).
+//! - [`worker`]: the background thread that reads and writes the files.
+//! - [`manager`]: the UI side: Save / Save As / Open, prompts, recovery, recent list.
 
+pub mod manager;
+pub mod state;
 pub mod tabs;
+pub mod worker;
+
+#[cfg(test)]
+mod tests;
 
 pub use tabs::{Active, Tabs};

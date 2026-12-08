@@ -1,0 +1,485 @@
+//! Sessions end to end (4.1): the real tabs, the real worker and files in a temporary folder,
+//! driven through headless egui frames like the app's.
+
+use super::manager::{Sessions, ask_id, recovery_id};
+use super::state::TabDisplay;
+use super::worker::SessionPaths;
+use crate::app::keybinds::{CommandId, Keymap};
+use crate::app::tabs::{OpenTabs, confirm_close_id};
+use eframe::egui::{
+    self, Event, Modifiers, PointerButton, Pos2, RawInput, Rect, ViewportEvent, ViewportId, vec2,
+};
+use serde_json::json;
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
+use svr_core::session::{self, SCHEMA_VERSION, SessionFile};
+use svr_core::types::{
+    AnnotationLayer, LayerSource, Marker, MarkerAction, NPoint, ReplayRef, Rgba, Shape, Stroke, ViewState,
+    ViewerTabState, Visibility,
+};
+use uuid::Uuid;
+
+fn fixture(name: &str) -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../../test/fixtures")
+        .join(name)
+}
+
+fn paths(dir: &Path) -> SessionPaths {
+    SessionPaths {
+        recovery: dir.join("data/recovery.json"),
+        recent: dir.join("data/recent-sessions.json"),
+        hash_cache: Some(dir.join("cache/library.sqlite3")),
+    }
+}
+
+struct Harness {
+    ctx: egui::Context,
+    tabs: OpenTabs,
+    sessions: Sessions,
+    keys: Keymap,
+    time: f64,
+}
+
+impl Harness {
+    fn new(dir: &Path) -> Self {
+        let ctx = egui::Context::default();
+        let sessions = Sessions::new(&ctx, Some(paths(dir)));
+        Self {
+            ctx,
+            tabs: OpenTabs::default(),
+            sessions,
+            keys: Keymap::defaults(),
+            time: 0.0,
+        }
+    }
+
+    /// One app frame: sessions first, then keys, the tab bar, the shown tab, the prompts.
+    fn frame_with(&mut self, events: Vec<Event>, commands: &[CommandId], close: bool) {
+        self.time += 1.0 / 60.0;
+        let mut raw = RawInput {
+            time: Some(self.time),
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1280.0, 800.0))),
+            events,
+            ..Default::default()
+        };
+        if close {
+            raw.viewports
+                .entry(ViewportId::ROOT)
+                .or_default()
+                .events
+                .push(ViewportEvent::Close);
+        }
+        // egui may run a frame's closure twice (a discarded sizing pass); like the app, take
+        // the commands only once.
+        let mut commands = Some(commands.to_vec());
+        let mut out = self.ctx.run_ui(raw, |ui| {
+            let ctx = ui.ctx().clone();
+            self.sessions.update(&ctx, &mut self.tabs);
+            let viewer: Vec<_> = commands
+                .take()
+                .unwrap_or_default()
+                .into_iter()
+                .filter(|&c| !self.tabs.command(&ctx, c) && !self.sessions.command(&ctx, &self.tabs, c))
+                .collect();
+            self.tabs.update();
+            let requests = egui::Panel::top("tabs")
+                .show(ui, |ui| self.tabs.show_bar(ui, &self.keys))
+                .inner;
+            assert!(requests.is_empty());
+            match self.tabs.active_tab_mut() {
+                Some(t) => t.show(ui, &self.keys, &viewer),
+                None => {
+                    egui::CentralPanel::default().show(ui, |ui| ui.label("library"));
+                }
+            }
+            self.sessions.windows(&ctx, &mut self.tabs);
+        });
+        out.textures_delta.clear();
+    }
+
+    fn frame(&mut self) {
+        self.frame_with(Vec::new(), &[], false);
+    }
+
+    fn command(&mut self, cmd: CommandId) {
+        self.frame_with(Vec::new(), &[cmd], false);
+    }
+
+    /// Frames until `done` (the worker and the replay readers are threads).
+    fn until(&mut self, what: &str, mut done: impl FnMut(&mut Self) -> bool) {
+        let start = Instant::now();
+        while !done(self) {
+            assert!(start.elapsed() < Duration::from_secs(60), "timed out: {what}");
+            std::thread::sleep(Duration::from_millis(5));
+            self.frame();
+        }
+        self.frame();
+    }
+
+    fn loaded(&mut self, n: usize) {
+        self.until("tabs loaded", |h| {
+            h.tabs.len() == n && (0..n).all(|i| h.tabs.get(i).is_some_and(|t| t.frame().is_some()))
+        });
+    }
+
+    fn saved(&mut self) {
+        self.until("saved", |h| !h.sessions.busy());
+    }
+
+    /// Click the button whose rect was stored under `id` (the prompts store theirs).
+    fn click_stored(&mut self, id: egui::Id) {
+        let rect: Rect = self
+            .ctx
+            .data(|d| d.get_temp(id))
+            .unwrap_or_else(|| panic!("no button {id:?}"));
+        let pos = rect.center();
+        let ev = |pressed| Event::PointerButton {
+            pos,
+            button: PointerButton::Primary,
+            pressed,
+            modifiers: Modifiers::NONE,
+        };
+        self.frame_with(vec![Event::PointerMoved(pos)], &[], false);
+        self.frame_with(vec![ev(true)], &[], false);
+        self.frame_with(vec![ev(false)], &[], false);
+        self.time += 1.0;
+        self.frame_with(vec![Event::PointerGone], &[], false);
+    }
+
+    fn states(&self) -> (Vec<ViewerTabState>, Option<usize>) {
+        self.tabs.session_tabs()
+    }
+}
+
+fn reference(path: PathBuf) -> ReplayRef {
+    ReplayRef {
+        path,
+        sha256: String::new(),
+        size: 0,
+    }
+}
+
+/// A prepared two-tab session: one tab with everything a tab can hold, one plain.
+fn prepared() -> SessionFile {
+    let marker_id = Uuid::new_v4();
+    let layer_id = Uuid::new_v4();
+    let stroke = Stroke {
+        color: Rgba::RED,
+        width: 0.004,
+    };
+    let full = ViewerTabState {
+        id: Uuid::new_v4(),
+        title: "The edgeguard".into(),
+        custom_title: true,
+        replay: reference(fixture("ko-ps-roy-puff-v3.19.1.slp")),
+        markers: vec![Marker {
+            id: marker_id,
+            frame: 1500,
+            label: "Marker 1".into(),
+            color: Rgba::WHITE,
+            note: Some("look at the ledge".into()),
+            actions: vec![
+                MarkerAction::Pause {
+                    auto_resume_after_ms: Some(2000),
+                },
+                MarkerAction::ShowLayer { layer_id },
+            ],
+        }],
+        layers: vec![
+            AnnotationLayer {
+                id: layer_id,
+                name: "arrows".into(),
+                source: LayerSource::Any,
+                visibility: Visibility::Range { from: 1400, to: 1600 },
+                hidden: false,
+                shapes: vec![Shape::Arrow {
+                    from: NPoint { x: 0.1, y: 0.2 },
+                    to: NPoint { x: 0.5, y: 0.5 },
+                    stroke: stroke.clone(),
+                }],
+            },
+            AnnotationLayer {
+                id: Uuid::new_v4(),
+                name: "hidden notes".into(),
+                source: LayerSource::TwoD,
+                visibility: Visibility::Manual { visible: true },
+                hidden: true,
+                shapes: vec![Shape::Text {
+                    at: NPoint { x: 0.5, y: 0.1 },
+                    text: "DI out".into(),
+                    color: Rgba::WHITE,
+                    size: 0.04,
+                }],
+            },
+        ],
+        view: ViewState {
+            frame: 1000,
+            speed: 0.5,
+            enabled_event_types: vec!["stockTaken".into()],
+            display: json!({
+                "camera": "follow", "show_hud": false, "show_action_names": true,
+                "side_panel": false, "markers_armed": false, "bind_drawings": true,
+                "captions": false, "fromALaterVersion": [1, 2]
+            })
+            .as_object()
+            .cloned()
+            .unwrap_or_default(),
+            ..ViewState::default()
+        },
+    };
+    let plain = ViewerTabState {
+        id: Uuid::new_v4(),
+        title: "automatic".into(),
+        custom_title: false,
+        replay: reference(fixture("timeout-dl-puff-ditto-v3.19.1.slp")),
+        markers: Vec::new(),
+        layers: Vec::new(),
+        view: ViewState {
+            frame: 200,
+            ..ViewState::default()
+        },
+    };
+    SessionFile {
+        schema_version: SCHEMA_VERSION,
+        name: "lesson".into(),
+        tabs: vec![full, plain],
+        active_tab: Some(1),
+        created_at: "2026-12-08T10:00:00Z".into(),
+        updated_at: "2026-12-08T10:00:00Z".into(),
+    }
+}
+
+/// Automatic titles depend on the replay, and a saved tab writes every display option (a
+/// hand-written file may leave some out); compare everything else.
+fn without_auto_titles(mut tabs: Vec<ViewerTabState>) -> Vec<ViewerTabState> {
+    for t in &mut tabs {
+        if !t.custom_title {
+            t.title.clear();
+        }
+        let d = &t.view.display;
+        t.view.display = TabDisplay::from_map(d).merge_into(d);
+    }
+    tabs
+}
+
+/// Also without the replays' hashes (the worker fills them in when it writes).
+fn without_hashes(tabs: Vec<ViewerTabState>) -> Vec<ViewerTabState> {
+    let mut tabs = without_auto_titles(tabs);
+    for t in &mut tabs {
+        t.replay = reference(t.replay.path.clone());
+    }
+    tabs
+}
+
+#[test]
+fn save_restart_and_open_restores_every_tab_exactly() {
+    let t = tempfile::tempdir().unwrap();
+    let file = t.path().join("lesson.svrsession");
+    let prepared = prepared();
+    session::write(&file, &prepared).unwrap();
+
+    // Open the prepared session: every tab is as in the file, and nothing is unsaved.
+    let mut h = Harness::new(t.path());
+    h.sessions.open(&h.ctx.clone(), &mut h.tabs, file.clone());
+    h.loaded(2);
+    let (tabs, active) = h.states();
+    assert_eq!(
+        without_auto_titles(tabs),
+        without_auto_titles(prepared.tabs.clone())
+    );
+    assert_eq!(active, Some(1));
+    assert!(!h.sessions.unsaved(&h.tabs));
+    assert_eq!(h.sessions.path(), Some(file.as_path()));
+
+    // Playing and stepping doesn't count as a change; a marker does.
+    h.command(CommandId::StepForward);
+    h.command(CommandId::Slower);
+    assert!(!h.sessions.unsaved(&h.tabs));
+    h.command(CommandId::AddMarker);
+    assert!(h.tabs.active_tab().unwrap().is_unsaved());
+    assert!(h.sessions.unsaved(&h.tabs));
+
+    // Save (Ctrl+S): the session's own file, with the replays' hashes filled in.
+    h.command(CommandId::SaveSession);
+    h.saved();
+    assert!(!h.sessions.unsaved(&h.tabs));
+    let on_disk = session::read(&file).unwrap();
+    for tab in &on_disk.tabs {
+        assert_eq!(tab.replay.sha256.len(), 64, "{}", tab.replay.path.display());
+        assert_eq!(
+            tab.replay.size,
+            std::fs::metadata(&tab.replay.path).unwrap().len()
+        );
+    }
+    assert_eq!(on_disk.tabs[1].markers.len(), 1);
+    assert_eq!(on_disk.tabs[1].view.frame, 201);
+    assert_eq!(on_disk.tabs[1].view.speed, 0.75, "one preset slower");
+    assert_eq!(on_disk.created_at, prepared.created_at);
+    assert_ne!(on_disk.updated_at, prepared.updated_at);
+    assert_eq!(on_disk.tabs[0].view.display["fromALaterVersion"], json!([1, 2]));
+    let (before_exit, _) = h.states();
+    h.sessions.on_exit(&h.tabs);
+    drop(h);
+    assert!(
+        !t.path().join("data/recovery.json").exists(),
+        "saved: no recovery"
+    );
+
+    // Restart and open it again: exactly what was saved, titles included.
+    let mut h = Harness::new(t.path());
+    h.sessions.open(&h.ctx.clone(), &mut h.tabs, file.clone());
+    h.loaded(2);
+    assert!(!h.sessions.recovery_offered());
+    let (tabs, active) = h.states();
+    assert_eq!(tabs, on_disk.tabs);
+    assert_eq!(without_auto_titles(tabs), without_auto_titles(before_exit));
+    assert_eq!(active, Some(1));
+    assert!(!h.sessions.unsaved(&h.tabs));
+}
+
+#[test]
+fn a_session_saved_as_a_new_file_and_one_tab_on_its_own() {
+    let t = tempfile::tempdir().unwrap();
+    let mut h = Harness::new(t.path());
+    let ctx = h.ctx.clone();
+    h.tabs
+        .open(&ctx, fixture("ko-fd-puff-falcon-v3.20.slp"), Some(300));
+    h.tabs.open(&ctx, fixture("lras-fod-fox-puff-v3.19.0.slp"), None);
+    h.loaded(2);
+    assert!(!h.sessions.unsaved(&h.tabs), "replays just opened");
+    h.tabs
+        .active_tab_mut()
+        .unwrap()
+        .set_custom_title(Some("Fox".into()));
+    assert!(h.sessions.unsaved(&h.tabs));
+
+    let file = t.path().join("sub/new.svrsession");
+    h.sessions.save_as(&h.tabs, file.clone());
+    h.saved();
+    assert_eq!(h.sessions.path(), Some(file.as_path()));
+    assert_eq!(h.sessions.name(), "new");
+    assert!(!h.sessions.unsaved(&h.tabs));
+    let saved = session::read(&file).unwrap();
+    assert_eq!(saved.name, "new");
+    assert_eq!(saved.tabs.len(), 2);
+    assert_eq!(saved.tabs[0].view.frame, 300);
+    assert_eq!(
+        (saved.tabs[1].title.as_str(), saved.tabs[1].custom_title),
+        ("Fox", true)
+    );
+
+    // Closing a tab of the saved session is a change.
+    h.command(CommandId::CloseTab);
+    assert_eq!(h.tabs.len(), 1);
+    assert!(h.sessions.unsaved(&h.tabs));
+}
+
+#[test]
+fn an_unsaved_tab_asks_before_closing() {
+    let t = tempfile::tempdir().unwrap();
+    let mut h = Harness::new(t.path());
+    let ctx = h.ctx.clone();
+    h.tabs.open(&ctx, fixture("ko-fd-puff-falcon-v3.20.slp"), None);
+    h.tabs.open(&ctx, fixture("lras-fod-fox-puff-v3.19.0.slp"), None);
+    h.loaded(2);
+
+    // A clean tab closes at once.
+    h.command(CommandId::CloseTab);
+    assert_eq!(h.tabs.len(), 1);
+
+    h.command(CommandId::AddMarker);
+    h.command(CommandId::CloseTab);
+    assert_eq!(h.tabs.len(), 1, "waits for the answer");
+    h.frame();
+    // Cancel: Escape closes the prompt and keeps the tab.
+    h.frame_with(
+        vec![Event::Key {
+            key: egui::Key::Escape,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: Modifiers::NONE,
+        }],
+        &[],
+        false,
+    );
+    h.frame();
+    assert_eq!(h.tabs.len(), 1);
+    h.command(CommandId::CloseTab);
+    h.frame();
+    h.click_stored(confirm_close_id().with("close"));
+    assert_eq!(h.tabs.len(), 0);
+}
+
+#[test]
+fn quitting_with_unsaved_changes_asks_and_dont_save_leaves_no_recovery() {
+    let t = tempfile::tempdir().unwrap();
+    let mut h = Harness::new(t.path());
+    let ctx = h.ctx.clone();
+    h.tabs.open(&ctx, fixture("ko-fd-puff-falcon-v3.20.slp"), None);
+    h.loaded(1);
+    h.command(CommandId::AddMarker);
+
+    h.frame_with(Vec::new(), &[], true);
+    assert!(h.sessions.asking(), "the close was cancelled to ask");
+    h.frame();
+    h.click_stored(ask_id().with(2)); // Cancel
+    assert!(!h.sessions.asking());
+
+    h.frame_with(Vec::new(), &[], true);
+    h.frame();
+    h.click_stored(ask_id().with(1)); // Don't save
+    assert!(!h.sessions.asking());
+    // Asking wrote the recovery file (in case the app dies at the prompt); quitting without
+    // saving removes it.
+    h.sessions.on_exit(&h.tabs);
+    drop(h);
+    assert!(!t.path().join("data/recovery.json").exists());
+}
+
+#[test]
+fn unsaved_tabs_are_autosaved_and_offered_back_after_a_crash() {
+    let t = tempfile::tempdir().unwrap();
+    let mut h = Harness::new(t.path());
+    h.sessions.set_autosave_every(Duration::ZERO);
+    let ctx = h.ctx.clone();
+    h.tabs
+        .open(&ctx, fixture("ko-fd-puff-falcon-v3.20.slp"), Some(400));
+    h.tabs.open(&ctx, fixture("lras-fod-fox-puff-v3.19.0.slp"), None);
+    h.loaded(2);
+    h.frame();
+    assert!(
+        !t.path().join("data/recovery.json").exists(),
+        "nothing unsaved yet"
+    );
+    h.command(CommandId::AddMarker);
+    h.frame();
+    let (before, _) = h.states();
+    // The app dies: no on_exit. (Dropping the worker still finishes the write it was given.)
+    drop(h);
+    assert!(t.path().join("data/recovery.json").exists());
+
+    let mut h = Harness::new(t.path());
+    h.until("recovery offered", |h| h.sessions.recovery_offered());
+    h.click_stored(recovery_id().with(true));
+    h.loaded(2);
+    let (after, active) = h.states();
+    assert_eq!(without_hashes(after), without_hashes(before));
+    assert_eq!(active, Some(1));
+    assert!(
+        h.sessions.unsaved(&h.tabs),
+        "recovered work isn't saved anywhere yet"
+    );
+    assert!(h.tabs.get(1).unwrap().is_unsaved());
+    drop(h);
+
+    // Offered again (nothing was saved); this time it's discarded and gone for good.
+    let mut h = Harness::new(t.path());
+    h.until("recovery offered", |h| h.sessions.recovery_offered());
+    h.click_stored(recovery_id().with(false));
+    assert!(!h.sessions.recovery_offered());
+    h.sessions.on_exit(&h.tabs);
+    drop(h);
+    assert!(!t.path().join("data/recovery.json").exists());
+}
