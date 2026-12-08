@@ -5,8 +5,10 @@
 //! the part's root joint). Which parts a match shows and what the stage's code does with them is
 //! game logic and is not ported: every part is loaded, and the caller picks.
 
+use crate::LoadError;
 use crate::hsd::archive::{Archive, HsdError, Result};
 use crate::hsd::scene::{JointTree, load_joint};
+use crate::iso::GameFiles;
 
 /// Bytes per `map_head` part entry.
 const PART_SIZE: u32 = 0x34;
@@ -32,6 +34,16 @@ pub struct StageFile {
 }
 
 impl StageFile {
+    /// Read and parse a stage file (`"GrIz.dat"`) from the game files. A file that is missing (a
+    /// modified disc image may have removed it) or isn't a stage file is an error naming it.
+    pub fn load(files: &mut GameFiles, name: &str) -> std::result::Result<StageFile, LoadError> {
+        let bytes = files.read(name).map_err(|e| LoadError::read(name, e))?;
+        StageFile::parse(&bytes).map_err(|source| LoadError::Damaged {
+            file: name.to_owned(),
+            source,
+        })
+    }
+
     pub fn parse(file: &[u8]) -> Result<StageFile> {
         let archive = Archive::parse(file)?;
         let scale = match archive.public("grGroundParam") {
@@ -107,6 +119,24 @@ mod tests {
         assert!(StageFile::parse(&b.build()).is_err());
     }
 
+    #[test]
+    fn load_names_missing_and_wrong_files() {
+        let dir = std::env::temp_dir().join(format!("svr-render3d-stage-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("GrNLa.dat"), b"not a stage").unwrap();
+        let mut files = GameFiles::dir(&dir);
+        let e = StageFile::load(&mut files, "GrIz.dat").unwrap_err();
+        assert!(matches!(&e, LoadError::Missing(n) if n == "GrIz.dat"), "{e}");
+        assert!(e.to_string().contains("GrIz.dat is missing"));
+        let e = StageFile::load(&mut files, "GrNLa.dat").unwrap_err();
+        assert!(
+            matches!(&e, LoadError::Damaged { file, .. } if file == "GrNLa.dat"),
+            "{e}"
+        );
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
     /// Real stage files from the disc named by `SVR_MELEE_ISO`; skipped (passes) without it.
     /// Logs counts only.
     #[test]
@@ -123,7 +153,7 @@ mod tests {
             "GrNBa.dat",
             "GrNLa.dat",
         ] {
-            let stage = StageFile::parse(&files.read(name).unwrap()).unwrap();
+            let stage = StageFile::load(&mut files, name).unwrap();
             let (mut pobjs, mut tris) = (0, 0);
             for p in &stage.parts {
                 for d in &p.tree.dobjs {

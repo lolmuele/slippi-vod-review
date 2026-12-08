@@ -14,15 +14,9 @@ fn main() -> ExitCode {
         return ExitCode::FAILURE;
     };
     let mut run = || -> Result<(), Box<dyn std::error::Error>> {
-        let bytes = files.read(&name)?;
-        let stage = StageFile::parse(&bytes)?;
+        let stage = StageFile::load(&mut files, &name)?;
         let a = &stage.archive;
-        println!(
-            "{name}: {} bytes, data {}, scale {}",
-            bytes.len(),
-            a.len(),
-            stage.scale
-        );
+        println!("{name}: data block {} bytes, scale {}", a.len(), stage.scale);
         for (n, o) in &a.publics {
             println!("  public {n} @ {o:#x}");
         }

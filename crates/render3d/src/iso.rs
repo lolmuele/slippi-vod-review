@@ -48,7 +48,10 @@ impl fmt::Display for IsoError {
             IsoError::Io(e) => write!(f, "can't read the disc image: {e}"),
             IsoError::Malformed(m) => write!(f, "not a readable GameCube disc image: {m}"),
             IsoError::WrongGame { found } => write!(f, "not Melee NTSC 1.02 (it is {found})"),
-            IsoError::NotFound(n) => write!(f, "{n} is not on the disc"),
+            IsoError::NotFound(n) => write!(
+                f,
+                "{n} is not on the disc (a modified disc image may have removed it)"
+            ),
         }
     }
 }

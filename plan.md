@@ -1357,3 +1357,7 @@ _(Append here: gotchas, deviations from the plan, things the next agent must kno
   - Every struct start taken from the file is checked to have the struct's size after it (`*_SIZE` in `scene.rs`), so
     offset arithmetic can't overflow. Fuzz-style tests: `hsd::scene::tests::{truncated_models_never_panic,
     damaged_models_never_panic, random_bytes_never_panic, loops_and_bad_offsets_are_errors}`.
+  - **Modified disc images** (e.g. "Diet Melee", files removed or replaced): the GALE01 rev 2 check stays as it is.
+    Every game file goes through `StageFile::load`-style loaders that return `svr_render3d::LoadError` naming the
+    file: `Missing` (not on the disc/in the folder), `Read`, or `Damaged` (not the file expected). Nothing assumes a
+    file exists. New loaders (fighters, effects) should follow the same pattern.
