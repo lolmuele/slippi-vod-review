@@ -1,17 +1,19 @@
 //! A viewer tab (plan 2.3): one replay with its own playback controller.
 //!
-//! Layout: the viewport (2D source; the drawing overlay of 3.1 goes on top of it) fills the
+//! Layout: the viewport (2D source in a 16:9 box, the drawing overlay on top of it) fills the
 //! middle, the transport bar and the timeline slot sit below it, and a collapsible side panel
 //! on the right holds the replay info, display options, and later markers, layers and events.
 //! In fullscreen only the viewport and the controls below it are shown.
 //!
-//! Mouse: click the view to play/pause, double-click it for fullscreen. Keys come from the
+//! Mouse: click the view to play/pause, double-click it for fullscreen; in draw mode the
+//! pointer draws instead (`viewer::overlay`). Keys come from the
 //! keybinding system (`app::keybinds`) as commands, which map onto the same
 //! [`TransportAction`]s as the buttons.
 
 pub mod transport;
 
 use crate::app::keybinds::{CommandId, Keymap};
+use crate::viewer::overlay::{self, Overlay};
 use crate::viewer::playback::PlaybackController;
 use crate::viewer::sources::twod::camera::CameraMode;
 use crate::viewer::sources::twod::paint::port_color;
@@ -38,7 +40,12 @@ pub struct ViewerTab {
     tracks: Vec<Track>,
     /// The name the user gave the tab; `None` = the automatic title.
     custom_title: Option<String>,
+    /// Drawings over the viewport, and draw mode.
+    overlay: Overlay,
 }
+
+/// Behind the letterbox bars of the viewport box.
+const LETTERBOX: Color32 = Color32::from_gray(8);
 
 /// Numbers the tabs, so two tabs of the same replay don't share egui state.
 static NEXT_TAB: AtomicU64 = AtomicU64::new(0);
@@ -47,8 +54,9 @@ impl ViewerTab {
     /// Start loading `path` (in the background) and show it from `start_frame` (or the start).
     pub fn open(path: PathBuf, ctx: &egui::Context, start_frame: Option<Frame>) -> Self {
         let wake = ctx.clone();
+        let id = Id::unique(("viewer-tab", NEXT_TAB.fetch_add(1, Ordering::Relaxed)));
         Self {
-            id: Id::unique(("viewer-tab", NEXT_TAB.fetch_add(1, Ordering::Relaxed))),
+            id,
             source: TwoDSource::open(path, move || wake.request_repaint()),
             playback: None,
             start_frame,
@@ -56,11 +64,13 @@ impl ViewerTab {
             timeline: Timeline::default(),
             tracks: Vec::new(),
             custom_title: None,
+            overlay: Overlay::new(id.with("overlay")),
         }
     }
 
-    /// A new tab on the same replay, at the same frame, with the same display options and
-    /// name. The copy reads the file again (in the background, like any new tab).
+    /// A new tab on the same replay, at the same frame, with the same display options, name
+    /// and drawings (not their undo history). The copy reads the file again (in the
+    /// background, like any new tab).
     pub fn duplicate(&self, ctx: &egui::Context) -> Self {
         let frame = match &self.playback {
             Some(pb) => Some(pb.frame()),
@@ -70,6 +80,7 @@ impl ViewerTab {
         copy.source.options = self.source.options;
         copy.side_panel = self.side_panel;
         copy.custom_title = self.custom_title.clone();
+        copy.overlay = self.overlay.duplicate(copy.overlay.id());
         copy
     }
 
@@ -105,6 +116,11 @@ impl ViewerTab {
     /// Rename the tab; empty text (or `None`) goes back to the automatic title.
     pub fn set_custom_title(&mut self, title: Option<String>) {
         self.custom_title = title.map(|t| t.trim().to_string()).filter(|t| !t.is_empty());
+    }
+
+    /// Whether the tab is in draw mode (the draw-mode keys are live then).
+    pub fn draw_mode(&self) -> bool {
+        self.overlay.draw_mode()
     }
 
     /// Whether the replay is still being read.
@@ -192,10 +208,14 @@ impl ViewerTab {
         let ctx = ui.ctx().clone();
         self.poll();
         let fullscreen = Self::is_fullscreen(&ctx);
-        let mut actions: Vec<_> = commands
-            .iter()
-            .filter_map(|&c| transport::for_command(c))
-            .collect();
+        let mut actions = Vec::new();
+        for &cmd in commands {
+            if cmd == CommandId::Back && self.overlay.draw_mode() {
+                self.overlay.set_draw_mode(false); // Esc leaves draw mode before fullscreen
+            } else if !self.overlay.command(cmd) {
+                actions.extend(transport::for_command(cmd));
+            }
+        }
 
         if !fullscreen {
             let side = egui::Panel::right(self.id.with("side"))
@@ -215,6 +235,7 @@ impl ViewerTab {
             speed: pb.speed(),
             side_panel: self.side_panel,
             fullscreen,
+            draw_mode: self.overlay.draw_mode(),
         });
         egui::Panel::bottom(self.id.with("controls")).show(ui, |ui| {
             ui.add_space(2.0);
@@ -258,10 +279,17 @@ impl ViewerTab {
         let clicks = viewport
             .show(ui, |ui| {
                 let rect = ui.max_rect();
-                let response = ui.interact(rect, self.id.with("viewport"), Sense::click());
-                self.source.paint(&ui.painter_at(rect), rect);
-                // The drawing overlay (3.1) paints here, over the source.
+                let view = overlay::geom::fit_box(rect, overlay::geom::VIEW_ASPECT);
+                // In draw mode the pointer belongs to the overlay alone.
+                let response = (!self.overlay.draw_mode())
+                    .then(|| ui.interact(rect, self.id.with("viewport"), Sense::click()));
+                ui.painter().rect_filled(rect, 0.0, LETTERBOX);
+                self.source.paint(&ui.painter_at(view), view);
+                self.overlay.show(ui, view, keys);
                 let mut clicks = Vec::new();
+                let Some(response) = response else {
+                    return clicks;
+                };
                 if response.double_clicked() {
                     // The first click of the pair toggled playback: undo it, like video players.
                     clicks.push(TransportAction::TogglePlay);
@@ -292,6 +320,13 @@ impl ViewerTab {
                     ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(on));
                 }
                 TransportAction::LeaveFullscreen => Self::leave_fullscreen(ctx),
+                TransportAction::ToggleDrawMode => {
+                    let on = !self.overlay.draw_mode();
+                    self.overlay.set_draw_mode(on);
+                    if on {
+                        self.pause(); // drawing is on a still picture
+                    }
+                }
                 _ => {}
             }
         }
@@ -390,7 +425,10 @@ fn side_panel(ui: &mut Ui, source: &mut TwoDSource) {
 
     for (title, text) in [
         ("Markers", "Markers on the timeline come in a later version."),
-        ("Layers", "Drawing layers come in a later version."),
+        (
+            "Layers",
+            "Drawing layers come in a later version; for now a tab's drawings are shown on every frame.",
+        ),
         (
             "Events",
             "Game events (stocks, punishes, edgeguards) come in a later version.",
@@ -469,7 +507,7 @@ mod tests {
             let keys = Keymap::defaults();
             let viewer = KeyContext {
                 viewer: true,
-                draw_mode: false,
+                draw_mode: self.tab.draw_mode(),
             };
             // What the app does each frame: take the keys, give the tab its commands.
             let commands = keybinds::take_commands(&self.ctx, &keys, viewer, &mut raw);
@@ -726,6 +764,70 @@ mod tests {
         }
         h.frame(vec![key(egui::Key::Space, Modifiers::NONE)]);
         assert!(h.playing());
+    }
+
+    /// Draw mode: D (or the Draw button) pauses and gives the pointer to the overlay; clicks
+    /// draw instead of playing; Esc leaves draw mode before fullscreen.
+    #[test]
+    fn draw_mode_pauses_and_takes_the_pointer() {
+        let mut h = Harness::new(fixture("ko-ps-roy-puff-v3.19.1.slp"));
+        let none = Modifiers::NONE;
+        h.frame(vec![key(egui::Key::Num4, none)]);
+        h.frame(vec![key(egui::Key::Space, none)]);
+        assert!(h.playing());
+        h.frame(vec![key(egui::Key::D, none)]);
+        assert!(h.tab.draw_mode());
+        assert!(!h.playing(), "entering draw mode pauses");
+        h.frame(vec![key(egui::Key::Num4, none)]);
+        assert_eq!(
+            h.tab.overlay.tool(),
+            crate::viewer::overlay::tools::Tool::Rectangle,
+            "tool keys work in draw mode only (the first 4 did nothing)"
+        );
+
+        // A drag on the view draws a rectangle and doesn't toggle playback.
+        let (a, b) = (Pos2::new(300.0, 200.0), Pos2::new(500.0, 350.0));
+        let button = |pos, pressed| Event::PointerButton {
+            pos,
+            button: PointerButton::Primary,
+            pressed,
+            modifiers: Modifiers::NONE,
+        };
+        h.frame(vec![Event::PointerMoved(a)]);
+        h.frame(vec![button(a, true)]);
+        h.frame(vec![Event::PointerMoved(b)]);
+        h.frame(vec![button(b, false)]);
+        assert!(!h.playing());
+        assert_eq!(h.tab.overlay.shapes().len(), 1);
+        h.click_at(Pos2::new(400.0, 300.0));
+        assert!(!h.playing(), "clicks don't play in draw mode");
+
+        h.frame(vec![key(egui::Key::F, none)]);
+        assert!(h.fullscreen);
+        h.frame(vec![key(egui::Key::Escape, none)]);
+        assert!(!h.tab.draw_mode(), "the first Esc leaves draw mode");
+        assert!(h.fullscreen);
+        h.frame(vec![key(egui::Key::Escape, none)]);
+        assert!(!h.fullscreen, "the second leaves fullscreen");
+        for _ in 0..40 {
+            h.frame(Vec::new()); // the side panel slides back in
+        }
+
+        // The Draw button, both ways; the drawing stays and the view plays on click again.
+        h.click(TransportAction::ToggleDrawMode);
+        assert!(h.tab.draw_mode());
+        h.click(TransportAction::ToggleDrawMode);
+        assert!(!h.tab.draw_mode());
+        h.click_at(Pos2::new(400.0, 300.0));
+        assert!(h.playing());
+        assert_eq!(h.tab.overlay.shapes().len(), 1);
+
+        // Ctrl+Z works outside draw mode; a duplicated tab keeps the drawings.
+        let copy = h.tab.duplicate(&h.ctx);
+        assert_eq!(copy.overlay.shapes(), h.tab.overlay.shapes());
+        h.frame(vec![key(egui::Key::Z, Modifiers::COMMAND)]);
+        assert!(h.tab.overlay.shapes().is_empty());
+        assert_eq!(copy.overlay.shapes().len(), 1, "the copy has its own drawings");
     }
 
     #[test]

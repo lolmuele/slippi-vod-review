@@ -55,7 +55,7 @@ It is written so that independent agents can each pick up one step, finish it, a
 | 2.4 | Keybinding system | 2.1 | done |
 | 2.5 | Timeline (scrubber, zoom, tracks framework) | 2.1 | done |
 | 2.6 | Multiple viewer tabs | 2.3 | done |
-| 3.1 | Drawing layer (tools, undo) | 2.3 | todo |
+| 3.1 | Drawing layer (tools, undo) | 2.3 | done |
 | 3.2 | Annotation layers + show/hide | 3.1 | todo |
 | 3.3 | Markers (create, edit, jump) | 2.5 | todo |
 | 3.4 | Marker actions & bindings (pause, show/hide layers, …) | 3.2, 3.3 | todo |
@@ -124,6 +124,8 @@ but they aren't tested), live spectating of games in progress.
 | 2026-12-07 | Dates and times in the UI use **`jiff`** (system time zone on Linux and Windows) | Needed for local dates in the list and the date filter; `std` has no time zones. Smaller API surface than `chrono`, tz database handled on both OSes |
 | 2026-12-08 | Viewer widgets only emit **`TransportAction`s**, applied in one place (`viewer::tab::transport::apply`) | Buttons, viewport clicks and keys already share it; 2.4's command registry maps its commands onto the same actions instead of calling the controller from each widget |
 | 2026-12-08 | Shortcut keys are taken out of egui's **raw input** (`eframe::App::raw_input_hook`), before egui runs the frame; keys are blocked only while a text field has focus or a popup is open | egui counts *any* focused widget (even a button) as wanting the keyboard, moves focus on arrow keys and Tab, and clicks the focused widget on Space, all from the raw input. Reading keys inside the frame meant shortcuts either did nothing after a click or fired twice |
+| 2026-12-08 | The viewport shows the source in a **16:9 box** (letterboxed); drawings are stored relative to that box | With the 2D view filling any window shape, its camera (and so where a player is drawn) changed with the window's aspect ratio, and drawings would drift off what they point at. A fixed box makes the picture, and the drawings on it, the same at every window size |
+| 2026-12-08 | Drawing undo/redo **by snapshots** of the drawings (`overlay::history::History<T>`, 200 steps per tab) | Drawings are small; copies are simpler than inverse operations and carry over unchanged when 3.2 makes the state a list of layers |
 | 2026-12-08 | Viewer tabs: opening a replay that is already open **shows its tab**; a second tab on the same replay comes from "Duplicate". Tab order is Library first, Ctrl+Tab cycles through it | Double-clicking in the library twice shouldn't pile up copies; preparing two moments of one game is still possible |
 | 2026-12-07 | Step backwards with an **exact seek to frame N−1**, never mpv's `frame-back-step` | `frame-back-step` stalled on 6/30 back-steps in R0b; exact seeks were 100 % exact and fast |
 | 2026-12-07 | **Take-over is staged**: research first, then the simplest working approach (savestate / TM CE), then optionally a patched playback Dolphin | Smooth take-over probably needs C++/ASM changes to Slippi; it shouldn't block the rest of the app |
@@ -512,12 +514,12 @@ Goal: at frame N of a replay, hand control of port X to a real controller with t
 ### 3.1 Drawing layer
 - **Touches:** `crates/app/src/viewer/overlay/`
 - **Do:**
-  - [ ] An egui layer painted over the source viewport. Coordinates are stored normalised
+  - [x] An egui layer painted over the source viewport. Coordinates are stored normalised
         (0..1) to the viewport's aspect-ratio box, so resizing the window doesn't move drawings.
-  - [ ] Tools: pen (smoothed), arrow, line, rectangle, ellipse, text, eraser (stroke-level).
+  - [x] Tools: pen (smoothed), arrow, line, rectangle, ellipse, text, eraser (stroke-level).
         Color palette with port colors, and stroke width.
-  - [ ] Undo/redo per tab.
-  - [ ] Draw mode is a clear visual state (cursor + border), and pointer events only go to the overlay while it's on.
+  - [x] Undo/redo per tab.
+  - [x] Draw mode is a clear visual state (cursor + border), and pointer events only go to the overlay while it's on.
 - **Done when:** drawing with a mouse or pen tablet (as a pointer; pressure is optional) is lag-free, and drawings survive window resizes.
 
 ### 3.2 Annotation layers + show/hide
@@ -1058,3 +1060,35 @@ _(Append here: gotchas, deviations from the plan, things the next agent must kno
     (`kwin_wayland --virtual --socket <name>`, then `WAYLAND_DISPLAY=<name>`; this machine now runs KDE and has no
     Xvfb/xdotool), `--screenshot` shows all five tabs and the Library in 1280 px with the hidden tabs' titles loaded.
     Clicking, renaming and keys were driven only by the headless egui tests (real pointer and key events), not by hand.
+- **2026-12-08 · 3.1** — Drawing overlay in `crates/app/src/viewer/overlay/`; each `ViewerTab` owns an `Overlay`.
+  - Shapes are `svr_core::types::Shape` (core unchanged), in coordinates normalised to the viewport box: `geom::fit_box`
+    with `VIEW_ASPECT` (16:9, see decision log) and `geom::ViewBox` (`to_norm` / `to_screen` / `px`); widths and text
+    sizes are fractions of the box height. The tab now fills the viewport with a letterbox colour and paints the
+    2D source into the box (outside `Touches`, small).
+  - Until 3.2 a tab's drawings are one `Vec<Shape>`, shown on every frame. **For 3.2:** swap it for the layers (the
+    undo history is generic: `History<Vec<AnnotationLayer>>`); `H` already flips `visible`, which should become the
+    global override. `ClearLayer` (Delete) is still `later(...)` in the registry.
+  - Keys made available: `D` (draw mode; entering pauses), `H`, tools `1`–`7` (`Scope::Draw`), Ctrl+Z / Ctrl+Shift+Z
+    (`Scope::Viewer`: undo works outside draw mode too). `KeyContext::draw_mode` comes from `OpenTabs::draw_mode`.
+    Esc leaves draw mode before fullscreen. A **Draw** button sits next to the side-panel button
+    (`TransportAction::ToggleDrawMode`, `BarState::draw_mode`).
+  - Draw mode: 3 px accent border round the box, toolbar (`egui::Area` at the box's top: tools, six colours = the
+    four port colours + white + black, three widths, undo, redo, Done), crosshair / text / eraser-ring cursor. The
+    viewport's click-to-play `interact` isn't created in draw mode, so the pointer only reaches the overlay.
+  - Pen: every `PointerMoved` event of the pass is used (fast tablets send several per frame); the live stroke is
+    drawn Chaikin-smoothed, the stored one is `geom::smooth_stroke` (Chaikin ×2, then RDP 0.3 px). A click is a dot.
+    Shift snaps lines/arrows to 45° and makes squares/circles. Eraser: removes whole shapes whose stroke (or text
+    box) it touches, sampled along fast swipes; one undo step per swipe. Text: click, type, Enter or click
+    elsewhere keeps it, Esc drops it.
+  - egui gotchas: the text field is put straight into the viewport's `Ui`, one pass **after** the click (in the
+    click's own pass egui takes the focus away again: "clicked elsewhere"); a brand-new `Area` takes an invisible
+    sizing pass first, which also loses a focus request. The harness sets Shift with `Event::ModifiersChanged`
+    (`RawInput` has no modifiers field in 0.38).
+  - Speed: a pass with 100 strokes × 300 points and the eraser testing them all: 0.48 ms release, 3.6 ms debug
+    (`many_drawings_paint_quickly`).
+  - `ViewerTab::duplicate` copies the drawings and tool settings (not the undo history). **For 4.1:** a tab now has
+    something to lose; closing one doesn't ask yet. The shapes to save are `Overlay::shapes()` (`cfg(test)` for now).
+  - Checked in the real app (nested `kwin_wayland --virtual`, `--screenshot`, with a temporary uncommitted patch that
+    pre-filled one shape of each kind and turned draw mode on): border, toolbar, letterbox, Draw button, every
+    shape. Drawing itself was driven only by the headless egui tests (real pointer and key events), not by hand or
+    with a pen tablet.
