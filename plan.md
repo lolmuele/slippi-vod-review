@@ -42,7 +42,7 @@ It is written so that independent agents can each pick up one step, finish it, a
 | 0.4 | Replay reader: peppi + lenient fallback for truncated/corrupt replays | 0.1, 0.3 | done |
 | R0  | Research: Electron vs Tauri, measured ([report](docs/research/R0-desktop-framework.md)); superseded by R0b | — | done |
 | R0b | Research: Rust native (egui + libmpv) video vs Chromium, peppi on a real library, on the main machine ([report](docs/research/R0b-rust-native-desktop.md)) | — | done |
-| R1  | Research: driving Slippi playback Dolphin + frame dumping | — | todo |
+| R1  | Research: driving Slippi playback Dolphin + frame dumping ([report](docs/research/R1-dolphin-playback.md)) | — | done |
 | R2  | Research: 2D renderer assets (animations, stages) | — | todo |
 | R3  | Research: player take-over approaches | — | todo |
 | 1.1 | Replay directories settings UI | 0.2 | done |
@@ -129,6 +129,8 @@ but they aren't tested), live spectating of games in progress.
 | 2026-12-08 | Viewer tabs: opening a replay that is already open **shows its tab**; a second tab on the same replay comes from "Duplicate". Tab order is Library first, Ctrl+Tab cycles through it | Double-clicking in the library twice shouldn't pile up copies; preparing two moments of one game is still possible |
 | 2026-12-08 | A layer made by drawing shows for **3 s from its frame** (`Range`), and drawing goes into the active layer only **while it shows** | Each paused moment gets its own layer that clears itself during playback; "always" and marker rules are one click away in the panel. 3.1 showed every drawing on every frame, which piles up over a session |
 | 2026-12-08 | `AnnotationLayer.hidden` (new, `#[serde(default)]`, omitted when false): the panel's eye, on top of the rule | Switching a layer off mustn't lose its rule; `Visibility::Manual { visible: false }` alone couldn't express "range rule, but off" |
+| 2026-12-08 | Playback Dolphin always runs with **our own user folder (`-u`)** and is stopped with **SIGINT** after `[CURRENT_FRAME]` reaches the end (see [R1](docs/research/R1-dolphin-playback.md)) | The user's Dolphin config is never touched; `-b` doesn't exit at `endFrame`, and killing anything else leaves a broken AVI |
+| 2026-12-08 | HQ dump frame mapping: **video frame k = replay frame `startFrame + 1 + k`**; request one frame early and ≥ 4 late, trim, pad ≤ 4 frames at game end | Measured on three ranges by HUD percent and game timer; the last 3–4 frames before a stop are never dumped |
 | 2026-12-07 | Step backwards with an **exact seek to frame N−1**, never mpv's `frame-back-step` | `frame-back-step` stalled on 6/30 back-steps in R0b; exact seeks were 100 % exact and fast |
 | 2026-12-07 | **Take-over is staged**: research first, then the simplest working approach (savestate / TM CE), then optionally a patched playback Dolphin | Smooth take-over probably needs C++/ASM changes to Slippi; it shouldn't block the rest of the app |
 | 2026-12-07 | Session files reference replays by **path + content hash**, never by path alone | Lets missing replays be relinked, and keeps portable sessions possible later |
@@ -319,6 +321,13 @@ Questions to answer, **tested on Linux and Windows** where possible:
 - Re-encoding: an ffmpeg command for an H.264 MP4 with short keyframe intervals (e.g. `-g 30`)
   for fast seeking in mpv; size per minute of gameplay; whether to bundle an ffmpeg binary or use the system one on Linux.
 - **Recommendation:** an exact launch recipe per OS, which 6.1 and 6.2 implement.
+- **Done on Linux** ([report](docs/research/R1-dolphin-playback.md)); Windows items stay open for 6.1/6.2 (no Windows machine):
+  - [x] Paths and Launcher settings (Linux verified; `isoPath` can be missing).
+  - [x] Comm file fields, `--cout` messages, rewrite while running (picked up in 0.05 s, ~1 s to reach frame 1000).
+  - [x] Isolated config with `-u` (Ishiiruka-based playback Dolphin 3.7.0).
+  - [x] Frame + audio dump settings, output, clean stop (SIGINT; `-b` doesn't exit at `endFrame`), speed (real time only).
+  - [x] Sync: video frame k = `startFrame + 1 + k`, no drops inside a dump, last 3–4 frames missing; verification recipe.
+  - [x] Re-encode command and size (~27 MB/min at CRF 23, 584×480).
 
 ### R2 2D renderer assets
 - Survey existing open-source browser replay renderers (e.g. Slippi Lab and others): what they
@@ -646,6 +655,7 @@ Goal: at frame N of a replay, hand control of port X to a real controller with t
 - **Do (following R1's recipe):**
   - [ ] Auto-detect Slippi playback Dolphin and the ISO path from Slippi Launcher's install (its `Settings` file has `isoPath`)
         (Linux + Windows), with manual override in settings and validation (file exists, ISO hash is NTSC 1.02).
+        _R1: `isoPath` can be missing from the Launcher's `Settings` (the owner's file had only `accounts`): ask then._
   - [ ] An app-owned Dolphin user directory (copied/initialised from defaults) so rendering and
         take-over settings never change the user's own Dolphin config.
   - [ ] `launch_playback(replay, start_frame, end_frame, mode)` writing the comm file.
@@ -656,6 +666,8 @@ Goal: at frame N of a replay, hand control of port X to a real controller with t
 - **Do:**
   - [ ] A render queue (one job at a time): frame dump through playback Dolphin → ffmpeg re-encode
         to H.264 MP4 (short GOP) with audio, into a cache dir keyed by replay hash.
+        _R1: dumps run in **real time**; stop Dolphin with SIGINT at the end frame (it doesn't exit by itself);
+        request `startFrame − 1 … endFrame + 8` and trim, since video frame k = `startFrame + 1 + k` and the last 3–4 frames are never dumped._
   - [ ] Progress (current frame / total), cancel, retry, and a disk usage view with "clear cache".
   - [ ] Store a sidecar JSON `{ startFrame, frameCount, fps, verified }` from R1's sync check.
   - [ ] "Render HQ" button per tab, plus "render all tabs in session".
@@ -1123,3 +1135,9 @@ _(Append here: gotchas, deviations from the plan, things the next agent must kno
     6.3/6.4. Outside `Touches`: `overlay/mod.rs`, `viewer/tab/`, `crates/core/src/types.rs` (`hidden`).
   - Checked in the real app (nested KWin, `--screenshot`, a temporary seeding patch, reverted): rows, the active
     layer's rule editor, a hidden layer greyed, long names cut short. Not checked on Windows or by hand.
+- **2026-12-08 · R1** — [Report](docs/research/R1-dolphin-playback.md); scripts in `docs/research/R1-test/`. Linux only.
+  - Playback Dolphin is Ishiiruka-based (3.7.0): `--cout`, `--output-directory`, `-o`, `-i`, `-u`, `-b`.
+  - `--cout` lines can contain NUL bytes: read stdout as bytes.
+  - Send SIGINT to Dolphin's **process group** (start it in its own session); the AppImage wraps the real binary.
+  - Dumps are 584×480 (native); higher resolution needs `InternalResolutionFrameDumps = True` plus a higher internal resolution (not tested).
+  - To keep test windows off the desktop on KDE: `kwin_wayland --virtual --xwayland --exit-with-session <script>`.
