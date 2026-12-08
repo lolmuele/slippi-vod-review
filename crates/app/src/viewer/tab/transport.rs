@@ -36,10 +36,12 @@ pub enum TransportAction {
     ToggleSidePanel,
     ToggleFullscreen,
     LeaveFullscreen,
+    /// Enter (pausing) or leave draw mode.
+    ToggleDrawMode,
 }
 
 /// The playback part of an action. Returns `false` for actions the tab handles itself
-/// (side panel, fullscreen).
+/// (side panel, fullscreen, draw mode).
 pub fn apply<C: Clock>(pb: &mut PlaybackController<C>, action: TransportAction) -> bool {
     use TransportAction::*;
     match action {
@@ -54,13 +56,13 @@ pub fn apply<C: Clock>(pb: &mut PlaybackController<C>, action: TransportAction) 
         Faster => pb.faster(),
         SetSpeed(s) => pb.set_speed(s),
         Seek(f) => pb.seek(f),
-        ToggleSidePanel | ToggleFullscreen | LeaveFullscreen => return false,
+        ToggleSidePanel | ToggleFullscreen | LeaveFullscreen | ToggleDrawMode => return false,
     }
     true
 }
 
 /// The viewer action a keyboard command stands for (`None`: not a viewer command, or not
-/// built yet). `Back` (Esc) leaves fullscreen; later also draw and presentation mode.
+/// built yet). `Back` (Esc) leaves fullscreen (the tab first leaves draw mode with it).
 pub fn for_command(cmd: CommandId) -> Option<TransportAction> {
     use TransportAction::*;
     Some(match cmd {
@@ -77,6 +79,7 @@ pub fn for_command(cmd: CommandId) -> Option<TransportAction> {
         CommandId::Fullscreen => ToggleFullscreen,
         CommandId::SidePanel => ToggleSidePanel,
         CommandId::Back => LeaveFullscreen,
+        CommandId::ToggleDrawMode => ToggleDrawMode,
         _ => return None,
     })
 }
@@ -108,6 +111,7 @@ pub struct BarState {
     pub speed: f32,
     pub side_panel: bool,
     pub fullscreen: bool,
+    pub draw_mode: bool,
 }
 
 /// Draw the bar and return what was clicked. With `state == None` (replay still loading or
@@ -122,6 +126,7 @@ pub fn bar(ui: &mut Ui, tab: Id, state: Option<&BarState>, keys: &Keymap) -> Vec
         speed: 1.0,
         side_panel: false,
         fullscreen: false,
+        draw_mode: false,
     });
     let ready = state.is_some();
     ui.horizontal(|ui| {
@@ -225,6 +230,23 @@ pub fn bar(ui: &mut Ui, tab: Id, state: Option<&BarState>, keys: &Keymap) -> Vec
             {
                 actions.push(ToggleFullscreen);
             }
+            let text = if s.draw_mode {
+                "Leave draw mode"
+            } else {
+                "Draw on the replay (pauses)"
+            };
+            let r = icon_button_sel(
+                ui,
+                button_id(tab, ToggleDrawMode),
+                Icon::Pen,
+                Some("Draw"),
+                s.draw_mode,
+            );
+            if r.on_hover_text(tip(keys, text, CommandId::ToggleDrawMode))
+                .clicked()
+            {
+                actions.push(ToggleDrawMode);
+            }
             if !s.fullscreen {
                 let text = if s.side_panel {
                     "Hide the side panel"
@@ -270,12 +292,18 @@ pub enum Icon {
     Fullscreen,
     ExitFullscreen,
     SidePanel,
+    Pen,
 }
 
 const ICON: f32 = 14.0;
 
 /// A frameless button with a painted icon and optional text after it.
 fn icon_button(ui: &mut Ui, id: Id, icon: Icon, text: Option<&str>) -> Response {
+    icon_button_sel(ui, id, icon, text, false)
+}
+
+/// [`icon_button`] that can be shown switched on (draw mode).
+fn icon_button_sel(ui: &mut Ui, id: Id, icon: Icon, text: Option<&str>, selected: bool) -> Response {
     let font = FontId::proportional(13.0);
     let galley = text.map(|t| {
         ui.painter()
@@ -291,7 +319,9 @@ fn icon_button(ui: &mut Ui, id: Id, icon: Icon, text: Option<&str>) -> Response 
     let response = ui.interact(rect, id, Sense::click());
     if ui.is_rect_visible(rect) {
         let visuals = ui.style().interact(&response);
-        let fill = if response.hovered() || response.has_focus() {
+        let fill = if selected {
+            ui.visuals().selection.bg_fill
+        } else if response.hovered() || response.has_focus() {
             visuals.weak_bg_fill
         } else {
             Color32::TRANSPARENT
@@ -303,7 +333,11 @@ fn icon_button(ui: &mut Ui, id: Id, icon: Icon, text: Option<&str>) -> Response 
             visuals.bg_stroke,
             egui::StrokeKind::Inside,
         );
-        let color = visuals.fg_stroke.color;
+        let color = if selected {
+            ui.visuals().selection.stroke.color
+        } else {
+            visuals.fg_stroke.color
+        };
         let icon_rect = Rect::from_center_size(
             pos2(rect.left() + pad.x + ICON / 2.0, rect.center().y),
             vec2(ICON, ICON),
@@ -385,6 +419,24 @@ fn paint_icon(painter: &egui::Painter, r: Rect, icon: Icon, color: Color32) {
             painter.rect_stroke(frame, 1.5, stroke, egui::StrokeKind::Inside);
             let x = frame.right() - frame.width() * 0.33;
             painter.line_segment([pos2(x, frame.top()), pos2(x, frame.bottom())], stroke);
+        }
+        Icon::Pen => {
+            // A pencil, tip at the bottom left.
+            let tip = pos2(r.left() + 1.0, r.bottom() - 1.0);
+            let end = pos2(r.right() - 1.0, r.top() + 1.0);
+            let dir = (end - tip).normalized();
+            let side = dir.rot90() * 2.2;
+            let neck = tip + dir * 4.0;
+            painter.add(Shape::convex_polygon(
+                vec![neck + side, end + side, end - side, neck - side],
+                color,
+                Stroke::NONE,
+            ));
+            painter.add(Shape::convex_polygon(
+                vec![tip, neck - side, neck + side],
+                color,
+                Stroke::NONE,
+            ));
         }
     };
 }

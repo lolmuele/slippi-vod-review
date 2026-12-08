@@ -1,0 +1,9 @@
+{
+  "name": "slippi-js-reference",
+  "private": true,
+  "description": "Dev-only: slippi-js reference output for the Rust stats tests (plan step 5.0).",
+  "type": "module",
+  "dependencies": {
+    "@slippi/slippi-js": "9.1.3"
+  }
+}

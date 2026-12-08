@@ -16,6 +16,7 @@ path = "src/main.rs"
 eframe.workspace = true
 libmpv2.workspace = true
 svr-core.workspace = true
+svr-dolphin.workspace = true
 svr-indexer.workspace = true
 svr-replay.workspace = true
 rfd.workspace = true
@@ -24,6 +25,7 @@ directories.workspace = true
 egui_extras.workspace = true
 jiff.workspace = true
 serde_json.workspace = true
+uuid.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true

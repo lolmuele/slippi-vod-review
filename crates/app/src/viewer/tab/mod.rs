@@ -1,17 +1,20 @@
 //! A viewer tab (plan 2.3): one replay with its own playback controller.
 //!
-//! Layout: the viewport (2D source; the drawing overlay of 3.1 goes on top of it) fills the
+//! Layout: the viewport (2D source in a 16:9 box, the drawing overlay on top of it) fills the
 //! middle, the transport bar and the timeline slot sit below it, and a collapsible side panel
 //! on the right holds the replay info, display options, and later markers, layers and events.
 //! In fullscreen only the viewport and the controls below it are shown.
 //!
-//! Mouse: click the view to play/pause, double-click it for fullscreen. Keys come from the
+//! Mouse: click the view to play/pause, double-click it for fullscreen; in draw mode the
+//! pointer draws instead (`viewer::overlay`). Keys come from the
 //! keybinding system (`app::keybinds`) as commands, which map onto the same
 //! [`TransportAction`]s as the buttons.
 
 pub mod transport;
 
 use crate::app::keybinds::{CommandId, Keymap};
+use crate::viewer::markers::{self, Markers, ui::MarkerAction};
+use crate::viewer::overlay::{self, Overlay};
 use crate::viewer::playback::PlaybackController;
 use crate::viewer::sources::twod::camera::CameraMode;
 use crate::viewer::sources::twod::paint::port_color;
@@ -19,6 +22,7 @@ use crate::viewer::sources::twod::{Loaded, TwoDSource};
 use crate::viewer::timeline::{self, Playhead, Timeline, TimelineAction, Track};
 use eframe::egui::{self, Color32, Id, Sense, Ui};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use svr_core::Frame;
 use svr_core::consts::format_frame_time;
 use svr_core::melee;
@@ -35,33 +39,132 @@ pub struct ViewerTab {
     timeline: Timeline,
     /// Timeline rows: the stock-loss tracks, then whatever [`ViewerTab::set_track`] added.
     tracks: Vec<Track>,
+    /// The name the user gave the tab; `None` = the automatic title.
+    custom_title: Option<String>,
+    /// Drawings over the viewport, and draw mode.
+    overlay: Overlay,
+    markers: Markers,
+    /// The marker whose editor window is open.
+    editing_marker: Option<uuid::Uuid>,
 }
+
+/// Behind the letterbox bars of the viewport box.
+const LETTERBOX: Color32 = Color32::from_gray(8);
+
+/// Numbers the tabs, so two tabs of the same replay don't share egui state.
+static NEXT_TAB: AtomicU64 = AtomicU64::new(0);
 
 impl ViewerTab {
     /// Start loading `path` (in the background) and show it from `start_frame` (or the start).
     pub fn open(path: PathBuf, ctx: &egui::Context, start_frame: Option<Frame>) -> Self {
         let wake = ctx.clone();
+        let id = Id::unique(("viewer-tab", NEXT_TAB.fetch_add(1, Ordering::Relaxed)));
         Self {
-            id: Id::unique(("viewer-tab", &path)),
+            id,
             source: TwoDSource::open(path, move || wake.request_repaint()),
             playback: None,
             start_frame,
             side_panel: true,
             timeline: Timeline::default(),
             tracks: Vec::new(),
+            custom_title: None,
+            overlay: Overlay::new(id.with("overlay")),
+            markers: Markers::default(),
+            editing_marker: None,
         }
+    }
+
+    /// A new tab on the same replay, at the same frame, with the same display options, name
+    /// and drawings (not their undo history). The copy reads the file again (in the
+    /// background, like any new tab).
+    pub fn duplicate(&self, ctx: &egui::Context) -> Self {
+        let frame = match &self.playback {
+            Some(pb) => Some(pb.frame()),
+            None => self.start_frame,
+        };
+        let mut copy = Self::open(self.path().to_path_buf(), ctx, frame);
+        copy.source.options = self.source.options;
+        copy.side_panel = self.side_panel;
+        copy.custom_title = self.custom_title.clone();
+        copy.overlay = self.overlay.duplicate(copy.overlay.id());
+        copy.markers = self.markers.clone();
+        copy
+    }
+
+    /// Stable egui id of this tab (unique even for two tabs of the same replay).
+    pub fn id(&self) -> Id {
+        self.id
     }
 
     pub fn path(&self) -> &Path {
         self.source.path()
     }
 
-    /// "Fox vs Marth – Battlefield" once loaded, the file name before.
+    /// The name the user gave the tab, else [`ViewerTab::auto_title`].
     pub fn title(&self) -> String {
+        match &self.custom_title {
+            Some(t) => t.clone(),
+            None => self.auto_title(),
+        }
+    }
+
+    /// "Fox vs Marth – Battlefield" once loaded, the file name before.
+    pub fn auto_title(&self) -> String {
         match self.source.loaded() {
             Some(l) => title(l),
             None => file_name(self.path()),
         }
+    }
+
+    pub fn custom_title(&self) -> Option<&str> {
+        self.custom_title.as_deref()
+    }
+
+    /// Rename the tab; empty text (or `None`) goes back to the automatic title.
+    pub fn set_custom_title(&mut self, title: Option<String>) {
+        self.custom_title = title.map(|t| t.trim().to_string()).filter(|t| !t.is_empty());
+    }
+
+    /// Whether the tab is in draw mode (the draw-mode keys are live then).
+    pub fn draw_mode(&self) -> bool {
+        self.overlay.draw_mode()
+    }
+
+    /// Whether the replay is still being read.
+    pub fn is_loading(&self) -> bool {
+        self.source.loaded().is_none() && self.source.error().is_none()
+    }
+
+    /// Pick up the replay once it's read. [`ViewerTab::show`] does this too; the app calls it
+    /// for hidden tabs so their titles are right in the tab bar.
+    pub fn poll(&mut self) {
+        if self.source.poll()
+            && let Some((first, last)) = self.source.frame_range()
+        {
+            let mut pb = PlaybackController::new(Default::default(), first, last);
+            if let Some(f) = self.start_frame.take() {
+                pb.seek(f);
+            }
+            self.playback = Some(pb);
+            if let Some(l) = self.source.loaded() {
+                for track in timeline::track::stock_tracks(&l.game) {
+                    self.set_track(track);
+                }
+            }
+            self.set_track(self.markers.track());
+        }
+    }
+
+    /// The current frame, once loaded.
+    #[cfg(test)]
+    pub fn frame(&self) -> Option<Frame> {
+        self.playback.as_ref().map(PlaybackController::frame)
+    }
+
+    /// Whether the replay is playing.
+    #[cfg(test)]
+    pub fn is_playing(&self) -> bool {
+        self.playback.as_ref().is_some_and(PlaybackController::is_playing)
     }
 
     /// The frame on screen, once the replay is loaded.
@@ -74,7 +177,6 @@ impl ViewerTab {
     }
 
     /// Add a timeline track, or replace the one with the same id (markers 3.3, events 5.2).
-    #[allow(dead_code)] // first caller: 3.3
     pub fn set_track(&mut self, track: Track) {
         match self.tracks.iter_mut().find(|t| t.id == track.id) {
             Some(t) => *t = track,
@@ -111,33 +213,37 @@ impl ViewerTab {
     /// keyboard commands (the app takes them from the input); `keys` labels the tooltips.
     pub fn show(&mut self, ui: &mut Ui, keys: &Keymap, commands: &[CommandId]) {
         let ctx = ui.ctx().clone();
-        if self.source.poll()
-            && let Some((first, last)) = self.source.frame_range()
-        {
-            let mut pb = PlaybackController::new(Default::default(), first, last);
-            if let Some(f) = self.start_frame.take() {
-                pb.seek(f);
-            }
-            self.playback = Some(pb);
-            if let Some(l) = self.source.loaded() {
-                for track in timeline::track::stock_tracks(&l.game) {
-                    self.set_track(track);
-                }
+        self.poll();
+        let fullscreen = Self::is_fullscreen(&ctx);
+        let mut actions = Vec::new();
+        for &cmd in commands {
+            if cmd == CommandId::Back && self.overlay.draw_mode() {
+                self.overlay.set_draw_mode(false); // Esc leaves draw mode before fullscreen
+            } else if !self.overlay.command(cmd) && !self.marker_command(cmd, &mut actions) {
+                actions.extend(transport::for_command(cmd));
             }
         }
-        let fullscreen = Self::is_fullscreen(&ctx);
-        let mut actions: Vec<_> = commands
-            .iter()
-            .filter_map(|&c| transport::for_command(c))
-            .collect();
+        let mut marker_actions = Vec::new();
 
         if !fullscreen {
             let side = egui::Panel::right(self.id.with("side"))
                 .resizable(true)
                 .default_size(270.0)
                 .min_size(200.0);
+            let list_id = self.id.with("markers");
+            let add_key = keys.label(CommandId::AddMarker);
             side.show_collapsible(ui, &mut self.side_panel, |ui| {
-                egui::ScrollArea::vertical().show(ui, |ui| side_panel(ui, &mut self.source));
+                egui::ScrollArea::vertical().show(ui, |ui| {
+                    side_panel(ui, &mut self.source);
+                    ui.separator();
+                    ui.heading("Markers");
+                    marker_actions.extend(markers::ui::list(ui, list_id, &self.markers, add_key.as_deref()));
+                    ui.separator();
+                    ui.heading("Layers");
+                    let scene = scene(self.playback.as_ref(), &self.markers);
+                    self.overlay.layers_panel(ui, keys, &scene);
+                    placeholders(ui);
+                });
             });
         }
 
@@ -149,6 +255,7 @@ impl ViewerTab {
             speed: pb.speed(),
             side_panel: self.side_panel,
             fullscreen,
+            draw_mode: self.overlay.draw_mode(),
         });
         egui::Panel::bottom(self.id.with("controls")).show(ui, |ui| {
             ui.add_space(2.0);
@@ -172,12 +279,42 @@ impl ViewerTab {
             {
                 match a {
                     TimelineAction::Seek(f) => actions.push(TransportAction::Seek(f)),
-                    // Markers and events (3.3, 5.3) react to their items here.
-                    TimelineAction::ItemClicked { .. } => {}
+                    TimelineAction::ItemDoubleClicked { track, index } if track == markers::TRACK_ID => {
+                        if let Some(m) = self.markers.at_index(index) {
+                            marker_actions.push(MarkerAction::Edit(m.id));
+                        }
+                    }
+                    TimelineAction::ItemMoved { track, index, to } if track == markers::TRACK_ID => {
+                        if let (Some(m), Some(s)) = (self.markers.at_index(index), state.as_ref()) {
+                            let id = m.id;
+                            self.markers.move_to(id, to, s.first_frame, s.last_frame);
+                        }
+                    }
+                    // Events (5.3) react to their items here; clicks already seek.
+                    _ => {}
                 }
             }
             ui.add_space(2.0);
         });
+
+        marker_actions.extend(markers::ui::editor(
+            &ctx,
+            self.id.with("marker-editor"),
+            &mut self.markers,
+            &mut self.editing_marker,
+        ));
+        for a in marker_actions {
+            match a {
+                MarkerAction::Jump(f) => actions.push(TransportAction::Seek(f)),
+                MarkerAction::Edit(id) => self.editing_marker = Some(id),
+                MarkerAction::Delete(id) => {
+                    self.markers.remove(id);
+                }
+            }
+        }
+        if self.playback.is_some() {
+            self.set_track(self.markers.track());
+        }
 
         self.run(&ctx, actions);
         if let Some(pb) = &mut self.playback {
@@ -192,10 +329,18 @@ impl ViewerTab {
         let clicks = viewport
             .show(ui, |ui| {
                 let rect = ui.max_rect();
-                let response = ui.interact(rect, self.id.with("viewport"), Sense::click());
-                self.source.paint(&ui.painter_at(rect), rect);
-                // The drawing overlay (3.1) paints here, over the source.
+                let view = overlay::geom::fit_box(rect, overlay::geom::VIEW_ASPECT);
+                // In draw mode the pointer belongs to the overlay alone.
+                let response = (!self.overlay.draw_mode())
+                    .then(|| ui.interact(rect, self.id.with("viewport"), Sense::click()));
+                ui.painter().rect_filled(rect, 0.0, LETTERBOX);
+                self.source.paint(&ui.painter_at(view), view);
+                let scene = scene(self.playback.as_ref(), &self.markers);
+                self.overlay.show(ui, view, keys, &scene);
                 let mut clicks = Vec::new();
+                let Some(response) = response else {
+                    return clicks;
+                };
                 if response.double_clicked() {
                     // The first click of the pair toggled playback: undo it, like video players.
                     clicks.push(TransportAction::TogglePlay);
@@ -212,6 +357,31 @@ impl ViewerTab {
         }
     }
 
+    /// Handle a marker key: `M` adds a marker at the current frame, `N` / `Shift+N` jump to the
+    /// next / previous one. Returns whether `cmd` was one of them.
+    fn marker_command(&mut self, cmd: CommandId, actions: &mut Vec<TransportAction>) -> bool {
+        let Some(frame) = self.playback.as_ref().map(PlaybackController::frame) else {
+            return matches!(
+                cmd,
+                CommandId::AddMarker | CommandId::NextMarker | CommandId::PreviousMarker
+            );
+        };
+        match cmd {
+            CommandId::AddMarker => {
+                self.markers.add(frame);
+                self.set_track(self.markers.track());
+            }
+            CommandId::NextMarker => {
+                actions.extend(self.markers.next_after(frame).map(TransportAction::Seek))
+            }
+            CommandId::PreviousMarker => {
+                actions.extend(self.markers.previous_before(frame).map(TransportAction::Seek));
+            }
+            _ => return false,
+        }
+        true
+    }
+
     fn run(&mut self, ctx: &egui::Context, actions: Vec<TransportAction>) {
         for action in actions {
             if let Some(pb) = &mut self.playback
@@ -226,6 +396,13 @@ impl ViewerTab {
                     ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(on));
                 }
                 TransportAction::LeaveFullscreen => Self::leave_fullscreen(ctx),
+                TransportAction::ToggleDrawMode => {
+                    let on = !self.overlay.draw_mode();
+                    self.overlay.set_draw_mode(on);
+                    if on {
+                        self.pause(); // drawing is on a still picture
+                    }
+                }
                 _ => {}
             }
         }
@@ -321,19 +498,28 @@ fn side_panel(ui: &mut Ui, source: &mut TwoDSource) {
     ui.checkbox(&mut o.show_hud, "HUD (percent, stocks, frame)");
     ui.checkbox(&mut o.show_action_names, "Action names");
     ui.checkbox(&mut o.show_items, "Items and projectiles");
+}
 
-    for (title, text) in [
-        ("Markers", "Markers on the timeline come in a later version."),
-        ("Layers", "Drawing layers come in a later version."),
-        (
-            "Events",
-            "Game events (stocks, punishes, edgeguards) come in a later version.",
-        ),
-    ] {
-        ui.separator();
-        ui.heading(title);
-        ui.label(egui::RichText::new(text).weak().color(Color32::GRAY));
+/// Side-panel sections that later steps fill.
+/// The moment the overlay and the layer panel are drawn for.
+fn scene<'a>(playback: Option<&PlaybackController>, markers: &'a Markers) -> overlay::layers::Scene<'a> {
+    overlay::layers::Scene {
+        frame: playback.map_or(svr_core::consts::FIRST_FRAME, PlaybackController::frame),
+        playing: playback.is_some_and(PlaybackController::is_playing),
+        markers: markers.all(),
+        source: svr_core::types::LayerSource::TwoD,
     }
+}
+
+/// The side panel's section for what comes later (events, 5.2).
+fn placeholders(ui: &mut Ui) {
+    ui.separator();
+    ui.heading("Events");
+    ui.label(
+        egui::RichText::new("Game events (stocks, punishes, edgeguards) come in a later version.")
+            .weak()
+            .color(Color32::GRAY),
+    );
 }
 
 #[cfg(test)]
@@ -403,7 +589,7 @@ mod tests {
             let keys = Keymap::defaults();
             let viewer = KeyContext {
                 viewer: true,
-                draw_mode: false,
+                draw_mode: self.tab.draw_mode(),
             };
             // What the app does each frame: take the keys, give the tab its commands.
             let commands = keybinds::take_commands(&self.ctx, &keys, viewer, &mut raw);
@@ -621,7 +807,7 @@ mod tests {
     fn timeline_shows_stock_losses_and_seeks() {
         let mut h = Harness::new(fixture("ko-ps-roy-puff-v3.19.1.slp"));
         let ids: Vec<_> = h.tab.tracks.iter().map(|t| t.id.as_str()).collect();
-        assert_eq!(ids, ["stocks.p1", "stocks.p2"]);
+        assert_eq!(ids, ["stocks.p1", "stocks.p2", markers::TRACK_ID]);
         let pb = h.tab.playback.as_ref().unwrap();
         let (first, last) = (pb.first_frame(), pb.last_frame());
         let scrub = h
@@ -660,6 +846,261 @@ mod tests {
         }
         h.frame(vec![key(egui::Key::Space, Modifiers::NONE)]);
         assert!(h.playing());
+    }
+
+    /// Draw mode: D (or the Draw button) pauses and gives the pointer to the overlay; clicks
+    /// draw instead of playing; Esc leaves draw mode before fullscreen.
+    #[test]
+    fn draw_mode_pauses_and_takes_the_pointer() {
+        let mut h = Harness::new(fixture("ko-ps-roy-puff-v3.19.1.slp"));
+        let none = Modifiers::NONE;
+        h.frame(vec![key(egui::Key::Num4, none)]);
+        h.frame(vec![key(egui::Key::Space, none)]);
+        assert!(h.playing());
+        h.frame(vec![key(egui::Key::D, none)]);
+        assert!(h.tab.draw_mode());
+        assert!(!h.playing(), "entering draw mode pauses");
+        h.frame(vec![key(egui::Key::Num4, none)]);
+        assert_eq!(
+            h.tab.overlay.tool(),
+            crate::viewer::overlay::tools::Tool::Rectangle,
+            "tool keys work in draw mode only (the first 4 did nothing)"
+        );
+
+        // A drag on the view draws a rectangle and doesn't toggle playback.
+        let (a, b) = (Pos2::new(300.0, 200.0), Pos2::new(500.0, 350.0));
+        let button = |pos, pressed| Event::PointerButton {
+            pos,
+            button: PointerButton::Primary,
+            pressed,
+            modifiers: Modifiers::NONE,
+        };
+        h.frame(vec![Event::PointerMoved(a)]);
+        h.frame(vec![button(a, true)]);
+        h.frame(vec![Event::PointerMoved(b)]);
+        h.frame(vec![button(b, false)]);
+        assert!(!h.playing());
+        assert_eq!(h.tab.overlay.shapes().len(), 1);
+        h.click_at(Pos2::new(400.0, 300.0));
+        assert!(!h.playing(), "clicks don't play in draw mode");
+
+        h.frame(vec![key(egui::Key::F, none)]);
+        assert!(h.fullscreen);
+        h.frame(vec![key(egui::Key::Escape, none)]);
+        assert!(!h.tab.draw_mode(), "the first Esc leaves draw mode");
+        assert!(h.fullscreen);
+        h.frame(vec![key(egui::Key::Escape, none)]);
+        assert!(!h.fullscreen, "the second leaves fullscreen");
+        for _ in 0..40 {
+            h.frame(Vec::new()); // the side panel slides back in
+        }
+
+        // The Draw button, both ways; the drawing stays and the view plays on click again.
+        h.click(TransportAction::ToggleDrawMode);
+        assert!(h.tab.draw_mode());
+        h.click(TransportAction::ToggleDrawMode);
+        assert!(!h.tab.draw_mode());
+        h.click_at(Pos2::new(400.0, 300.0));
+        assert!(h.playing());
+        assert_eq!(h.tab.overlay.shapes().len(), 1);
+
+        // Ctrl+Z works outside draw mode; a duplicated tab keeps the drawings.
+        let copy = h.tab.duplicate(&h.ctx);
+        assert_eq!(copy.overlay.shapes(), h.tab.overlay.shapes());
+        h.frame(vec![key(egui::Key::Z, Modifiers::COMMAND)]);
+        assert!(h.tab.overlay.shapes().is_empty());
+        assert_eq!(copy.overlay.shapes().len(), 1, "the copy has its own drawings");
+    }
+
+    /// Seek like a key would, then let the tab draw it.
+    fn seek(h: &mut Harness, f: Frame) {
+        h.tab.run(&h.ctx.clone(), vec![TransportAction::Seek(f)]);
+        h.frame(Vec::new());
+        assert_eq!(h.frame_no(), f);
+    }
+
+    fn marker_frames(h: &Harness) -> Vec<Frame> {
+        let m = &h.tab.markers;
+        m.sorted().into_iter().map(|i| m.all()[i].frame).collect()
+    }
+
+    fn scrub_rect(h: &Harness) -> Rect {
+        h.ctx
+            .read_response(h.tab.id.with("timeline").with("scrub"))
+            .expect("timeline")
+            .rect
+    }
+
+    /// Where frame `f` of the markers' row is on screen (the timeline is zoomed out).
+    fn marker_pos(h: &Harness, f: Frame) -> Pos2 {
+        let pb = h.tab.playback.as_ref().unwrap();
+        let (first, last) = (pb.first_frame(), pb.last_frame());
+        let scrub = scrub_rect(h);
+        let row = h
+            .tab
+            .tracks
+            .iter()
+            .position(|t| t.id == markers::TRACK_ID)
+            .unwrap();
+        pos2(
+            scrub.left() + (f - first) as f32 / (last - first) as f32 * scrub.width(),
+            scrub.top() + timeline::RULER_H + (row as f32 + 0.5) * timeline::ROW_H,
+        )
+    }
+
+    #[test]
+    fn m_adds_markers_and_n_jumps_between_them() {
+        let mut h = Harness::new(fixture("ko-ps-roy-puff-v3.19.1.slp"));
+        let m = |h: &mut Harness, mods| h.frame(vec![key(egui::Key::M, mods)]);
+        for f in [400, 100, -50] {
+            seek(&mut h, f);
+            m(&mut h, Modifiers::NONE);
+        }
+        m(&mut h, Modifiers::NONE); // again on -50: no second marker there
+        assert_eq!(marker_frames(&h), [-50, 100, 400]);
+        let track = h.tab.tracks.iter().find(|t| t.id == markers::TRACK_ID).unwrap();
+        assert_eq!(track.items.len(), 3);
+
+        seek(&mut h, 0);
+        let n = |h: &mut Harness, mods| {
+            h.frame(vec![key(egui::Key::N, mods)]);
+            h.frame_no()
+        };
+        assert_eq!(n(&mut h, Modifiers::NONE), 100);
+        assert_eq!(n(&mut h, Modifiers::NONE), 400);
+        assert_eq!(n(&mut h, Modifiers::NONE), 400, "no marker after the last");
+        assert_eq!(n(&mut h, Modifiers::SHIFT), 100);
+        assert_eq!(n(&mut h, Modifiers::SHIFT), -50);
+        assert_eq!(n(&mut h, Modifiers::SHIFT), -50, "no marker before the first");
+    }
+
+    #[test]
+    fn markers_on_the_timeline_jump_move_and_open_the_editor() {
+        let mut h = Harness::new(fixture("ko-ps-roy-puff-v3.19.1.slp"));
+        seek(&mut h, 1000);
+        h.frame(vec![key(egui::Key::M, Modifiers::NONE)]);
+        h.frame(Vec::new());
+        seek(&mut h, 0);
+
+        // Click: jump to it.
+        h.click_at(marker_pos(&h, 1000));
+        assert_eq!(h.frame_no(), 1000);
+
+        // Drag it to frame ~2000: it moves there and the view follows it.
+        let from = marker_pos(&h, 1000);
+        let to = marker_pos(&h, 2000);
+        let button = |pos, pressed| Event::PointerButton {
+            pos,
+            button: PointerButton::Primary,
+            pressed,
+            modifiers: Modifiers::NONE,
+        };
+        h.frame(vec![Event::PointerMoved(from)]);
+        h.frame(vec![button(from, true)]);
+        for k in 1..=10 {
+            let x = from.x + (to.x - from.x) * k as f32 / 10.0;
+            h.frame(vec![Event::PointerMoved(pos2(x, from.y))]);
+        }
+        h.frame(vec![button(to, false)]);
+        h.time += 1.0;
+        h.frame(vec![Event::PointerGone]);
+        let moved = marker_frames(&h)[0];
+        assert!((moved - 2000).abs() <= 3, "moved to {moved}");
+        assert_eq!(h.frame_no(), moved, "the view shows the marker's new frame");
+        assert_eq!(h.tab.markers.all().len(), 1, "moved, not copied");
+
+        // Double-click: the editor opens; a label typed there shows on the timeline.
+        let at = marker_pos(&h, moved);
+        h.frame(vec![Event::PointerMoved(at)]);
+        h.frame(vec![button(at, true), button(at, false)]);
+        h.frame(vec![button(at, true), button(at, false)]);
+        let id = h.tab.markers.all()[0].id;
+        assert_eq!(h.tab.editing_marker, Some(id));
+        h.tab.markers.get_mut(id).unwrap().label = "Missed tech chase".into();
+        h.frame(Vec::new());
+        let track = h.tab.tracks.iter().find(|t| t.id == markers::TRACK_ID).unwrap();
+        assert_eq!(track.items[0].label.as_deref(), Some("Missed tech chase"));
+    }
+
+    #[test]
+    fn side_panel_lists_jumps_and_deletes() {
+        let mut h = Harness::new(fixture("ko-ps-roy-puff-v3.19.1.slp"));
+        for f in [600, 300] {
+            seek(&mut h, f);
+            h.frame(vec![key(egui::Key::M, Modifiers::NONE)]);
+        }
+        h.frame(Vec::new());
+        let list = h.tab.id.with("markers");
+        let rect = |h: &Harness, f: Frame, what: &str| {
+            let m = h.tab.markers.all().iter().find(|m| m.frame == f).unwrap();
+            let key = markers::ui::row_id(list, m.id, what);
+            h.ctx.data(|d| d.get_temp::<Rect>(key)).expect("row button")
+        };
+        // Sorted by frame: 300 above 600.
+        assert!(rect(&h, 300, "jump").top() < rect(&h, 600, "jump").top());
+        seek(&mut h, 0);
+        let r = rect(&h, 600, "jump");
+        h.click_at(r.center());
+        assert_eq!(h.frame_no(), 600);
+        let r = rect(&h, 300, "edit");
+        h.click_at(r.center());
+        assert!(h.tab.editing_marker.is_some());
+        let r = rect(&h, 300, "delete");
+        h.click_at(r.center());
+        assert_eq!(marker_frames(&h), [600]);
+        assert_eq!(h.tab.editing_marker, None, "the deleted marker's editor closed");
+    }
+
+    /// 3.2 through the real tab: drawing makes a layer, listed in the side panel, whose eye
+    /// hides it; it only shows near the frame it was drawn on.
+    #[test]
+    fn layers_panel_lists_and_hides_drawn_layers() {
+        use crate::viewer::overlay::layers;
+        let mut h = Harness::new(fixture("ko-ps-roy-puff-v3.19.1.slp"));
+        seek(&mut h, 600);
+        h.frame(vec![key(egui::Key::D, Modifiers::NONE)]);
+        let (a, b) = (Pos2::new(300.0, 200.0), Pos2::new(400.0, 300.0));
+        let button = |pos, pressed| Event::PointerButton {
+            pos,
+            button: PointerButton::Primary,
+            pressed,
+            modifiers: Modifiers::NONE,
+        };
+        h.frame(vec![Event::PointerMoved(a)]);
+        h.frame(vec![button(a, true)]);
+        h.frame(vec![Event::PointerMoved(b)]);
+        h.frame(vec![button(b, false)]);
+        h.frame(vec![key(egui::Key::D, Modifiers::NONE)]);
+        let layer = h.tab.overlay.layers()[0].clone();
+        assert_eq!(layer.name, "Drawing @ 0:10.39");
+        let panel = h.tab.overlay.panel_id();
+        let rect = |h: &Harness, what: &str| {
+            let key = layers::ui::row_id(panel, layer.id, what);
+            h.ctx.data(|d| d.get_temp::<Rect>(key)).expect("layer row")
+        };
+        let shown = |h: &Harness| {
+            let s = layers::Scene::still(h.frame_no());
+            layers::shown(&h.tab.overlay.layers()[0], &s)
+        };
+        assert!(shown(&h));
+        h.click_at(rect(&h, "eye").center());
+        assert!(h.tab.overlay.layers()[0].hidden, "the eye hides it");
+        assert!(!shown(&h));
+        h.click_at(rect(&h, "eye").center());
+        assert!(shown(&h));
+        seek(&mut h, 600 + layers::AUTO_LAYER_FRAMES + 1);
+        assert!(!shown(&h), "3 s later it's gone");
+        h.click_at(rect(&h, "delete").center());
+        assert!(h.tab.overlay.layers().is_empty());
+    }
+
+    #[test]
+    fn duplicate_copies_markers() {
+        let mut h = Harness::new(fixture("ko-ps-roy-puff-v3.19.1.slp"));
+        seek(&mut h, 200);
+        h.frame(vec![key(egui::Key::M, Modifiers::NONE)]);
+        let copy = h.tab.duplicate(&h.ctx);
+        assert_eq!(copy.markers, h.tab.markers);
     }
 
     #[test]

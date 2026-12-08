@@ -36,6 +36,18 @@ pub enum TimelineAction {
         track: String,
         index: usize,
     },
+    /// A draggable item was double-clicked (to edit it).
+    ItemDoubleClicked {
+        track: String,
+        index: usize,
+    },
+    /// A draggable item is being dragged; `to` is the frame under the pointer. Sent every pass
+    /// while the pointer moves (the timeline also seeks there, to show the frame).
+    ItemMoved {
+        track: String,
+        index: usize,
+        to: Frame,
+    },
 }
 
 /// Left column with the track names and zoom buttons.
@@ -57,6 +69,8 @@ pub struct Timeline {
     last_frame: Option<Frame>,
     /// Sub-frame part of scroll panning, carried to the next pass.
     pan_carry: f32,
+    /// The draggable item being dragged: track id and item index.
+    dragging: Option<(String, usize)>,
 }
 
 /// The pieces of the widget's rectangle.
@@ -197,7 +211,43 @@ impl Timeline {
         // egui reports neither a click nor a drag for a press and release in the same pass (a
         // quick tap); treat it as a click at the hover position.
         let tapped = r.hovered() && ui.input(|i| i.pointer.primary_pressed() && i.pointer.primary_released());
-        if r.clicked() || tapped {
+        // Grab a draggable item when a drag starts on it.
+        if r.drag_started()
+            && let Some(origin) = ui.input(|i| i.pointer.press_origin())
+            && let Some((t, index)) = item_under(tracks, &layout, view, origin)
+            && tracks[t].items[index].draggable
+        {
+            self.dragging = Some((tracks[t].id.clone(), index));
+        }
+        let still_there = |d: &(String, usize)| {
+            tracks
+                .iter()
+                .find(|t| t.id == d.0)
+                .is_some_and(|t| t.items.get(d.1).is_some_and(|i| i.draggable))
+        };
+        if !self.dragging.as_ref().is_some_and(still_there) {
+            self.dragging = None;
+        }
+        if let Some((track, index)) = self.dragging.clone() {
+            if let Some(pos) = r.interact_pointer_pos().filter(|_| r.dragged()) {
+                let to = pointer_frame(pos);
+                let item = tracks.iter().find(|t| t.id == track).map(|t| &t.items[index]);
+                if item.is_some_and(|i| i.start != to) {
+                    actions.push(TimelineAction::ItemMoved { track, index, to });
+                }
+                push_seek(&mut actions, p.frame, to);
+            }
+            if r.drag_stopped() || !r.dragged() {
+                self.dragging = None;
+            }
+        } else if r.double_clicked()
+            && let Some((t, index)) = hovered_item.filter(|&(t, i)| tracks[t].items[i].draggable)
+        {
+            actions.push(TimelineAction::ItemDoubleClicked {
+                track: tracks[t].id.clone(),
+                index,
+            });
+        } else if r.clicked() || tapped {
             if let Some((t, index)) = hovered_item {
                 actions.push(TimelineAction::ItemClicked {
                     track: tracks[t].id.clone(),

@@ -8,6 +8,12 @@ license.workspace = true
 publish = false
 
 [dependencies]
+serde.workspace = true
+svr-core.workspace = true
+svr-replay.workspace = true
+
+[dev-dependencies]
+serde_json.workspace = true
 
 [lints]
 workspace = true

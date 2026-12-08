@@ -19,6 +19,9 @@ pub struct TrackItem {
     pub label: Option<String>,
     /// Shown when the pointer is over the item.
     pub tooltip: Option<String>,
+    /// Can be dragged to another frame (markers); the timeline reports
+    /// [`TimelineAction::ItemMoved`](super::TimelineAction::ItemMoved).
+    pub draggable: bool,
 }
 
 impl TrackItem {
@@ -29,6 +32,7 @@ impl TrackItem {
             color,
             label: None,
             tooltip: None,
+            draggable: false,
         }
     }
 
@@ -40,10 +44,10 @@ impl TrackItem {
             color,
             label: None,
             tooltip: None,
+            draggable: false,
         }
     }
 
-    #[allow(dead_code)] // for markers (3.3) and events (5.2)
     pub fn label(mut self, label: impl Into<String>) -> Self {
         self.label = Some(label.into());
         self
@@ -51,6 +55,11 @@ impl TrackItem {
 
     pub fn tooltip(mut self, tooltip: impl Into<String>) -> Self {
         self.tooltip = Some(tooltip.into());
+        self
+    }
+
+    pub fn draggable(mut self) -> Self {
+        self.draggable = true;
         self
     }
 
