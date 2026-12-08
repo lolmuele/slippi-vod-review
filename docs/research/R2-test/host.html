@@ -1,0 +1,9 @@
+<!DOCTYPE html><html><body style="margin:0;background:#000">
+<iframe id="v" style="border:0;width:876px;height:720px;display:block"></iframe>
+<script>
+window.msgs = []; window.last = null;
+addEventListener("message", (e) => { if (e.data?.type === "frame") window.last = e.data.frame; else window.msgs.push(e.data); });
+const q = new URLSearchParams(location.search);
+document.getElementById("v").src = "embed.html?replayUrl=" + encodeURIComponent(q.get("replay")) + "&frame=" + q.get("frame") + (q.get("extra") ?? "");
+window.send = (m) => document.getElementById("v").contentWindow.postMessage(m, "*");
+</script></body></html>

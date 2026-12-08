@@ -1,0 +1,224 @@
+{
+ "lastFrame": 53,
+ "playableFrameCount": 92,
+ "stocks": [],
+ "conversions": [],
+ "combos": [],
+ "actionCounts": [],
+ "overall": [
+  {
+   "playerIndex": 0,
+   "inputCounts": {
+    "buttons": 0,
+    "triggers": 0,
+    "cstick": 0,
+    "joystick": 0,
+    "total": 0
+   },
+   "conversionCount": 0,
+   "totalDamage": 0,
+   "killCount": 0,
+   "successfulConversions": {
+    "count": 0,
+    "total": 0,
+    "ratio": null
+   },
+   "inputsPerMinute": {
+    "count": 0,
+    "total": 0.025555555555555557,
+    "ratio": 0
+   },
+   "digitalInputsPerMinute": {
+    "count": 0,
+    "total": 0.025555555555555557,
+    "ratio": 0
+   },
+   "openingsPerKill": {
+    "count": 0,
+    "total": 0,
+    "ratio": null
+   },
+   "damagePerOpening": {
+    "count": 0,
+    "total": 0,
+    "ratio": null
+   },
+   "neutralWinRatio": {
+    "count": 0,
+    "total": 0,
+    "ratio": null
+   },
+   "counterHitRatio": {
+    "count": 0,
+    "total": 0,
+    "ratio": null
+   },
+   "beneficialTradeRatio": {
+    "count": 0,
+    "total": 0,
+    "ratio": null
+   }
+  },
+  {
+   "playerIndex": 1,
+   "inputCounts": {
+    "buttons": 0,
+    "triggers": 0,
+    "cstick": 0,
+    "joystick": 0,
+    "total": 0
+   },
+   "conversionCount": 0,
+   "totalDamage": 0,
+   "killCount": 0,
+   "successfulConversions": {
+    "count": 0,
+    "total": 0,
+    "ratio": null
+   },
+   "inputsPerMinute": {
+    "count": 0,
+    "total": 0.025555555555555557,
+    "ratio": 0
+   },
+   "digitalInputsPerMinute": {
+    "count": 0,
+    "total": 0.025555555555555557,
+    "ratio": 0
+   },
+   "openingsPerKill": {
+    "count": 0,
+    "total": 0,
+    "ratio": null
+   },
+   "damagePerOpening": {
+    "count": 0,
+    "total": 0,
+    "ratio": null
+   },
+   "neutralWinRatio": {
+    "count": 0,
+    "total": 0,
+    "ratio": null
+   },
+   "counterHitRatio": {
+    "count": 0,
+    "total": 0,
+    "ratio": null
+   },
+   "beneficialTradeRatio": {
+    "count": 0,
+    "total": 0,
+    "ratio": null
+   }
+  },
+  {
+   "playerIndex": 2,
+   "inputCounts": {
+    "buttons": 0,
+    "triggers": 0,
+    "cstick": 0,
+    "joystick": 0,
+    "total": 0
+   },
+   "conversionCount": 0,
+   "totalDamage": 0,
+   "killCount": 0,
+   "successfulConversions": {
+    "count": 0,
+    "total": 0,
+    "ratio": null
+   },
+   "inputsPerMinute": {
+    "count": 0,
+    "total": 0.025555555555555557,
+    "ratio": 0
+   },
+   "digitalInputsPerMinute": {
+    "count": 0,
+    "total": 0.025555555555555557,
+    "ratio": 0
+   },
+   "openingsPerKill": {
+    "count": 0,
+    "total": 0,
+    "ratio": null
+   },
+   "damagePerOpening": {
+    "count": 0,
+    "total": 0,
+    "ratio": null
+   },
+   "neutralWinRatio": {
+    "count": 0,
+    "total": 0,
+    "ratio": null
+   },
+   "counterHitRatio": {
+    "count": 0,
+    "total": 0,
+    "ratio": null
+   },
+   "beneficialTradeRatio": {
+    "count": 0,
+    "total": 0,
+    "ratio": null
+   }
+  },
+  {
+   "playerIndex": 3,
+   "inputCounts": {
+    "buttons": 0,
+    "triggers": 0,
+    "cstick": 0,
+    "joystick": 0,
+    "total": 0
+   },
+   "conversionCount": 0,
+   "totalDamage": 0,
+   "killCount": 0,
+   "successfulConversions": {
+    "count": 0,
+    "total": 0,
+    "ratio": null
+   },
+   "inputsPerMinute": {
+    "count": 0,
+    "total": 0.025555555555555557,
+    "ratio": 0
+   },
+   "digitalInputsPerMinute": {
+    "count": 0,
+    "total": 0.025555555555555557,
+    "ratio": 0
+   },
+   "openingsPerKill": {
+    "count": 0,
+    "total": 0,
+    "ratio": null
+   },
+   "damagePerOpening": {
+    "count": 0,
+    "total": 0,
+    "ratio": null
+   },
+   "neutralWinRatio": {
+    "count": 0,
+    "total": 0,
+    "ratio": null
+   },
+   "counterHitRatio": {
+    "count": 0,
+    "total": 0,
+    "ratio": null
+   },
+   "beneficialTradeRatio": {
+    "count": 0,
+    "total": 0,
+    "ratio": null
+   }
+  }
+ ],
+ "gameComplete": true,
+ "_lastProcessedFrame": 53
+}

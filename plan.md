@@ -42,8 +42,8 @@ It is written so that independent agents can each pick up one step, finish it, a
 | 0.4 | Replay reader: peppi + lenient fallback for truncated/corrupt replays | 0.1, 0.3 | done |
 | R0  | Research: Electron vs Tauri, measured ([report](docs/research/R0-desktop-framework.md)); superseded by R0b | — | done |
 | R0b | Research: Rust native (egui + libmpv) video vs Chromium, peppi on a real library, on the main machine ([report](docs/research/R0b-rust-native-desktop.md)) | — | done |
-| R1  | Research: driving Slippi playback Dolphin + frame dumping | — | todo |
-| R2  | Research: 2D renderer assets (animations, stages) | — | todo |
+| R1  | Research: driving Slippi playback Dolphin + frame dumping ([report](docs/research/R1-dolphin-playback.md)) | — | done |
+| R2  | Research: 2D renderer assets (animations, stages) ([report](docs/research/R2-2d-renderer-assets.md)) | — | done |
 | R3  | Research: player take-over approaches ([report](docs/research/R3-takeover.md)) | — | done |
 | 1.1 | Replay directories settings UI | 0.2 | done |
 | 1.2 | Replay indexer (thread pool + cache + file watching) | 0.2, 0.4 | done |
@@ -54,22 +54,23 @@ It is written so that independent agents can each pick up one step, finish it, a
 | 2.3 | Viewer tab shell + transport controls | 2.1, 2.2 | done |
 | 2.4 | Keybinding system | 2.1 | done |
 | 2.5 | Timeline (scrubber, zoom, tracks framework) | 2.1 | done |
-| 2.6 | Multiple viewer tabs | 2.3 | todo |
-| 3.1 | Drawing layer (tools, undo) | 2.3 | todo |
-| 3.2 | Annotation layers + show/hide | 3.1 | todo |
-| 3.3 | Markers (create, edit, jump) | 2.5 | todo |
+| 2.6 | Multiple viewer tabs | 2.3 | done |
+| 3.1 | Drawing layer (tools, undo) | 2.3 | done |
+| 3.2 | Annotation layers + show/hide | 3.1 | done |
+| 3.3 | Markers (create, edit, jump) | 2.5 | done |
 | 3.4 | Marker actions & bindings (pause, show/hide layers, …) | 3.2, 3.3 | todo |
 | 3.5 | Presentation mode | 3.4 | todo |
 | 4.1 | Session file format + save/load/autosave | 3.4, 2.6 | todo |
 | 4.2 | Missing-replay relinking + portability hooks | 4.1 | todo |
-| 5.0 | Stats library (port of slippi-js stats: conversions, combos, actions, overall) | 0.4 | todo |
+| 5.0 | Stats library (port of slippi-js stats: conversions, combos, actions, overall) | 0.4 | done |
 | 5.1 | Game event detection library | 5.0 | todo |
 | 5.2 | Event tracks in the timeline + toggles | 5.1, 2.5 | todo |
 | 5.3 | Event navigation + "event → marker" | 5.2, 3.3 | todo |
-| 6.1 | Dolphin + ISO locator and isolated Dolphin config | R1, 0.2 | todo |
+| 6.1 | Dolphin + ISO locator and isolated Dolphin config | R1, 0.2 | done |
 | 6.2 | HQ render jobs (frame dump → video) | 6.1 | todo |
 | 6.3 | Video playback source with frame sync | 6.2, 2.3 | todo |
 | 6.4 | Source switching (2D ⇄ video) | 6.3 | todo |
+| 6.5 | HQ 3D render backend (melee-3d-viewer in a headless browser → video) | R2, 6.2 | todo |
 | 7.1 | Take-over stage A (simplest working approach from R3) | R3, 6.1 | todo |
 | 7.2 | Take-over UX in the viewer | 7.1, 2.3 | todo |
 | 7.3 | Take-over stage B: patched playback Dolphin (optional) | 7.2 | todo |
@@ -83,7 +84,7 @@ It is written so that independent agents can each pick up one step, finish it, a
 Lane A  Library   : 0.4 → 1.1 → 1.2 → 1.3 → 1.4
 Lane B  Viewer    : 2.1 → 2.3 → 2.6        (2.2, 2.4 and 2.5 in parallel with 2.3)
 Lane C  Analysis  : 5.0 → 5.1 → 5.2 → 5.3
-Lane D  Dolphin   : R1 → 6.1 → 6.2 → 6.3 → 6.4
+Lane D  Dolphin   : R1 → 6.1 → 6.2 → 6.3 → 6.4   (6.5 after 6.2)
 Lane E  Take-over : R3 → 7.1 → 7.2 → 7.3
 Lane F  Annotate  : 3.1 → 3.2 → 3.3 → 3.4 → 3.5 → 4.1 → 4.2   (starts once 2.3/2.5 land)
 ```
@@ -124,12 +125,27 @@ but they aren't tested), live spectating of games in progress.
 | 2026-12-07 | Dates and times in the UI use **`jiff`** (system time zone on Linux and Windows) | Needed for local dates in the list and the date filter; `std` has no time zones. Smaller API surface than `chrono`, tz database handled on both OSes |
 | 2026-12-08 | Viewer widgets only emit **`TransportAction`s**, applied in one place (`viewer::tab::transport::apply`) | Buttons, viewport clicks and keys already share it; 2.4's command registry maps its commands onto the same actions instead of calling the controller from each widget |
 | 2026-12-08 | Shortcut keys are taken out of egui's **raw input** (`eframe::App::raw_input_hook`), before egui runs the frame; keys are blocked only while a text field has focus or a popup is open | egui counts *any* focused widget (even a button) as wanting the keyboard, moves focus on arrow keys and Tab, and clicks the focused widget on Space, all from the raw input. Reading keys inside the frame meant shortcuts either did nothing after a click or fired twice |
+| 2026-12-08 | The viewport shows the source in a **16:9 box** (letterboxed); drawings are stored relative to that box | With the 2D view filling any window shape, its camera (and so where a player is drawn) changed with the window's aspect ratio, and drawings would drift off what they point at. A fixed box makes the picture, and the drawings on it, the same at every window size |
+| 2026-12-08 | Drawing undo/redo **by snapshots** of the drawings (`overlay::history::History<T>`, 200 steps per tab) | Drawings are small; copies are simpler than inverse operations and carry over unchanged when 3.2 makes the state a list of layers |
+| 2026-12-08 | Viewer tabs: opening a replay that is already open **shows its tab**; a second tab on the same replay comes from "Duplicate". Tab order is Library first, Ctrl+Tab cycles through it | Double-clicking in the library twice shouldn't pile up copies; preparing two moments of one game is still possible |
+| 2026-12-08 | A layer made by drawing shows for **3 s from its frame** (`Range`), and drawing goes into the active layer only **while it shows** | Each paused moment gets its own layer that clears itself during playback; "always" and marker rules are one click away in the panel. 3.1 showed every drawing on every frame, which piles up over a session |
+| 2026-12-08 | `AnnotationLayer.hidden` (new, `#[serde(default)]`, omitted when false): the panel's eye, on top of the rule | Switching a layer off mustn't lose its rule; `Visibility::Manual { visible: false }` alone couldn't express "range rule, but off" |
+| 2026-12-08 | Playback Dolphin always runs with **our own user folder (`-u`)** and is stopped with **SIGINT** after `[CURRENT_FRAME]` reaches the end (see [R1](docs/research/R1-dolphin-playback.md)) | The user's Dolphin config is never touched; `-b` doesn't exit at `endFrame`, and killing anything else leaves a broken AVI |
+| 2026-12-08 | "Open in Dolphin" **reuses the Dolphin it started**: later jumps only rewrite the comm file, at least 1.1 s after the last write | A jump takes ~1 s instead of a 2–5 s boot; Dolphin ignores a rewrite within the same second (Slippi Launcher waits for the same reason) |
+| 2026-12-08 | ISO check = **disc header first** (`GALE01` revision 2: required), **MD5 second** (unmodified dump: a warning only, hashed off the UI and service threads) | The header is instant and catches the wrong game or region; a modified 1.02 ISO still plays most replays, as in Slippi Launcher |
+| 2026-12-08 | HQ dump frame mapping: **video frame k = replay frame `startFrame + 1 + k`**; request one frame early and ≥ 4 late, trim, pad ≤ 4 frames at game end | Measured on three ranges by HUD percent and game timer; the last 3–4 frames before a stop are never dumped |
+| 2026-12-08 | Stats (5.0) are a **line-by-line port of slippi-js 9.1.3** over a small owned input (`stats::Game`: the pre/post fields the stats use, extracted once from `svr_replay::Replay`), and serialize to slippi-js's JSON | Same numbers as Slippi Launcher and other tools, checked field by field against slippi-js on every fixture; computers are plain functions, testable with hand-built frames |
+| 2026-12-08 | Replays without a Game End: stats use **every complete frame**, where slippi-js stops at its last "finalized" frame (~8 frames before the end) | Those frames were played; slippi-js's cut-off is a side effect of its live-streaming parser, not a rule about the game |
 | 2026-12-07 | Step backwards with an **exact seek to frame N−1**, never mpv's `frame-back-step` | `frame-back-step` stalled on 6/30 back-steps in R0b; exact seeks were 100 % exact and fast |
 | 2026-12-08 | Take-over stage A = **TM-CE Lab savestate from `tm_replay`** (MIT; what rwing uses); stage B = **spike a Gecko code + `shouldResync: false`** in our playback user folder before any fork (see [R3](docs/research/R3-takeover.md)) | The exporter exists and works on our fixtures; Dolphin savestates can't move between playback and TM-CE. Playback's overwrites are inputs, plus position/RNG only when resync is on, which the comm file can turn off |
 | 2026-12-07 | **Take-over is staged**: research first, then the simplest working approach (savestate / TM CE), then optionally a patched playback Dolphin | Smooth take-over probably needs C++/ASM changes to Slippi; it shouldn't block the rest of the app |
 | 2026-12-07 | Session files reference replays by **path + content hash**, never by path alone | Lets missing replays be relinked, and keeps portable sessions possible later |
 | 2026-12-07 | Internal time unit is the **Slippi frame index** (integer, starts at −123) everywhere: markers, events, drawings, video sync | One unit, no float drift; matches peppi and slippi-js |
 | 2026-12-07 | 2D renderer v1 draws **shapes only** (port-coloured bodies, measured stage geometry), and its camera and picture are a **pure function of the frame** (follow camera = players' box averaged over the last 20 frames) | No assets or licences needed before R2; seeking is as cheap as playing and gives exactly the picture playback would |
+| 2026-12-08 | **No game data in the repo or installer, ever**: 2D v2 outlines are downloaded at first use (pinned Slippi Lab commit + sha256), 3D renders read the user's own ISO (see [R2](docs/research/R2-2d-renderer-assets.md)) | Melee's models/animations are Nintendo's; Slippi Lab's MIT licence covers its code, not the traced outlines |
+| 2026-12-08 | **HQ video can also come from melee-3d-viewer** (MIT, pinned commit) driven headless, as a second backend to Dolphin frame dumping (step 6.5); its GX player / Export Video (`public/gx`, built from the unlicensed decompilation) are stripped and never used | Measured: real 3D stage and fighters, ~1 s load, 26 fps frame-exact in-page capture; no Dolphin config or real-time limit. Not a live in-app view, so R0b's "no browser in the app" stands |
+| 2026-12-08 | **Don't port the 3D renderer to Rust** | ~41.5k lines of TS (HSD scene graph, skinning, GX materials) for a picture we can already capture |
+| 2026-12-08 | Take-over 7.1 ships **none of `tm_replay`'s game-derived blobs** (R3 §4 option b): the function tables are generated from the user's ISO at first use (the crate's `extract_fn_table`), and the 54 KB match-init savestate has to come from the user's machine too, or 7.1 waits. Provisional: the owner was asked on PR #23 and may choose (a), using the crate as it is | Follows the R2 row above (no game data in the repo or installer). Switching to (a) later only removes work; shipping the blobs first couldn't be undone for copies already given out |
 
 ---
 
@@ -315,6 +331,13 @@ Questions to answer, **tested on Linux and Windows** where possible:
 - Re-encoding: an ffmpeg command for an H.264 MP4 with short keyframe intervals (e.g. `-g 30`)
   for fast seeking in mpv; size per minute of gameplay; whether to bundle an ffmpeg binary or use the system one on Linux.
 - **Recommendation:** an exact launch recipe per OS, which 6.1 and 6.2 implement.
+- **Done on Linux** ([report](docs/research/R1-dolphin-playback.md)); Windows items stay open for 6.1/6.2 (no Windows machine):
+  - [x] Paths and Launcher settings (Linux verified; `isoPath` can be missing).
+  - [x] Comm file fields, `--cout` messages, rewrite while running (picked up in 0.05 s, ~1 s to reach frame 1000).
+  - [x] Isolated config with `-u` (Ishiiruka-based playback Dolphin 3.7.0).
+  - [x] Frame + audio dump settings, output, clean stop (SIGINT; `-b` doesn't exit at `endFrame`), speed (real time only).
+  - [x] Sync: video frame k = `startFrame + 1 + k`, no drops inside a dump, last 3–4 frames missing; verification recipe.
+  - [x] Re-encode command and size (~27 MB/min at CRF 23, 584×480).
 
 ### R2 2D renderer assets
 - Survey existing open-source browser replay renderers (e.g. Slippi Lab and others): what they
@@ -328,6 +351,11 @@ Questions to answer, **tested on Linux and Windows** where possible:
 - Stage geometry (main platform, side platforms, ledges, blast zones) for the 6 legal stages plus
   a fallback for others.
 - **Recommendation:** what 2.2 ships (v1) and what a later v2 might do.
+- **Done** ([report](docs/research/R2-2d-renderer-assets.md)):
+  - [x] Survey with licences (Slippi Lab, slippi-viewer, melee-3d-viewer, HSDLib, unlicensed ones to avoid).
+  - [x] Options 1–3 assessed; option 4 found and measured: melee-3d-viewer rendering the owner's ISO headless.
+  - [x] Stage geometry: already measured and shipped in 2.2.
+  - [x] Recommendation: v1 shapes stay; F.3 = Slippi Lab outlines downloaded at first use; new step 6.5.
 
 ### R3 Player take-over approaches
 Goal: at frame N of a replay, hand control of port X to a real controller with the game state
@@ -480,7 +508,7 @@ Goal: at frame N of a replay, hand control of port X to a real controller with t
 | `F` | Fullscreen viewport |
 | `P` | Presentation mode |
 | `Ctrl+S` | Save session |
-| `Ctrl+Tab` / `Ctrl+W` | Next tab / close tab |
+| `Ctrl+Tab` / `Ctrl+Shift+Tab` / `Ctrl+W` | Next tab / previous tab / close tab |
 | `Esc` | Leave draw mode / presentation mode |
 
 - **Done when:** every default works, rebinding persists, and conflicts are detected and shown.
@@ -501,9 +529,12 @@ Goal: at frame N of a replay, hand control of port X to a real controller with t
 ### 2.6 Multiple viewer tabs
 - **Touches:** `crates/app/src/app/` (tab bar, `egui_dock` or a custom bar), `crates/app/src/session/` (tab state store)
 - **Do:**
-  - [ ] Tab bar: Library tab (fixed) + N viewer tabs; each tab keeps its own playback controller and annotation state.
-  - [ ] Only the active tab renders; background tabs pause.
-  - [ ] Tab title = "P1 char vs P2 char – stage", renamable.
+  - [x] Tab bar: Library tab (fixed) + N viewer tabs; each tab keeps its own playback controller and annotation state.
+        _A custom bar: close cross, middle-click, right-click menu (rename, duplicate, move left/right, close, close others);
+        tabs shrink to share the width, then the bar scrolls._
+  - [x] Only the active tab renders; background tabs pause.
+  - [x] Tab title = "P1 char vs P2 char – stage", renamable.
+        _Double-click to rename; an empty name goes back to the automatic one._
 - **Done when:** 5 tabs open at once, and switching keeps each tab's frame, markers and drawings.
 
 ---
@@ -513,30 +544,33 @@ Goal: at frame N of a replay, hand control of port X to a real controller with t
 ### 3.1 Drawing layer
 - **Touches:** `crates/app/src/viewer/overlay/`
 - **Do:**
-  - [ ] An egui layer painted over the source viewport. Coordinates are stored normalised
+  - [x] An egui layer painted over the source viewport. Coordinates are stored normalised
         (0..1) to the viewport's aspect-ratio box, so resizing the window doesn't move drawings.
-  - [ ] Tools: pen (smoothed), arrow, line, rectangle, ellipse, text, eraser (stroke-level).
+  - [x] Tools: pen (smoothed), arrow, line, rectangle, ellipse, text, eraser (stroke-level).
         Color palette with port colors, and stroke width.
-  - [ ] Undo/redo per tab.
-  - [ ] Draw mode is a clear visual state (cursor + border), and pointer events only go to the overlay while it's on.
+  - [x] Undo/redo per tab.
+  - [x] Draw mode is a clear visual state (cursor + border), and pointer events only go to the overlay while it's on.
 - **Done when:** drawing with a mouse or pen tablet (as a pointer; pressure is optional) is lag-free, and drawings survive window resizes.
 
 ### 3.2 Annotation layers + show/hide
 - **Touches:** `crates/app/src/viewer/overlay/layers/`, side panel
 - **Do:**
-  - [ ] Every drawing belongs to a layer; a new layer is created automatically when you start
+  - [x] Every drawing belongs to a layer; a new layer is created automatically when you start
         drawing on a frame with no active layer ("Drawing @ 1:23.14").
-  - [ ] Layer panel: rename, reorder, delete, visibility toggle, the `source` tag (drawn on 2D or
+  - [x] Layer panel: rename, reorder, delete, visibility toggle, the `source` tag (drawn on 2D or
         video, see §4), and its visibility rule (manual / frame range / bound to marker).
-  - [ ] `H` hides all layers globally, overriding the rules, without changing them.
+  - [x] `H` hides all layers globally, overriding the rules, without changing them.
 - **Done when:** layers can be toggled individually and globally, and each visibility rule type works.
 
 ### 3.3 Markers
 - **Touches:** `crates/app/src/viewer/markers/`, timeline track
 - **Do:**
-  - [ ] `M` adds a marker at the current frame; click a marker on the timeline to jump to it;
+  - [x] `M` adds a marker at the current frame; click a marker on the timeline to jump to it;
         drag it to move; double-click to edit the label, color and note.
-  - [ ] Markers list in the side panel (sorted by frame), with jump/delete.
+        _A second `M` on a frame that has a marker adds nothing. Dragging also seeks, so the view
+        shows the frame the marker is dropped on._
+  - [x] Markers list in the side panel (sorted by frame), with jump/delete.
+        _Plus an Edit button; the editor is a small window (label, colour, note, jump, delete)._
 - **Done when:** markers render on the timeline track and `N`/`Shift+N` navigation works.
 
 ### 3.4 Marker actions & bindings
@@ -590,11 +624,11 @@ Goal: at frame N of a replay, hand control of port X to a real controller with t
 - **Goal:** the numbers slippi-js `getStats()` gives, in Rust, so 1.4 and 5.1 have them.
 - **Touches:** `crates/analysis/src/stats/`, `tools/slippi-js-reference/` (dev-only Node script)
 - **Do:**
-  - [ ] Port slippi-js's stats computers: stocks, conversions (openings, `openingType`), combos,
+  - [x] Port slippi-js's stats computers: stocks, conversions (openings, `openingType`), combos,
         actions (wavedash, dashdance, L-cancel, techs, ledge grabs, grabs …), inputs, overall.
         Keep slippi-js's names and thresholds so results are comparable. slippi-js is **LGPL-3.0-or-later**: the
         port is a derivative work, so keep its notice in the file headers (fine under the GPL-3.0 planned in 0.1).
-  - [ ] `tools/slippi-js-reference/`: a dev-only Node script that writes slippi-js stats for each
+  - [x] `tools/slippi-js-reference/`: a dev-only Node script that writes slippi-js stats for each
         fixture to JSON; the Rust tests compare against those files (Node isn't needed to build or run the app).
 - **Done when:** every stat matches slippi-js on every fixture (document any deliberate difference).
 
@@ -638,11 +672,12 @@ Goal: at frame N of a replay, hand control of port X to a real controller with t
 ### 6.1 Dolphin + ISO locator and isolated config
 - **Touches:** `crates/dolphin/`
 - **Do (following R1's recipe):**
-  - [ ] Auto-detect Slippi playback Dolphin and the ISO path from Slippi Launcher's install (its `Settings` file has `isoPath`)
+  - [x] Auto-detect Slippi playback Dolphin and the ISO path from Slippi Launcher's install (its `Settings` file has `isoPath`)
         (Linux + Windows), with manual override in settings and validation (file exists, ISO hash is NTSC 1.02).
-  - [ ] An app-owned Dolphin user directory (copied/initialised from defaults) so rendering and
+        _R1: `isoPath` can be missing from the Launcher's `Settings` (the owner's file had only `accounts`): ask then._
+  - [x] An app-owned Dolphin user directory (copied/initialised from defaults) so rendering and
         take-over settings never change the user's own Dolphin config.
-  - [ ] `launch_playback(replay, start_frame, end_frame, mode)` writing the comm file.
+  - [x] `launch_playback(replay, start_frame, end_frame, mode)` writing the comm file.
 - **Done when:** "Open in Dolphin at this frame" works from the viewer on both OSes.
 
 ### 6.2 HQ render jobs
@@ -650,6 +685,8 @@ Goal: at frame N of a replay, hand control of port X to a real controller with t
 - **Do:**
   - [ ] A render queue (one job at a time): frame dump through playback Dolphin → ffmpeg re-encode
         to H.264 MP4 (short GOP) with audio, into a cache dir keyed by replay hash.
+        _R1: dumps run in **real time**; stop Dolphin with SIGINT at the end frame (it doesn't exit by itself);
+        request `startFrame − 1 … endFrame + 8` and trim, since video frame k = `startFrame + 1 + k` and the last 3–4 frames are never dumped._
   - [ ] Progress (current frame / total), cancel, retry, and a disk usage view with "clear cache".
   - [ ] Store a sidecar JSON `{ startFrame, frameCount, fps, verified }` from R1's sync check.
   - [ ] "Render HQ" button per tab, plus "render all tabs in session".
@@ -677,6 +714,18 @@ Goal: at frame N of a replay, hand control of port X to a real controller with t
         framing differs between 2D and video), with a warning icon on the layer.
 - **Done when:** switching mid-review keeps frame, playback state and markers.
 
+### 6.5 HQ 3D render backend (optional)
+- **Touches:** `crates/dolphin/src/render/` (a second backend for 6.2's queue), ISO extraction helper
+- **Do (following [R2](docs/research/R2-2d-renderer-assets.md) option 4):**
+  - [ ] Extract the ISO's files (GameCube FST + `main.dol`) once into the app data dir; validate NTSC 1.02.
+  - [ ] Obtain melee-3d-viewer's build at a pinned commit **without `public/gx/`** (how it reaches the user is the
+        owner's call; not in this repo), serve it plus the replay on `127.0.0.1`.
+  - [ ] Find a system Chromium/Chrome/Edge, launch it headless with hardware GL flags, drive it over CDP.
+  - [ ] Per frame: seek, wait for the player's `frame` message, read pixels in the page, stream to ffmpeg; same
+        sidecar JSON as 6.2 (`verified: true` when every frame was captured once).
+  - [ ] Clear message when no browser or no GPU (software GL is ~100× slower).
+- **Done when:** a 3-minute replay renders to a silent MP4 unattended on both OSes and plays frame-exact in 6.3.
+
 ### 7.1 Take-over stage A
 - **Touches:** `crates/takeover/`
 - **Do:** implement the approach R3 recommends as "simplest that works". Expected shape:
@@ -688,8 +737,10 @@ Goal: at frame N of a replay, hand control of port X to a real controller with t
 - _R3: export a TM-CE Lab savestate (`.gci`) with the `tm_replay` crate (MIT) into the netplay Dolphin's
   `User/GC/USA/Card A` GCI folder, launch the user's TM-CE ISO, then Lab → Import is manual. Check the frame range
   and catch panics (it indexes out of bounds); show the frame really exported (it moves back to a "safe" frame,
-  often ~1 s in combos); refuse doubles/special states with a message. **Blocked on the owner** accepting the
-  crate's embedded game-derived blobs (R3 §4). Don't read or copy TM-CE's source (its README forbids it)._
+  often ~1 s in combos); refuse doubles/special states with a message. **Don't ship the crate's game-derived
+  blobs** (decision log, 2026-12-08): generate the function tables from the user's ISO, and find a way to get the
+  match-init savestate on the user's machine first; check PR #23 for the owner's answer, which may allow them.
+  Don't read or copy TM-CE's source (its README forbids it)._
 
 ### 7.2 Take-over UX
 - **Touches:** viewer UI
@@ -748,7 +799,9 @@ Goal: at frame N of a replay, hand control of port X to a real controller with t
   optionally the HQ renders); "Import" unpacks and relinks. Optional read-only "student mode".
 - **F.2 Video export:** render a tab to MP4 with drawings, pauses (as freeze-frames), and captions
   burned in, to send to students after a lesson.
-- **F.3 2D renderer v2:** real character animations (see R2 option 2 or 3).
+- **F.3 2D renderer v2:** character outline animations from Slippi Lab's per-animation SVG paths, downloaded at
+  first use from a pinned commit (sha256-checked, cached in the app data dir, never committed), tessellated with
+  `lyon` and cached per frame; falls back to v1 shapes. See [R2](docs/research/R2-2d-renderer-assets.md) option 2.
 - **F.4 Doubles support** in the renderer and event detectors.
 - **F.5 Student profiles:** connect code → saved filter, list of past sessions, recurring notes.
 - **F.6 Stats across many replays** for one student (e.g. ledge option habits, tech direction tendencies).
@@ -1045,9 +1098,161 @@ _(Append here: gotchas, deviations from the plan, things the next agent must kno
   - Checked in the real app on Xvfb (release, 8-minute fixture): stock ticks and their tooltips, hover time,
     Ctrl+wheel zoom (overview and Fit appear, ruler goes to 5 s ticks), Fit, drag-scrubbing across the whole
     timeline while paused. Not checked on Windows or by hand.
+- **2026-12-08 · 2.6** — Viewer tabs.
+  - `session/tabs.rs`: `Tabs<T>` is the pure tab store (generic, unit-tested): the viewer tabs in order plus `Active`
+    (`Library` | `Viewer(i)`). Closing the shown tab shows its right neighbour, else the left one, else the Library;
+    `next` / `previous` cycle Library → tabs → Library; `move_tab` and `insert_after` keep the shown tab shown.
+  - `app/tabs/` (`OpenTabs`): owns `Tabs<ViewerTab>` and the bar; `open` (shows an already-open replay's tab instead of
+    opening it twice), `command` (NextTab / PreviousTab / CloseTab), `update` (polls every tab so hidden ones get
+    their titles once loaded, and pauses every tab that isn't shown), `show_bar`. Only the shown tab's `show` runs.
+    `main.rs` lost `MainView`, `viewer` and `view_switch`; the bar is its own row under the top bar (hidden in fullscreen).
+  - `app/tabs/bar.rs`: painted tabs with stable ids (`bar::tab_id(tab.id())`, `close_id`, `rename_id`, `library_id`)
+    for tests. The shown tab is scrolled into view whenever it or any title changes (a replay finishing loading
+    widens its tab).
+  - New command `app.previousTab` (Ctrl+Shift+Tab); NextTab / PreviousTab repeat when held.
+  - `ViewerTab` (outside `Touches`, small): ids are now numbered per tab (`Id::unique(("viewer-tab", n))`), because
+    egui's `Id::unique` is a plain hash and two tabs of one replay shared panel state before. New: `poll`,
+    `duplicate` (re-reads the file, same frame, display options and name), `custom_title` / `set_custom_title`,
+    `auto_title`, `is_loading`. **For 3.x:** markers and drawings live in `ViewerTab`, so they are per tab without
+    more work; `duplicate` should copy them. **For 4.1:** `Tabs` is the list a session saves; closing a tab doesn't
+    ask anything yet (nothing to lose before 3.1), 4.1 should ask when a tab has unsaved changes.
+  - `--replay` can be given several times (one tab each; the last is shown, `--frame` applies to it).
+  - Checked in the real app: five fixtures opened with `--replay` in a nested headless compositor
+    (`kwin_wayland --virtual --socket <name>`, then `WAYLAND_DISPLAY=<name>`; this machine now runs KDE and has no
+    Xvfb/xdotool), `--screenshot` shows all five tabs and the Library in 1280 px with the hidden tabs' titles loaded.
+    Clicking, renaming and keys were driven only by the headless egui tests (real pointer and key events), not by hand.
+- **2026-12-08 · 3.1** — Drawing overlay in `crates/app/src/viewer/overlay/`; each `ViewerTab` owns an `Overlay`.
+  - Shapes are `svr_core::types::Shape` (core unchanged), in coordinates normalised to the viewport box: `geom::fit_box`
+    with `VIEW_ASPECT` (16:9, see decision log) and `geom::ViewBox` (`to_norm` / `to_screen` / `px`); widths and text
+    sizes are fractions of the box height. The tab now fills the viewport with a letterbox colour and paints the
+    2D source into the box (outside `Touches`, small).
+  - Until 3.2 a tab's drawings are one `Vec<Shape>`, shown on every frame. **For 3.2:** swap it for the layers (the
+    undo history is generic: `History<Vec<AnnotationLayer>>`); `H` already flips `visible`, which should become the
+    global override. `ClearLayer` (Delete) is still `later(...)` in the registry.
+  - Keys made available: `D` (draw mode; entering pauses), `H`, tools `1`–`7` (`Scope::Draw`), Ctrl+Z / Ctrl+Shift+Z
+    (`Scope::Viewer`: undo works outside draw mode too). `KeyContext::draw_mode` comes from `OpenTabs::draw_mode`.
+    Esc leaves draw mode before fullscreen. A **Draw** button sits next to the side-panel button
+    (`TransportAction::ToggleDrawMode`, `BarState::draw_mode`).
+  - Draw mode: 3 px accent border round the box, toolbar (`egui::Area` at the box's top: tools, six colours = the
+    four port colours + white + black, three widths, undo, redo, Done), crosshair / text / eraser-ring cursor. The
+    viewport's click-to-play `interact` isn't created in draw mode, so the pointer only reaches the overlay.
+  - Pen: every `PointerMoved` event of the pass is used (fast tablets send several per frame); the live stroke is
+    drawn Chaikin-smoothed, the stored one is `geom::smooth_stroke` (Chaikin ×2, then RDP 0.3 px). A click is a dot.
+    Shift snaps lines/arrows to 45° and makes squares/circles. Eraser: removes whole shapes whose stroke (or text
+    box) it touches, sampled along fast swipes; one undo step per swipe. Text: click, type, Enter or click
+    elsewhere keeps it, Esc drops it.
+  - egui gotchas: the text field is put straight into the viewport's `Ui`, one pass **after** the click (in the
+    click's own pass egui takes the focus away again: "clicked elsewhere"); a brand-new `Area` takes an invisible
+    sizing pass first, which also loses a focus request. The harness sets Shift with `Event::ModifiersChanged`
+    (`RawInput` has no modifiers field in 0.38).
+  - Speed: a pass with 100 strokes × 300 points and the eraser testing them all: 0.48 ms release, 3.6 ms debug
+    (`many_drawings_paint_quickly`).
+  - `ViewerTab::duplicate` copies the drawings and tool settings (not the undo history). **For 4.1:** a tab now has
+    something to lose; closing one doesn't ask yet. The shapes to save are `Overlay::shapes()` (`cfg(test)` for now).
+  - Checked in the real app (nested `kwin_wayland --virtual`, `--screenshot`, with a temporary uncommitted patch that
+    pre-filled one shape of each kind and turned draw mode on): border, toolbar, letterbox, Draw button, every
+    shape. Drawing itself was driven only by the headless egui tests (real pointer and key events), not by hand or
+    with a pen tablet.
+- **2026-12-08 · 3.3** — Markers live in `viewer::markers::Markers` (pure, tested), one per tab; `ViewerTab::duplicate` copies them.
+  - Built on the 3.1 branch (PR #16), so it merges after #15 and #16.
+  - Timeline items can be `.draggable()`: the timeline then reports `ItemMoved { track, index, to }` while
+    dragging and `ItemDoubleClicked`. The index is the item's position in the track, so the markers track lists
+    markers **in creation order** (not by frame); an item keeps its index while it is dragged past others.
+  - The markers track is always shown (after the stock tracks), even when empty, as the place markers appear.
+  - The side panel's list stores each row button's rect in egui temp data (`markers::ui::row_id`) so tests can click it.
+  - Not saved yet: markers live in memory until sessions (4.1). Actions on markers are 3.4.
+- **2026-12-08 · 3.2** — Annotation layers in `crates/app/src/viewer/overlay/layers/` (stacked on 3.3, which is on 3.1).
+  - `layers/mod.rs` (pure): `Scene { frame, playing, markers, source }` and `shown(layer, scene)`: `hidden` and a
+    `source` other than `Any` and the view on screen hide it, then the rule: `Manual`, `Range` (inclusive, either
+    order), `Marker` (from the marker's frame; `until: Resume` = while paused exactly on it, `NextMarker`,
+    `Frame`). A deleted marker hides its layers. **For 3.4:** `Resume` here is an approximation (paused on the
+    marker frame); 3.4 should track "reached during playback, hidden on resume" from `crossedFrames`.
+  - The overlay keeps `layers` (bottom first) and `active`. A new shape goes into the active layer if its rule
+    shows it now (`H` aside), otherwise into `auto_layer(frame, source)` ("Drawing @ 0:21.13", `Range` frame …
+    frame + 180), which becomes active. Undo/redo snapshot all layers (drawing, erasing, deleting a layer);
+    renaming, order, eye and rules aren't undo steps. The eraser only touches layers on screen.
+  - Side panel "Layers" (`layers/ui.rs`): top layer first; eye checkbox, name (click = draw into it,
+    double-click = rename, weak when not shown now), Up / Down / ×; under the active layer its rule ("always",
+    "for frames" with from/to and "now" buttons, "with a marker" + until) and "Over" (any view / 2D / video).
+    The default fonts have no ↑ ↓, hence "Up" / "Down". Row controls store their rects (`ui::row_id`) for tests.
+  - `ViewerTab` builds the `Scene` from the playback controller and markers; the source is always `TwoD` until
+    6.3/6.4. Outside `Touches`: `overlay/mod.rs`, `viewer/tab/`, `crates/core/src/types.rs` (`hidden`).
+  - Checked in the real app (nested KWin, `--screenshot`, a temporary seeding patch, reverted): rows, the active
+    layer's rule editor, a hidden layer greyed, long names cut short. Not checked on Windows or by hand.
+- **2026-12-08 · R1** — [Report](docs/research/R1-dolphin-playback.md); scripts in `docs/research/R1-test/`. Linux only.
+  - Playback Dolphin is Ishiiruka-based (3.7.0): `--cout`, `--output-directory`, `-o`, `-i`, `-u`, `-b`.
+  - `--cout` lines can contain NUL bytes: read stdout as bytes.
+  - Send SIGINT to Dolphin's **process group** (start it in its own session); the AppImage wraps the real binary.
+  - Dumps are 584×480 (native); higher resolution needs `InternalResolutionFrameDumps = True` plus a higher internal resolution (not tested).
+  - To keep test windows off the desktop on KDE: `kwin_wayland --virtual --xwayland --exit-with-session <script>`.
+- **2026-12-08 · 6.1** — Dolphin locator, ISO check, own user folder and "Open in Dolphin" (`crates/dolphin/`, stacked on R1).
+  - `locate.rs` follows Slippi Launcher's `findDolphinExecutable`: `<config dir>/Slippi Launcher/playback/`, a
+    `Slippi_Playback*AppImage` (or `*dolphin-emu`) on Linux, `*Dolphin.exe` on Windows, `Slippi Dolphin.app` on macOS.
+    The Launcher's own playback user folder (`~/.config/SlippiPlayback`, `…\playback\User` on Windows) seeds ours
+    once (`Dolphin.ini`, `GFX.ini`), so the user's graphics choices carry over; the owner's machine has none.
+  - The ISO comes from `Settings::iso_path`, else from the Launcher's `Settings` (`isoPath`), **read again on every
+    check**. `iso.rs`: header (plain ISO/GCM, CISO; GCZ accepted unchecked; RVZ/WIA refused: Ishiiruka can't read
+    them), then MD5 against `0e63d4223b01d9aba596259dc155a174` (the owner's ISO matches). Hashes are cached per
+    (path, size, mtime) for the service's lifetime; checks only run while the Dolphin window is open or on Open.
+  - `userdir.rs` keeps `<data dir>/dolphin/user` and writes per-profile keys with `ini.rs` (keeps everything else):
+    `Profile::Watch` (6.1) and `Profile::Dump` (R1's keys, for 6.2). `comm.rs` writes comm files atomically
+    (falls back to a plain write if Windows refuses the rename). `launch.rs` builds `-u <dir> -b -e <iso> -i <comm>`
+    (+ `--cout --output-directory -o` for dumps), starts Dolphin in its own process group, and strips our own
+    AppImage's variables from its environment (Launcher's `sanitizeAppImageEnv`, needed once 8.1 ships an AppImage).
+  - `service.rs` (`svr_dolphin::run`, thread `svc-dolphin`): `DolphinCommand::{Check, Open}` →
+    `DolphinEvent::{Status, Opened, OpenFailed}` (new in `crates/core/src/msg.rs`, additive). Queued Opens collapse to
+    the last one. **For 6.2:** stdout is piped only for dumps; reuse `LaunchSpec` with `dump: Some(..)` and
+    `Profile::Dump`, and keep render Dolphins separate from the watch one.
+  - App: top bar "Dolphin" button → `app/dolphin.rs` window (status of both, Choose… / Use Slippi Launcher's), and
+    "Open in Dolphin" while a replay tab is shown (pauses that tab, opens at its frame on screen; adapted to 2.6's
+    `OpenTabs` when main was merged in). A missing or wrong
+    ISO opens the window with a note; once the chosen ISO checks out, the open is retried. Outside `Touches`:
+    `main.rs`, `services/`, `app/`, `library/settings` (`background` made `pub(crate)`), `crates/core/src/msg.rs`.
+  - Checked on Linux with the real playback Dolphin 3.7.0 and the owner's ISO through
+    `cargo run -p svr-dolphin --example open -- <slp> 1000 300 <iso>` in a nested KWin: Dolphin started at frame 1000
+    (in-game timer 7:38 ten seconds later) and the rewrite jumped it back (7:48). The app's button itself was only
+    tested headless (no Xvfb/xdotool on this machine). **Windows not tested** (paths from the Launcher's source).
+  - Screenshots of a nested session: the rootless Xwayland root window is black; grab each window with
+    `ffmpeg -f x11grab -window_id <id>` (ids from `xprop -root _NET_CLIENT_LIST`). ImageMagick here has no X11.
+- **2026-12-08 · 5.0** — Stats library: `svr_analysis::stats` (`crates/analysis/src/stats/`).
+  - Use: `stats::compute(&stats::Game::from_replay(&replay))` → `Stats` (stocks, conversions with `opening_type`,
+    combos, action counts, overall with ratios). Serde gives slippi-js's JSON names (camelCase, `"neutral-win"`, …),
+    so it can be cached as JSON (5.1 caches by replay hash). An 8-minute game takes ~10 ms in release (5 ms
+    extracting frames, 4 ms computing): fine on the background thread 1.4/5.1 will use, too slow for the UI thread.
+  - It's a faithful port, quirks included, so numbers match Slippi Launcher: e.g. `conversionCount` counts conversions
+    on *every* other player; `isInControl` excludes jab 1; an end frame of 0 isn't a counter-attack (JS falsiness);
+    a hit is a new move when the attacker's state differs from the one on the frame *before* the last hit; a boost
+    grab takes a dash attack back (`attackCount.dash` can drop); stick thresholds compare the f32 stick values in f64
+    (0.2875f32 < 0.2875). Don't "fix" these without a decision-log row; 5.1 may build its own, saner measures.
+  - 1v1 only for stocks/conversions/combos/actions (slippi-js's `getSinglesPlayerPermutationsFromSettings`);
+    `overall` has every player. Nana is ignored (leader only), as in slippi-js. Target-test/home-run stats
+    (`getStadiumStats`) aren't ported: nothing in the plan needs them.
+  - Tests: `every_stat_matches_slippi_js` compares every field with `test/fixtures/expected/stats/*.json` on the 8
+    fixtures slippi-js reads frame numbers from correctly (all of them except `broken-peppi-panic`, where it reads
+    garbage frame numbers). On replays without a Game End the test cuts the game where slippi-js stopped
+    (`_lastProcessedFrame`, recorded by the script) and uses slippi-js's `lastFrame`; deliberate differences:
+    we use every complete frame (decision log), and our `lastFrame` is the last *complete* frame (slippi-js counts a
+    half-written frame on `broken-corrupt-unknown-event`: 429 vs our 428). Hand-built games cover what the fixtures
+    don't (wavedash/waveland, edge cancels, Game & Watch/Peach ids, trades, kills and stocks).
+  - Regenerate the reference: `cd tools/slippi-js-reference && npm install`, then from the repo root
+    `node tools/slippi-js-reference/stats.mjs test/fixtures/expected/stats test/fixtures/*.slp`.
+  - The fixtures are mostly Jigglypuff and have few techs, edge cancels or command grabs. A larger check against
+    slippi-js on a real library is worth doing on the main machine (no replays on this one): run the script on a
+    folder and compare like the test does.
+  - Outside Touches: `test/fixtures/expected/stats/` (reference output, next to the existing
+    `slippi-js-summary.json`) and a line in `test/fixtures/README.md`. `crates/analysis` now depends on
+    `svr-replay` (for `Game::from_replay`), `svr-core` and `serde`.
+- **2026-12-08 · R2** — [Report](docs/research/R2-2d-renderer-assets.md); test scripts in `docs/research/R2-test/`.
+  - Never commit anything from the ISO or Slippi Lab's zips; fixtures stay anonymized `.slp` only.
+  - melee-3d-viewer's `embed.html` only posts messages to a **parent** window: frame it from a host page.
+  - Headless Chromium defaults to SwiftShader (125 s per load); pass `--use-gl=angle --use-angle=gl-egl --ignore-gpu-blocklist`.
+  - In-page capture needs `preserveDrawingBuffer: true` (`src/render3d/renderer.ts:744` at `d58321c`) or a hook after the draw.
+  - Ambient stage particles differ by ~0.5 % of pixels between jumping and playing to a frame; everything else is identical.
 - **2026-12-08 · R3** — [Report](docs/research/R3-takeover.md); export check in `docs/research/R3-test/` (standalone
   crate: `cargo run -- <replay.slp>` exports every 37 frames and measures how far `tm_replay` moves back).
   - No TM-CE source was read (its README forbids LLM use); only its README and release list.
   - `tm_replay` / `slp_parser` revisions used: `fe4063c` / `f18c533`. Both are git-only (not on crates.io).
   - Not done: importing the `.gci` in TM-CE (needs the TM-CE ISO and menu input; no input tool on this machine), and
-    any stage B experiment. The owner's own take-over workflow wasn't asked (no questions this round).
+    any stage B experiment.
+  - Asked the owner on PR #23 (2026-12-08): may we ship `tm_replay`'s blobs (default until answered: no, see the
+    decision log), and what is their current take-over workflow (R3 §2)?

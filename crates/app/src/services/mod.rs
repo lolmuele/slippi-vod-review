@@ -22,6 +22,9 @@ pub struct ServiceConfig {
     pub launcher_settings_path: Option<PathBuf>,
     /// The replay library cache; `None` keeps it in memory.
     pub index_cache_path: Option<PathBuf>,
+    /// The Dolphin service's files (its Dolphin user folder, comm files) and where it looks for
+    /// Slippi Launcher's Dolphin.
+    pub dolphin: svr_dolphin::DolphinConfig,
 }
 
 impl ServiceConfig {
@@ -31,10 +34,16 @@ impl ServiceConfig {
         let dirs = directories::ProjectDirs::from("", "", crate::APP_NAME)?;
         let launcher =
             directories::BaseDirs::new().map(|b| b.config_dir().join("Slippi Launcher").join("Settings"));
+        let config_dir = directories::BaseDirs::new().map(|b| b.config_dir().to_path_buf());
         Some(Self {
             settings_path: dirs.config_dir().join("settings.json"),
-            launcher_settings_path: launcher,
+            launcher_settings_path: launcher.clone(),
             index_cache_path: Some(dirs.cache_dir().join("library.sqlite3")),
+            dolphin: svr_dolphin::DolphinConfig {
+                data_dir: dirs.data_dir().join("dolphin"),
+                config_dir,
+                launcher_settings: launcher,
+            },
         })
     }
 }
@@ -68,6 +77,7 @@ impl Services {
 
         let (index_tx, index_rx) = unbounded();
         let index_sink = sink.clone();
+        let dolphin_sink = sink.clone();
         let index_config = svr_indexer::IndexerConfig {
             cache_path: config.index_cache_path,
             ..Default::default()
@@ -87,6 +97,16 @@ impl Services {
             .name("svc-settings".into())
             .spawn(move || settings::run(settings_store, settings_rx, sink, settings_index_tx))?;
 
+        let (dolphin_tx, dolphin_rx) = unbounded();
+        let dolphin_config = config.dolphin;
+        let dolphin_thread = std::thread::Builder::new()
+            .name("svc-dolphin".into())
+            .spawn(move || {
+                svr_dolphin::run(dolphin_config, dolphin_rx, &|e| {
+                    dolphin_sink.send(Event::Dolphin(e))
+                });
+            })?;
+
         let router = std::thread::Builder::new()
             .name("svc-router".into())
             .spawn(move || {
@@ -98,6 +118,9 @@ impl Services {
                         Command::Index(c) => {
                             let _ = index_tx.send(c);
                         }
+                        Command::Dolphin(c) => {
+                            let _ = dolphin_tx.send(c);
+                        }
                         Command::Shutdown => break,
                     }
                 }
@@ -107,7 +130,7 @@ impl Services {
         Ok(Self {
             commands: cmd_tx,
             events: evt_rx,
-            threads: vec![router, settings_thread, index_thread],
+            threads: vec![router, settings_thread, index_thread, dolphin_thread],
         })
     }
 

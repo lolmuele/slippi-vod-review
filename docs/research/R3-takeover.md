@@ -109,6 +109,9 @@ Depending on the crate ships these in our binary. The first three come from the 
   example), and ask the author about the match-init state.
 - **(c)** Skip stage A and go straight to stage B.
 
+**Decided for now (2026-12-08): (b).** Nothing derived from the game ships with the app. The owner was asked on
+PR #23 and may still choose (a); see the decision log in `plan.md`.
+
 ## 5. Patched playback (stage B)
 
 What playback does each frame (slippi-ssbm-asm, GPL-3.0; Ishiiruka `EXI_DeviceSlippi.cpp`, GPL-2.0):
