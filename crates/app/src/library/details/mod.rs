@@ -1,0 +1,502 @@
+//! Replay details panel (plan 1.4): the selected replay's stats (5.0) and the stocks it lost,
+//! each a link into the viewer.
+//!
+//! Stats are computed on one background thread that only works on the latest request (moving
+//! through the list with the arrow keys doesn't queue up every replay passed), and kept in a
+//! small cache keyed by file, size and modification time.
+
+pub mod model;
+
+use crate::library::browser::model::{Row, format_duration};
+use crate::viewer::sources::twod::paint::port_color;
+use crossbeam_channel::{Receiver, Sender, unbounded};
+use eframe::egui::{self, Color32, RichText, Sense, Ui};
+use model::{Details, Kill, NONE, StockLoss};
+use std::collections::{HashMap, VecDeque};
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+use svr_core::Frame;
+use svr_core::consts::FIRST_PLAYABLE_FRAME;
+use svr_core::melee::character_short_name;
+
+/// One version of a replay file: a file that changed on disk is computed again.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+struct Key {
+    path: PathBuf,
+    size: u64,
+    mtime_ms: i64,
+}
+
+impl Key {
+    fn of(row: &Row) -> Self {
+        Self {
+            path: row.entry.path.clone(),
+            size: row.entry.size,
+            mtime_ms: row.entry.mtime_ms,
+        }
+    }
+}
+
+/// A computed result, and how long reading and computing took.
+type Outcome = Result<(Arc<Details>, Duration), String>;
+
+/// Results kept; a few kilobytes each.
+const CACHE_SIZE: usize = 64;
+
+pub enum DetailsAction {
+    /// Open the replay in the viewer at this frame.
+    Open { path: PathBuf, frame: Frame },
+}
+
+#[derive(Default)]
+pub struct DetailsPanel {
+    worker: Option<Worker>,
+    cache: HashMap<Key, Outcome>,
+    /// Cache keys, oldest first.
+    order: VecDeque<Key>,
+    /// Asked for and not back yet.
+    pending: Option<Key>,
+}
+
+struct Worker {
+    requests: Sender<Key>,
+    results: Receiver<(Key, Outcome)>,
+}
+
+impl Worker {
+    fn start(ctx: &egui::Context) -> Option<Self> {
+        let (requests, jobs) = unbounded::<Key>();
+        let (done, results) = unbounded();
+        let ctx = ctx.clone();
+        std::thread::Builder::new()
+            .name("details".into())
+            .spawn(move || {
+                while let Ok(mut key) = jobs.recv() {
+                    // Only the latest request matters.
+                    while let Ok(newer) = jobs.try_recv() {
+                        key = newer;
+                    }
+                    let outcome = compute(&key.path);
+                    if done.send((key, outcome)).is_err() {
+                        return;
+                    }
+                    ctx.request_repaint();
+                }
+            })
+            .ok()?;
+        Some(Self { requests, results })
+    }
+}
+
+/// Read a replay and compute what the panel shows (on the worker thread).
+fn compute(path: &Path) -> Outcome {
+    let start = Instant::now();
+    let replay = svr_replay::read_frames(path).map_err(|e| e.to_string())?;
+    // The stats are a port of JavaScript that never ran on every odd replay: a panic must not
+    // take the worker down with it.
+    let details = std::panic::catch_unwind(|| {
+        use svr_analysis::stats::{Game, compute};
+        let game = Game::from_replay(&replay);
+        let ports = game.players.iter().map(|p| p.index).collect();
+        Details::new(&compute(&game), ports)
+    })
+    .map_err(|_| "computing the stats failed on this replay".to_string())?;
+    Ok((Arc::new(details), start.elapsed()))
+}
+
+impl DetailsPanel {
+    fn remember(&mut self, key: Key, outcome: Outcome) {
+        if self.pending.as_ref() == Some(&key) {
+            self.pending = None;
+        }
+        if self.cache.insert(key.clone(), outcome).is_none() {
+            self.order.push_back(key);
+        }
+        while self.order.len() > CACHE_SIZE {
+            if let Some(old) = self.order.pop_front() {
+                self.cache.remove(&old);
+            }
+        }
+    }
+
+    /// The result for `row`, asking the worker for it if needed; `None` while it's computed.
+    fn get(&mut self, ctx: &egui::Context, row: &Row) -> Option<&Outcome> {
+        if self.worker.is_none() {
+            self.worker = Worker::start(ctx);
+        }
+        let mut arrived = Vec::new();
+        if let Some(w) = &self.worker {
+            arrived.extend(w.results.try_iter());
+        }
+        for (k, o) in arrived {
+            self.remember(k, o);
+        }
+        let key = Key::of(row);
+        if !self.cache.contains_key(&key) && self.pending.as_ref() != Some(&key) {
+            match &self.worker {
+                Some(w) if w.requests.send(key.clone()).is_ok() => self.pending = Some(key.clone()),
+                _ => self.remember(key.clone(), Err("couldn't start the stats thread".into())),
+            }
+        }
+        self.cache.get(&key)
+    }
+
+    /// The panel for the selected replay.
+    pub fn show(&mut self, ui: &mut Ui, row: &Row) -> Option<DetailsAction> {
+        let mut action = None;
+        egui::ScrollArea::vertical().show(ui, |ui| {
+            header(ui, row);
+            ui.separator();
+            if let Err(e) = &row.entry.replay {
+                ui.label(format!("Can't read this replay: {e}"));
+                return;
+            }
+            match self.get(ui.ctx(), row) {
+                None => {
+                    ui.horizontal(|ui| {
+                        ui.spinner();
+                        ui.label("Computing stats…");
+                    });
+                }
+                Some(Err(e)) => {
+                    ui.label(format!("No stats: {e}"));
+                }
+                Some(Ok((d, took))) => {
+                    let (d, took) = (Arc::clone(d), *took);
+                    action = body(ui, row, &d);
+                    ui.add_space(8.0);
+                    ui.weak(format!("Computed in {} ms", took.as_millis()));
+                }
+            }
+        });
+        action
+    }
+}
+
+/// `P1 Roy`
+fn player_name(row: &Row, port: u8) -> String {
+    let ch = row
+        .players
+        .iter()
+        .find(|p| p.port == port)
+        .map_or("?", |p| character_short_name(p.character));
+    format!("P{} {ch}", port + 1)
+}
+
+fn player_label(ui: &mut Ui, row: &Row, port: u8) -> egui::Response {
+    let text = RichText::new(player_name(row, port))
+        .color(port_color(port))
+        .strong();
+    let r = ui.label(text);
+    match row.players.iter().find(|p| p.port == port) {
+        Some(p) if !p.label.is_empty() => r.on_hover_text(&p.label),
+        _ => r,
+    }
+}
+
+fn header(ui: &mut Ui, row: &Row) {
+    for p in &row.players {
+        ui.horizontal(|ui| {
+            player_label(ui, row, p.port);
+            if !p.label.is_empty() {
+                ui.label(&p.label);
+            }
+        });
+    }
+    ui.label(format!(
+        "{} · {} · {}",
+        row.result_text(None),
+        row.stage_name,
+        row.duration
+    ));
+    ui.weak(&row.date);
+}
+
+fn body(ui: &mut Ui, row: &Row, d: &Details) -> Option<DetailsAction> {
+    if !d.complete {
+        ui.weak(format!(
+            "The replay has no Game End: stats cover the game up to {}.",
+            format_duration(d.last_frame - FIRST_PLAYABLE_FRAME)
+        ));
+    }
+    if !d.singles {
+        ui.weak("Punish, neutral, technique and stock stats are for 1v1 games only, as in Slippi Launcher.");
+    }
+    let mut action = None;
+    if d.singles {
+        ui.label(RichText::new("Stocks lost").strong());
+        if d.stock_losses.is_empty() {
+            ui.weak("None.");
+        }
+        for s in &d.stock_losses {
+            if stock_row(ui, row, s).clicked() {
+                action = Some(DetailsAction::Open {
+                    path: row.entry.path.clone(),
+                    frame: s.jump_to,
+                });
+            }
+        }
+        ui.add_space(8.0);
+    }
+    egui::Grid::new("details-stats")
+        .num_columns(d.ports.len() + 1)
+        .striped(true)
+        .spacing([12.0, 4.0])
+        .show(ui, |ui| {
+            ui.label("");
+            for &p in &d.ports {
+                player_label(ui, row, p);
+            }
+            ui.end_row();
+            for s in &d.sections {
+                ui.label(RichText::new(s.title).strong());
+                ui.end_row();
+                for r in &s.rows {
+                    ui.label(r.label).on_hover_text(r.hint);
+                    for v in &r.values {
+                        if v == NONE {
+                            ui.weak(v);
+                        } else {
+                            ui.label(v);
+                        }
+                    }
+                    ui.end_row();
+                }
+            }
+        });
+    action
+}
+
+/// The id of a lost stock's row.
+pub fn stock_id(s: &StockLoss) -> egui::Id {
+    egui::Id::unique(("details-stock", s.port, s.frame))
+}
+
+/// One lost stock, clickable as a whole: `0:42  P2 Puff  87%  Forward Smash by P1 Roy  ↑`.
+fn stock_row(ui: &mut Ui, row: &Row, s: &StockLoss) -> egui::Response {
+    let time = format_duration(s.frame - FIRST_PLAYABLE_FRAME);
+    let how = match &s.kill {
+        Kill::By { port, move_name, .. } => format!("{move_name} by {}", player_name(row, *port)),
+        Kill::SelfDestruct => "Self-destruct".to_string(),
+    };
+    let dir = s.direction.map_or("", |d| d.arrow());
+    let inner = ui
+        .horizontal(|ui| {
+            // The whole row is the link: its text isn't selectable.
+            ui.style_mut().interaction.selectable_labels = false;
+            ui.monospace(time);
+            ui.label(RichText::new(player_name(row, s.port)).color(port_color(s.port)));
+            ui.label(format!("{}%", s.percent));
+            ui.label(how);
+            // The proportional font has no arrows; the monospace one does.
+            ui.monospace(dir);
+        })
+        .response;
+    let resp = ui.interact(inner.rect, stock_id(s), Sense::click());
+    if resp.hovered() {
+        ui.painter().rect_stroke(
+            inner.rect.expand(2.0),
+            3.0,
+            (1.0, Color32::GRAY),
+            egui::StrokeKind::Outside,
+        );
+    }
+    let lost = match s.count {
+        1 => "their last stock".to_string(),
+        n => format!("a stock ({} left)", n - 1),
+    };
+    let through = s
+        .direction
+        .map(|d| format!(" through the {}", d.word()))
+        .unwrap_or_default();
+    resp.on_hover_text(format!(
+        "{} lost {lost}{through} at frame {}.\nClick to open the replay just before the {} (frame {}).",
+        player_name(row, s.port),
+        s.frame,
+        if matches!(s.kill, Kill::SelfDestruct) {
+            "loss"
+        } else {
+            "hit"
+        },
+        s.jump_to,
+    ))
+    .on_hover_cursor(egui::CursorIcon::PointingHand)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use egui::{Event, Modifiers, PointerButton, Pos2, RawInput, Rect, vec2};
+    use jiff::tz::TimeZone;
+    use svr_indexer::walk::FoundReplay;
+
+    fn row(name: &str) -> Row {
+        let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../test/fixtures")
+            .join(format!("{name}.slp"));
+        let size = std::fs::metadata(&path).unwrap().len();
+        let entry = svr_indexer::read_entry(&FoundReplay {
+            path,
+            size,
+            mtime_ms: 1,
+        });
+        Row::new(entry, &TimeZone::UTC, None)
+    }
+
+    struct Harness {
+        ctx: egui::Context,
+        panel: DetailsPanel,
+        time: f64,
+    }
+
+    impl Harness {
+        fn new() -> Self {
+            Self {
+                ctx: egui::Context::default(),
+                panel: DetailsPanel::default(),
+                time: 0.0,
+            }
+        }
+
+        fn frame(&mut self, row: &Row, events: Vec<Event>) -> Option<DetailsAction> {
+            self.time += 1.0 / 60.0;
+            let raw = RawInput {
+                time: Some(self.time),
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(600.0, 1400.0))),
+                events,
+                ..Default::default()
+            };
+            let mut action = None;
+            let mut out = self.ctx.run_ui(raw, |ui| {
+                egui::CentralPanel::default().show(ui, |ui| action = self.panel.show(ui, row));
+            });
+            out.textures_delta.clear();
+            action
+        }
+
+        /// Frames until the stats are in.
+        fn wait(&mut self, row: &Row) {
+            let start = Instant::now();
+            while !self.panel.cache.contains_key(&Key::of(row)) {
+                assert!(start.elapsed() < Duration::from_secs(30), "stats timed out");
+                std::thread::sleep(Duration::from_millis(5));
+                self.frame(row, Vec::new());
+            }
+            self.frame(row, Vec::new());
+        }
+
+        fn click(&mut self, row: &Row, id: egui::Id) -> Option<DetailsAction> {
+            let pos = self
+                .ctx
+                .read_response(id)
+                .unwrap_or_else(|| panic!("no widget {id:?}"))
+                .rect
+                .center();
+            let ev = |pressed| Event::PointerButton {
+                pos,
+                button: PointerButton::Primary,
+                pressed,
+                modifiers: Modifiers::NONE,
+            };
+            self.frame(row, vec![Event::PointerMoved(pos)]);
+            let a = self.frame(row, vec![ev(true)]);
+            let b = self.frame(row, vec![ev(false)]);
+            a.or(b)
+        }
+    }
+
+    #[test]
+    fn shows_stats_and_links_stocks_into_the_viewer() {
+        let row = row("ko-ps-roy-puff-v3.19.1");
+        let mut h = Harness::new();
+        h.frame(&row, Vec::new());
+        assert!(h.panel.pending.is_some(), "asked the worker");
+        h.wait(&row);
+        let Some(Ok((d, took))) = h.panel.cache.get(&Key::of(&row)).cloned() else {
+            panic!("no stats")
+        };
+        assert!(took < Duration::from_secs(1), "{took:?}");
+        assert_eq!(d.stock_losses.len(), 4);
+        let target = &d.stock_losses[2];
+        match h.click(&row, stock_id(target)) {
+            Some(DetailsAction::Open { path, frame }) => {
+                assert_eq!(path, row.entry.path);
+                assert_eq!(frame, target.jump_to);
+            }
+            None => panic!("clicking a stock opened nothing"),
+        }
+        // Shown again from the cache, without asking the worker.
+        h.frame(&row, Vec::new());
+        assert!(h.panel.pending.is_none());
+    }
+
+    #[test]
+    fn only_the_latest_request_is_computed_and_results_are_cached() {
+        let rows: Vec<Row> = [
+            "ko-fd-puff-falcon-v3.20",
+            "lras-fod-fox-puff-v3.19.0",
+            "doubles-lras-v3.19.1",
+        ]
+        .into_iter()
+        .map(row)
+        .collect();
+        let mut h = Harness::new();
+        for r in &rows {
+            h.frame(r, Vec::new());
+        }
+        h.wait(&rows[2]);
+        // The first may have started before the others arrived; the middle one was skipped
+        // unless the worker was quick enough to take it alone.
+        assert!(h.panel.cache.contains_key(&Key::of(&rows[2])));
+        // A file that changed on disk is a new key.
+        let mut changed = rows[2].clone();
+        changed.entry.mtime_ms += 1;
+        h.frame(&changed, Vec::new());
+        assert_eq!(h.panel.pending, Some(Key::of(&changed)));
+        h.wait(&changed);
+    }
+
+    #[test]
+    fn fonts_have_the_glyphs() {
+        use model::Direction;
+        let ctx = egui::Context::default();
+        let mut out = ctx.run_ui(RawInput::default(), |_| {});
+        out.textures_delta.clear();
+        for d in [Direction::Up, Direction::Down, Direction::Left, Direction::Right] {
+            assert!(ctx.fonts_mut(|f| f.has_glyphs(&egui::FontId::monospace(12.0), d.arrow())));
+        }
+        for t in [NONE, "Computing stats…"] {
+            assert!(
+                ctx.fonts_mut(|f| f.has_glyphs(&egui::FontId::proportional(13.0), t)),
+                "{t}"
+            );
+        }
+    }
+
+    #[test]
+    fn cache_keeps_the_newest_results() {
+        let mut p = DetailsPanel::default();
+        let key = |i: i64| Key {
+            path: "/r.slp".into(),
+            size: 1,
+            mtime_ms: i,
+        };
+        for i in 0..(CACHE_SIZE as i64 + 5) {
+            p.remember(key(i), Err("x".into()));
+        }
+        assert_eq!(p.cache.len(), CACHE_SIZE);
+        assert_eq!(p.order.len(), CACHE_SIZE);
+        assert!(!p.cache.contains_key(&key(4)));
+        assert!(p.cache.contains_key(&key(5)));
+    }
+
+    #[test]
+    fn unreadable_replays_say_so() {
+        let mut r = row("ko-fd-puff-falcon-v3.20");
+        r.entry.replay = Err("not a replay".into());
+        let mut h = Harness::new();
+        h.frame(&r, Vec::new());
+        assert!(h.panel.pending.is_none(), "nothing to compute");
+    }
+}

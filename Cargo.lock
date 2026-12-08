@@ -68,6 +68,7 @@ dependencies = [
  "libmpv2",
  "rfd",
  "serde_json",
+ "svr-analysis",
  "svr-core",
  "svr-dolphin",
  "svr-indexer",

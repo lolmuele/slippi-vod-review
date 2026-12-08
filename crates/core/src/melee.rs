@@ -1,6 +1,6 @@
 //! Melee names for ids found in replays: characters (external ids, as in slippi-js
-//! `characterId`) and stages (internal stage ids, as in slippi-js `stageId`). Tables taken from
-//! slippi-js 9.1.3 `characters` / `stages`.
+//! `characterId`), stages (internal stage ids, as in slippi-js `stageId`) and moves (attack ids,
+//! as in slippi-js `moveId`). Tables taken from slippi-js 9.1.3 `characters` / `stages` / `moves`.
 
 /// `(name, short name)` of the playable characters, indexed by external character id.
 pub const CHARACTERS: [(&str, &str); 26] = [
@@ -495,6 +495,42 @@ pub fn external_character(internal: u8) -> Option<u8> {
     MAP.get(usize::from(internal)).copied()
 }
 
+/// Name of an attack id (post-frame `last_attack_landed`, slippi-js `moveId`), e.g.
+/// `"Forward Smash"` for 10; `"Unknown Move"` for ids slippi-js doesn't name (as its `getMoveName`).
+pub fn move_name(id: u8) -> &'static str {
+    match id {
+        1 => "Miscellaneous",
+        2..=4 => "Jab",
+        5 => "Rapid Jabs",
+        6 => "Dash Attack",
+        7 => "Forward Tilt",
+        8 => "Up Tilt",
+        9 => "Down Tilt",
+        10 => "Forward Smash",
+        11 => "Up Smash",
+        12 => "Down Smash",
+        13 => "Neutral Air",
+        14 => "Forward Air",
+        15 => "Back Air",
+        16 => "Up Air",
+        17 => "Down Air",
+        18 => "Neutral B",
+        19 => "Side B",
+        20 => "Up B",
+        21 => "Down B",
+        50 => "Getup Attack",
+        51 => "Getup Attack (Slow)",
+        52 => "Grab Pummel",
+        53 => "Forward Throw",
+        54 => "Back Throw",
+        55 => "Up Throw",
+        56 => "Down Throw",
+        61 => "Edge Attack (Slow)",
+        62 => "Edge Attack",
+        _ => "Unknown Move",
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -528,6 +564,17 @@ mod tests {
         sorted.sort_unstable();
         sorted.dedup();
         assert_eq!(sorted.len(), VERSUS_STAGES.len());
+    }
+
+    #[test]
+    fn move_names() {
+        assert_eq!(move_name(2), "Jab");
+        assert_eq!(move_name(10), "Forward Smash");
+        assert_eq!(move_name(21), "Down B");
+        assert_eq!(move_name(56), "Down Throw");
+        assert_eq!(move_name(62), "Edge Attack");
+        assert_eq!(move_name(0), "Unknown Move");
+        assert_eq!(move_name(22), "Unknown Move");
     }
 
     #[test]

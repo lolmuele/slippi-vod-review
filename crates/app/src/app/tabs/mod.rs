@@ -25,10 +25,16 @@ pub struct OpenTabs {
 }
 
 impl OpenTabs {
-    /// Show `path`: its tab if it's open already, else a new tab (shown from `start_frame`).
+    /// Show `path`: its tab if it's open already (moved to `start_frame`, if given), else a
+    /// new tab (shown from `start_frame`).
     pub fn open(&mut self, ctx: &egui::Context, path: PathBuf, start_frame: Option<Frame>) {
         match self.tabs.position(|t| t.path() == path) {
-            Some(i) => self.tabs.activate(i),
+            Some(i) => {
+                self.tabs.activate(i);
+                if let (Some(f), Some(t)) = (start_frame, self.tabs.active_tab_mut()) {
+                    t.seek(f);
+                }
+            }
             None => {
                 self.tabs.push(ViewerTab::open(path, ctx, start_frame));
             }
@@ -372,6 +378,28 @@ mod tests {
         h.tabs.open(&ctx, fixture(FIXTURES[0]), None);
         assert_eq!(h.tabs.len(), 2);
         assert_eq!(h.active_path(), Some(fixture(FIXTURES[0]).as_path()));
+    }
+
+    #[test]
+    fn opening_an_open_replay_at_a_frame_moves_its_tab_there() {
+        // The details panel's stock links (1.4).
+        let mut h = Harness::new();
+        let ctx = h.ctx.clone();
+        h.tabs.open(&ctx, fixture(FIXTURES[0]), None);
+        h.tabs.open(&ctx, fixture(FIXTURES[1]), None);
+        h.wait_loaded();
+        h.tabs.open(&ctx, fixture(FIXTURES[0]), Some(300));
+        h.idle(2);
+        assert_eq!(h.tabs.len(), 2);
+        assert_eq!(h.active_path(), Some(fixture(FIXTURES[0]).as_path()));
+        let tab = h.tabs.get(0).unwrap();
+        assert_eq!((tab.frame(), tab.is_playing()), (Some(300), false));
+        assert_eq!(tab.shown_frame(), Some(300));
+        // Without a frame, the tab stays where it is.
+        h.tabs.open(&ctx, fixture(FIXTURES[1]), None);
+        h.tabs.open(&ctx, fixture(FIXTURES[0]), None);
+        h.idle(1);
+        assert_eq!(h.tabs.get(0).unwrap().frame(), Some(300));
     }
 
     #[test]
