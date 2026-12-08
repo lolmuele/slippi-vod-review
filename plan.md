@@ -52,7 +52,7 @@ It is written so that independent agents can each pick up one step, finish it, a
 | 2.1 | Playback controller (frame clock, speed, commands) | 0.2 | done |
 | 2.2 | 2D renderer v1 (shapes-based) | 0.2, 0.4, R2 (soft) | done |
 | 2.3 | Viewer tab shell + transport controls | 2.1, 2.2 | done |
-| 2.4 | Keybinding system | 2.1 | in progress |
+| 2.4 | Keybinding system | 2.1 | done |
 | 2.5 | Timeline (scrubber, zoom, tracks framework) | 2.1 | todo |
 | 2.6 | Multiple viewer tabs | 2.3 | todo |
 | 3.1 | Drawing layer (tools, undo) | 2.3 | todo |
@@ -123,6 +123,7 @@ but they aren't tested), live spectating of games in progress.
 | 2026-12-07 | Library index reads only each replay's **start and last ~16 KB** (Game Start, Game End, metadata, last frame's post-frame updates); damaged files get the full lenient read. Content hashes are computed lazily (4.1) | Winner and stock difference need the final stocks, which header-only reads lack; reading whole files means 68 GB for the owner's library. 32k replays index in 2.3 s warm, cached start 0.14 s |
 | 2026-12-07 | Dates and times in the UI use **`jiff`** (system time zone on Linux and Windows) | Needed for local dates in the list and the date filter; `std` has no time zones. Smaller API surface than `chrono`, tz database handled on both OSes |
 | 2026-12-08 | Viewer widgets only emit **`TransportAction`s**, applied in one place (`viewer::tab::transport::apply`) | Buttons, viewport clicks and keys already share it; 2.4's command registry maps its commands onto the same actions instead of calling the controller from each widget |
+| 2026-12-08 | Shortcut keys are taken out of egui's **raw input** (`eframe::App::raw_input_hook`), before egui runs the frame; keys are blocked only while a text field has focus or a popup is open | egui counts *any* focused widget (even a button) as wanting the keyboard, moves focus on arrow keys and Tab, and clicks the focused widget on Space, all from the raw input. Reading keys inside the frame meant shortcuts either did nothing after a click or fired twice |
 | 2026-12-07 | Step backwards with an **exact seek to frame N−1**, never mpv's `frame-back-step` | `frame-back-step` stalled on 6/30 back-steps in R0b; exact seeks were 100 % exact and fast |
 | 2026-12-07 | **Take-over is staged**: research first, then the simplest working approach (savestate / TM CE), then optionally a patched playback Dolphin | Smooth take-over probably needs C++/ASM changes to Slippi; it shouldn't block the rest of the app |
 | 2026-12-07 | Session files reference replays by **path + content hash**, never by path alone | Lets missing replays be relinked, and keeps portable sessions possible later |
@@ -447,11 +448,12 @@ Goal: at frame N of a replay, hand control of port X to a real controller with t
 ### 2.4 Keybinding system
 - **Touches:** `crates/app/src/app/keybinds/`, settings
 - **Do:**
-  - [ ] A central command registry (`viewer.togglePlay`, `draw.toggleMode`, …), so keys,
+  - [x] A central command registry (`viewer.togglePlay`, `draw.toggleMode`, …), so keys,
         buttons and menus all call the same commands.
-  - [ ] Context-aware: draw-mode keys only apply in draw mode; nothing fires while a text field has focus.
-  - [ ] A rebinding UI in settings, plus a cheat sheet overlay on `?`.
-  - [ ] **Defaults:**
+  - [x] Context-aware: draw-mode keys only apply in draw mode; nothing fires while a text field has focus.
+  - [x] A rebinding UI in settings, plus a cheat sheet overlay on `?`.
+        _The "Shortcuts" button in the top bar opens it (there is no general settings window yet)._
+  - [x] **Defaults:**
 
 | Key | Command |
 |-----|---------|
@@ -477,6 +479,8 @@ Goal: at frame N of a replay, hand control of port X to a real controller with t
 | `Esc` | Leave draw mode / presentation mode |
 
 - **Done when:** every default works, rebinding persists, and conflicts are detected and shown.
+  _Keys for features that don't exist yet (drawing, markers, events, source switch, take-over, presentation,
+  save) are registered, listed and rebindable but do nothing until their step lands (see the 2.4 notes)._
 
 ### 2.5 Timeline
 - **Touches:** `crates/app/src/viewer/timeline/`
@@ -969,3 +973,38 @@ _(Append here: gotchas, deviations from the plan, things the next agent must kno
     opened from the library by double-click, then every button, the speed dropdown, typing a frame, scrubber tap and
     drag, side panel, fullscreen in and out (double-click, Esc, button), Library switch and close. Keys need
     `xdotool windowfocus` first (no window manager). Not checked on Windows or by hand on the owner's desktop.
+- **2026-12-08 · 2.4** — Keybindings in `crates/app/src/app/keybinds/`.
+  - `commands.rs` is the registry: `CommandId` plus one `CommandDef` per command in `COMMANDS` (stable settings id,
+    label, cheat-sheet group, `Scope`, default `KeyChord`, `repeats`, `available`). **Never rename an id**: they
+    are the keys of `Settings::keybind_overrides`. A test fails if a `CommandId` variant is missing from `COMMANDS`.
+  - **For the steps that build a reserved feature:** set its row's `available` (drop `later(...)`), then handle
+    the command: viewer commands map to a `TransportAction` in `transport::for_command`, and app commands are
+    handled in `SvrApp::shortcuts` in `main.rs`. Reserved now: draw mode, show/hide drawings, tools 1–7,
+    undo/redo, clear layer (3.1/3.2), M / N / Shift+N (3.3), E / Shift+E (5.3), V (6.4), T (7.2), P (3.5),
+    Ctrl+S (4.1). 3.1 sets `KeyContext::draw_mode`, which makes the `Scope::Draw` keys (tools) live; `Back` (Esc)
+    should also leave draw and presentation mode. Ctrl+Tab / Ctrl+W switch Library ⇄ replay and close the replay
+    until 2.6 has real tabs.
+  - `Keymap::from_overrides` applies the stored overrides to the defaults: `"none"` (`UNBOUND`) unbinds; a value
+    that can't be parsed keeps the default and becomes an `issues()` line (shown in the shortcuts window). Ids it
+    doesn't know are ignored and kept in the file. `set_override` stores only changes from the default.
+  - Resolution: modifiers must match exactly (Ctrl = the platform command key). The exception is keys some layouts
+    type with Shift (`?`, `[`, digits on AZERTY): their binding also fires with Shift held. Held-down repeats
+    fire only for `repeats` commands (stepping, skipping, marker jumps); other keys swallow them. In a conflict,
+    the more specific scope wins (draw > viewer > global), then the first in the registry. The shortcuts window
+    outlines conflicting keys in red and names the other command.
+  - **Keys are taken from the raw input** in `SvrApp::raw_input_hook` (decision log), so a shortcut never also
+    reaches a focused widget, and arrow keys don't move focus. Keys not bound to anything reach widgets as
+    usual. While rebinding, the window takes every key press (`ShortcutsWindow::capture`). Tests call
+    `keybinds::take_commands` on the `RawInput` before `run_ui`, as the app does.
+  - `ViewerTab::show(ui, keys, commands)` takes the frame's viewer commands; its own key handling from 2.3 is
+    gone. Transport tooltips show the current key (`Pause (Space)`). New actions: `NudgeBack` / `NudgeForward`
+    (±1 s), `Slower` / `Faster`; `\` is `SetSpeed(1.0)`.
+  - Outside the step's `Touches`: `viewer/tab/` (commands in, tooltips) and `main.rs` (routing, window, hook).
+    `crates/core` is unchanged.
+  - The default egui fonts have `←` `→` but not `⇄`; a test checks every key label and command name for glyphs.
+  - egui's `Button` takes no id, so the shortcuts window draws its buttons with `ui.interact` and stable ids
+    (`ui::button_id(cmd, RowButton::…)`), as the transport bar does. `add_space` inside a `Grid` is a debug panic.
+  - Checked in the real app on Xvfb (scratch `HOME`): `,` `.` → Shift+← `[` `[` (frame and speed right), `?` sheet
+    over the viewer and over fullscreen (first Esc closes the sheet, the second leaves fullscreen), F, Ctrl+Tab
+    both ways, Ctrl+W. Play/pause was rebound to K in the window: saved as `"viewer.togglePlay": "K"`, Space then did
+    nothing, K played, and K still worked after a restart. Not checked on Windows or by hand on the owner's desktop.
