@@ -8,10 +8,13 @@
 
 #![forbid(unsafe_code)]
 
+pub mod camera;
 pub mod iso;
 
 pub mod gx;
 pub mod hsd;
+pub mod model;
+pub mod pose;
 pub mod stage;
 
 use std::fmt;

@@ -9,6 +9,9 @@ use crate::LoadError;
 use crate::hsd::archive::{Archive, HsdError, Result};
 use crate::hsd::scene::{JointTree, load_joint};
 use crate::iso::GameFiles;
+use crate::model::{WorldMesh, world_meshes};
+use crate::pose::bind_pose;
+use glam::{Mat4, Vec3};
 
 /// Bytes per `map_head` part entry.
 const PART_SIZE: u32 = 0x34;
@@ -81,6 +84,23 @@ impl StageFile {
             scale,
             parts,
         })
+    }
+
+    /// The matrix that places every part: the stage's scale.
+    pub fn placement(&self) -> Mat4 {
+        Mat4::from_scale(Vec3::splat(self.scale))
+    }
+
+    /// Every part's meshes in the bind pose, in world space, with the index of the part each is from.
+    pub fn bind_meshes(&self) -> Result<Vec<(usize, WorldMesh)>> {
+        let mut out = Vec::new();
+        for p in &self.parts {
+            let world = bind_pose(&p.tree, self.placement());
+            for m in world_meshes(&self.archive, &p.tree, &world)? {
+                out.push((p.index, m));
+            }
+        }
+        Ok(out)
     }
 }
 
@@ -166,6 +186,13 @@ mod tests {
                     }
                 }
             }
+            let posed = stage.bind_meshes().unwrap();
+            assert!(!posed.is_empty());
+            assert!(
+                posed
+                    .iter()
+                    .all(|(_, m)| m.pos.iter().chain(&m.nrm).all(|v| v.is_finite()))
+            );
             eprintln!(
                 "{name}: scale {}, {} parts, {pobjs} meshes, {tris} triangles",
                 stage.scale,

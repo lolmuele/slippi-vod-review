@@ -27,6 +27,7 @@ rusqlite = { version = "0.43", features = ["bundled"] }
 rayon = "1.12"
 crossbeam-channel = "0.5"
 directories = "6"
+glam = "0.34"
 egui_extras = { version = "0.38.0", default-features = false }
 jiff = "1.1"
 md-5 = "0.11"
