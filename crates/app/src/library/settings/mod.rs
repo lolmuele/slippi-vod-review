@@ -88,7 +88,7 @@ pub fn status_text(status: Option<&ReplayDirStatus>) -> (Tone, String) {
 }
 
 /// Run `job` on its own thread; its result arrives on the returned channel and wakes the UI.
-fn background<T: Send + 'static>(
+pub(crate) fn background<T: Send + 'static>(
     ctx: &egui::Context,
     name: &str,
     job: impl FnOnce() -> T + Send + 'static,

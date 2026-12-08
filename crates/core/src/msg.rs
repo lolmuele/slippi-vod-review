@@ -4,7 +4,7 @@
 //! Dolphin 6.x, take-over 7.x).
 
 use crate::settings::{ReplayDir, ReplayDirStatus, Settings};
-use crate::types::LibraryEntry;
+use crate::types::{Frame, LibraryEntry};
 use std::path::PathBuf;
 
 /// UI → services.
@@ -12,6 +12,7 @@ use std::path::PathBuf;
 pub enum Command {
     Settings(SettingsCommand),
     Index(IndexCommand),
+    Dolphin(DolphinCommand),
     /// Stop all services (sent when the app closes).
     Shutdown,
 }
@@ -21,6 +22,7 @@ pub enum Command {
 pub enum Event {
     Settings(SettingsEvent),
     Index(IndexEvent),
+    Dolphin(DolphinEvent),
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -75,4 +77,92 @@ pub enum IndexEvent {
     Progress { done: usize, total: usize },
     /// Something the user should know (e.g. the cache can't be written); indexing goes on.
     Warning(String),
+}
+
+/// Slippi playback Dolphin (6.1). The paths are the settings' overrides; `None` means
+/// auto-detect (Slippi Launcher's install and its `Settings` file).
+#[derive(Clone, Debug, PartialEq)]
+pub enum DolphinCommand {
+    /// Find Dolphin and check the ISO; answered with [`DolphinEvent::Status`] (twice for a plain
+    /// ISO: once after its header was read, again once its hash is known).
+    Check {
+        dolphin: Option<PathBuf>,
+        iso: Option<PathBuf>,
+    },
+    /// Show `replay` in playback Dolphin from `frame` on. A Dolphin this app started that is still
+    /// open is reused (it jumps in about a second). Answered with `Opened` or `OpenFailed`.
+    Open {
+        replay: PathBuf,
+        frame: Frame,
+        dolphin: Option<PathBuf>,
+        iso: Option<PathBuf>,
+    },
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum DolphinEvent {
+    Status(DolphinStatus),
+    Opened {
+        replay: PathBuf,
+        frame: Frame,
+        /// A running Dolphin was told to jump instead of starting a new one.
+        reused: bool,
+    },
+    OpenFailed(OpenProblem),
+}
+
+/// What the app found for Dolphin and the ISO.
+#[derive(Clone, Debug, PartialEq)]
+pub struct DolphinStatus {
+    pub dolphin: DolphinFound,
+    pub iso: IsoStatus,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum DolphinFound {
+    Found {
+        path: PathBuf,
+        /// Found in Slippi Launcher's install rather than set by the user.
+        auto: bool,
+    },
+    /// Nothing set and nothing in these folders.
+    NotFound { searched: Vec<PathBuf> },
+    /// Set by the user but not usable.
+    Invalid { path: PathBuf, reason: String },
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum IsoStatus {
+    /// No ISO set, and Slippi Launcher's settings name none.
+    NotSet,
+    /// The file can't be read (missing, no permission, too short).
+    Unreadable { path: PathBuf, reason: String },
+    /// Not Melee NTSC 1.02 (`found` is e.g. "GALE01 revision 0" or "a Wii/RVZ image").
+    Wrong { path: PathBuf, found: String },
+    /// Melee NTSC 1.02. `vanilla`: `None` until the hash is known (or can't be, for a compressed
+    /// image), then whether it is the unmodified dump.
+    Ok {
+        path: PathBuf,
+        auto: bool,
+        vanilla: Option<bool>,
+    },
+}
+
+impl IsoStatus {
+    pub fn usable_path(&self) -> Option<&PathBuf> {
+        match self {
+            IsoStatus::Ok { path, .. } => Some(path),
+            _ => None,
+        }
+    }
+}
+
+/// Why "Open in Dolphin" didn't happen.
+#[derive(Clone, Debug, PartialEq)]
+pub enum OpenProblem {
+    NoDolphin(DolphinFound),
+    /// No usable ISO: the UI asks the user for one.
+    NoIso(IsoStatus),
+    /// Dolphin couldn't be started or its files written.
+    Failed(String),
 }

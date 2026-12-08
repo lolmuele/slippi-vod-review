@@ -66,7 +66,7 @@ It is written so that independent agents can each pick up one step, finish it, a
 | 5.1 | Game event detection library | 5.0 | todo |
 | 5.2 | Event tracks in the timeline + toggles | 5.1, 2.5 | todo |
 | 5.3 | Event navigation + "event → marker" | 5.2, 3.3 | todo |
-| 6.1 | Dolphin + ISO locator and isolated Dolphin config | R1, 0.2 | todo |
+| 6.1 | Dolphin + ISO locator and isolated Dolphin config | R1, 0.2 | done |
 | 6.2 | HQ render jobs (frame dump → video) | 6.1 | todo |
 | 6.3 | Video playback source with frame sync | 6.2, 2.3 | todo |
 | 6.4 | Source switching (2D ⇄ video) | 6.3 | todo |
@@ -125,6 +125,8 @@ but they aren't tested), live spectating of games in progress.
 | 2026-12-08 | Viewer widgets only emit **`TransportAction`s**, applied in one place (`viewer::tab::transport::apply`) | Buttons, viewport clicks and keys already share it; 2.4's command registry maps its commands onto the same actions instead of calling the controller from each widget |
 | 2026-12-08 | Shortcut keys are taken out of egui's **raw input** (`eframe::App::raw_input_hook`), before egui runs the frame; keys are blocked only while a text field has focus or a popup is open | egui counts *any* focused widget (even a button) as wanting the keyboard, moves focus on arrow keys and Tab, and clicks the focused widget on Space, all from the raw input. Reading keys inside the frame meant shortcuts either did nothing after a click or fired twice |
 | 2026-12-08 | Playback Dolphin always runs with **our own user folder (`-u`)** and is stopped with **SIGINT** after `[CURRENT_FRAME]` reaches the end (see [R1](docs/research/R1-dolphin-playback.md)) | The user's Dolphin config is never touched; `-b` doesn't exit at `endFrame`, and killing anything else leaves a broken AVI |
+| 2026-12-08 | "Open in Dolphin" **reuses the Dolphin it started**: later jumps only rewrite the comm file, at least 1.1 s after the last write | A jump takes ~1 s instead of a 2–5 s boot; Dolphin ignores a rewrite within the same second (Slippi Launcher waits for the same reason) |
+| 2026-12-08 | ISO check = **disc header first** (`GALE01` revision 2: required), **MD5 second** (unmodified dump: a warning only, hashed off the UI and service threads) | The header is instant and catches the wrong game or region; a modified 1.02 ISO still plays most replays, as in Slippi Launcher |
 | 2026-12-08 | HQ dump frame mapping: **video frame k = replay frame `startFrame + 1 + k`**; request one frame early and ≥ 4 late, trim, pad ≤ 4 frames at game end | Measured on three ranges by HUD percent and game timer; the last 3–4 frames before a stop are never dumped |
 | 2026-12-07 | Step backwards with an **exact seek to frame N−1**, never mpv's `frame-back-step` | `frame-back-step` stalled on 6/30 back-steps in R0b; exact seeks were 100 % exact and fast |
 | 2026-12-07 | **Take-over is staged**: research first, then the simplest working approach (savestate / TM CE), then optionally a patched playback Dolphin | Smooth take-over probably needs C++/ASM changes to Slippi; it shouldn't block the rest of the app |
@@ -642,12 +644,12 @@ Goal: at frame N of a replay, hand control of port X to a real controller with t
 ### 6.1 Dolphin + ISO locator and isolated config
 - **Touches:** `crates/dolphin/`
 - **Do (following R1's recipe):**
-  - [ ] Auto-detect Slippi playback Dolphin and the ISO path from Slippi Launcher's install (its `Settings` file has `isoPath`)
+  - [x] Auto-detect Slippi playback Dolphin and the ISO path from Slippi Launcher's install (its `Settings` file has `isoPath`)
         (Linux + Windows), with manual override in settings and validation (file exists, ISO hash is NTSC 1.02).
         _R1: `isoPath` can be missing from the Launcher's `Settings` (the owner's file had only `accounts`): ask then._
-  - [ ] An app-owned Dolphin user directory (copied/initialised from defaults) so rendering and
+  - [x] An app-owned Dolphin user directory (copied/initialised from defaults) so rendering and
         take-over settings never change the user's own Dolphin config.
-  - [ ] `launch_playback(replay, start_frame, end_frame, mode)` writing the comm file.
+  - [x] `launch_playback(replay, start_frame, end_frame, mode)` writing the comm file.
 - **Done when:** "Open in Dolphin at this frame" works from the viewer on both OSes.
 
 ### 6.2 HQ render jobs
@@ -1049,3 +1051,31 @@ _(Append here: gotchas, deviations from the plan, things the next agent must kno
   - Send SIGINT to Dolphin's **process group** (start it in its own session); the AppImage wraps the real binary.
   - Dumps are 584×480 (native); higher resolution needs `InternalResolutionFrameDumps = True` plus a higher internal resolution (not tested).
   - To keep test windows off the desktop on KDE: `kwin_wayland --virtual --xwayland --exit-with-session <script>`.
+- **2026-12-08 · 6.1** — Dolphin locator, ISO check, own user folder and "Open in Dolphin" (`crates/dolphin/`, stacked on R1).
+  - `locate.rs` follows Slippi Launcher's `findDolphinExecutable`: `<config dir>/Slippi Launcher/playback/`, a
+    `Slippi_Playback*AppImage` (or `*dolphin-emu`) on Linux, `*Dolphin.exe` on Windows, `Slippi Dolphin.app` on macOS.
+    The Launcher's own playback user folder (`~/.config/SlippiPlayback`, `…\playback\User` on Windows) seeds ours
+    once (`Dolphin.ini`, `GFX.ini`), so the user's graphics choices carry over; the owner's machine has none.
+  - The ISO comes from `Settings::iso_path`, else from the Launcher's `Settings` (`isoPath`), **read again on every
+    check**. `iso.rs`: header (plain ISO/GCM, CISO; GCZ accepted unchecked; RVZ/WIA refused: Ishiiruka can't read
+    them), then MD5 against `0e63d4223b01d9aba596259dc155a174` (the owner's ISO matches). Hashes are cached per
+    (path, size, mtime) for the service's lifetime; checks only run while the Dolphin window is open or on Open.
+  - `userdir.rs` keeps `<data dir>/dolphin/user` and writes per-profile keys with `ini.rs` (keeps everything else):
+    `Profile::Watch` (6.1) and `Profile::Dump` (R1's keys, for 6.2). `comm.rs` writes comm files atomically
+    (falls back to a plain write if Windows refuses the rename). `launch.rs` builds `-u <dir> -b -e <iso> -i <comm>`
+    (+ `--cout --output-directory -o` for dumps), starts Dolphin in its own process group, and strips our own
+    AppImage's variables from its environment (Launcher's `sanitizeAppImageEnv`, needed once 8.1 ships an AppImage).
+  - `service.rs` (`svr_dolphin::run`, thread `svc-dolphin`): `DolphinCommand::{Check, Open}` →
+    `DolphinEvent::{Status, Opened, OpenFailed}` (new in `crates/core/src/msg.rs`, additive). Queued Opens collapse to
+    the last one. **For 6.2:** stdout is piped only for dumps; reuse `LaunchSpec` with `dump: Some(..)` and
+    `Profile::Dump`, and keep render Dolphins separate from the watch one.
+  - App: top bar "Dolphin" button → `app/dolphin.rs` window (status of both, Choose… / Use Slippi Launcher's), and
+    "Open in Dolphin" while a replay is shown (pauses the viewer, opens at the frame on screen). A missing or wrong
+    ISO opens the window with a note; once the chosen ISO checks out, the open is retried. Outside `Touches`:
+    `main.rs`, `services/`, `app/`, `library/settings` (`background` made `pub(crate)`), `crates/core/src/msg.rs`.
+  - Checked on Linux with the real playback Dolphin 3.7.0 and the owner's ISO through
+    `cargo run -p svr-dolphin --example open -- <slp> 1000 300 <iso>` in a nested KWin: Dolphin started at frame 1000
+    (in-game timer 7:38 ten seconds later) and the rewrite jumped it back (7:48). The app's button itself was only
+    tested headless (no Xvfb/xdotool on this machine). **Windows not tested** (paths from the Launcher's source).
+  - Screenshots of a nested session: the rootless Xwayland root window is black; grab each window with
+    `ffmpeg -f x11grab -window_id <id>` (ids from `xprop -root _NET_CLIENT_LIST`). ImageMagick here has no X11.
