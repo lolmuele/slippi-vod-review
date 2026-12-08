@@ -2845,6 +2845,12 @@ checksum = "2b2231b7c3057d5e4ad0156fb3dc807d900806020c5ffa3ee6ff2c8c76fb8520"
 [[package]]
 name = "svr-analysis"
 version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "svr-core",
+ "svr-replay",
+]
 
 [[package]]
 name = "svr-core"

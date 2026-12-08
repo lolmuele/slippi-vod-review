@@ -62,7 +62,7 @@ It is written so that independent agents can each pick up one step, finish it, a
 | 3.5 | Presentation mode | 3.4 | todo |
 | 4.1 | Session file format + save/load/autosave | 3.4, 2.6 | todo |
 | 4.2 | Missing-replay relinking + portability hooks | 4.1 | todo |
-| 5.0 | Stats library (port of slippi-js stats: conversions, combos, actions, overall) | 0.4 | todo |
+| 5.0 | Stats library (port of slippi-js stats: conversions, combos, actions, overall) | 0.4 | done |
 | 5.1 | Game event detection library | 5.0 | todo |
 | 5.2 | Event tracks in the timeline + toggles | 5.1, 2.5 | todo |
 | 5.3 | Event navigation + "event → marker" | 5.2, 3.3 | todo |
@@ -133,6 +133,8 @@ but they aren't tested), live spectating of games in progress.
 | 2026-12-08 | "Open in Dolphin" **reuses the Dolphin it started**: later jumps only rewrite the comm file, at least 1.1 s after the last write | A jump takes ~1 s instead of a 2–5 s boot; Dolphin ignores a rewrite within the same second (Slippi Launcher waits for the same reason) |
 | 2026-12-08 | ISO check = **disc header first** (`GALE01` revision 2: required), **MD5 second** (unmodified dump: a warning only, hashed off the UI and service threads) | The header is instant and catches the wrong game or region; a modified 1.02 ISO still plays most replays, as in Slippi Launcher |
 | 2026-12-08 | HQ dump frame mapping: **video frame k = replay frame `startFrame + 1 + k`**; request one frame early and ≥ 4 late, trim, pad ≤ 4 frames at game end | Measured on three ranges by HUD percent and game timer; the last 3–4 frames before a stop are never dumped |
+| 2026-12-08 | Stats (5.0) are a **line-by-line port of slippi-js 9.1.3** over a small owned input (`stats::Game`: the pre/post fields the stats use, extracted once from `svr_replay::Replay`), and serialize to slippi-js's JSON | Same numbers as Slippi Launcher and other tools, checked field by field against slippi-js on every fixture; computers are plain functions, testable with hand-built frames |
+| 2026-12-08 | Replays without a Game End: stats use **every complete frame**, where slippi-js stops at its last "finalized" frame (~8 frames before the end) | Those frames were played; slippi-js's cut-off is a side effect of its live-streaming parser, not a rule about the game |
 | 2026-12-07 | Step backwards with an **exact seek to frame N−1**, never mpv's `frame-back-step` | `frame-back-step` stalled on 6/30 back-steps in R0b; exact seeks were 100 % exact and fast |
 | 2026-12-07 | **Take-over is staged**: research first, then the simplest working approach (savestate / TM CE), then optionally a patched playback Dolphin | Smooth take-over probably needs C++/ASM changes to Slippi; it shouldn't block the rest of the app |
 | 2026-12-07 | Session files reference replays by **path + content hash**, never by path alone | Lets missing replays be relinked, and keeps portable sessions possible later |
@@ -607,11 +609,11 @@ Goal: at frame N of a replay, hand control of port X to a real controller with t
 - **Goal:** the numbers slippi-js `getStats()` gives, in Rust, so 1.4 and 5.1 have them.
 - **Touches:** `crates/analysis/src/stats/`, `tools/slippi-js-reference/` (dev-only Node script)
 - **Do:**
-  - [ ] Port slippi-js's stats computers: stocks, conversions (openings, `openingType`), combos,
+  - [x] Port slippi-js's stats computers: stocks, conversions (openings, `openingType`), combos,
         actions (wavedash, dashdance, L-cancel, techs, ledge grabs, grabs …), inputs, overall.
         Keep slippi-js's names and thresholds so results are comparable. slippi-js is **LGPL-3.0-or-later**: the
         port is a derivative work, so keep its notice in the file headers (fine under the GPL-3.0 planned in 0.1).
-  - [ ] `tools/slippi-js-reference/`: a dev-only Node script that writes slippi-js stats for each
+  - [x] `tools/slippi-js-reference/`: a dev-only Node script that writes slippi-js stats for each
         fixture to JSON; the Rust tests compare against those files (Node isn't needed to build or run the app).
 - **Done when:** every stat matches slippi-js on every fixture (document any deliberate difference).
 
@@ -1172,3 +1174,31 @@ _(Append here: gotchas, deviations from the plan, things the next agent must kno
     tested headless (no Xvfb/xdotool on this machine). **Windows not tested** (paths from the Launcher's source).
   - Screenshots of a nested session: the rootless Xwayland root window is black; grab each window with
     `ffmpeg -f x11grab -window_id <id>` (ids from `xprop -root _NET_CLIENT_LIST`). ImageMagick here has no X11.
+- **2026-12-08 · 5.0** — Stats library: `svr_analysis::stats` (`crates/analysis/src/stats/`).
+  - Use: `stats::compute(&stats::Game::from_replay(&replay))` → `Stats` (stocks, conversions with `opening_type`,
+    combos, action counts, overall with ratios). Serde gives slippi-js's JSON names (camelCase, `"neutral-win"`, …),
+    so it can be cached as JSON (5.1 caches by replay hash). An 8-minute game takes ~10 ms in release (5 ms
+    extracting frames, 4 ms computing): fine on the background thread 1.4/5.1 will use, too slow for the UI thread.
+  - It's a faithful port, quirks included, so numbers match Slippi Launcher: e.g. `conversionCount` counts conversions
+    on *every* other player; `isInControl` excludes jab 1; an end frame of 0 isn't a counter-attack (JS falsiness);
+    a hit is a new move when the attacker's state differs from the one on the frame *before* the last hit; a boost
+    grab takes a dash attack back (`attackCount.dash` can drop); stick thresholds compare the f32 stick values in f64
+    (0.2875f32 < 0.2875). Don't "fix" these without a decision-log row; 5.1 may build its own, saner measures.
+  - 1v1 only for stocks/conversions/combos/actions (slippi-js's `getSinglesPlayerPermutationsFromSettings`);
+    `overall` has every player. Nana is ignored (leader only), as in slippi-js. Target-test/home-run stats
+    (`getStadiumStats`) aren't ported: nothing in the plan needs them.
+  - Tests: `every_stat_matches_slippi_js` compares every field with `test/fixtures/expected/stats/*.json` on the 8
+    fixtures slippi-js reads frame numbers from correctly (all of them except `broken-peppi-panic`, where it reads
+    garbage frame numbers). On replays without a Game End the test cuts the game where slippi-js stopped
+    (`_lastProcessedFrame`, recorded by the script) and uses slippi-js's `lastFrame`; deliberate differences:
+    we use every complete frame (decision log), and our `lastFrame` is the last *complete* frame (slippi-js counts a
+    half-written frame on `broken-corrupt-unknown-event`: 429 vs our 428). Hand-built games cover what the fixtures
+    don't (wavedash/waveland, edge cancels, Game & Watch/Peach ids, trades, kills and stocks).
+  - Regenerate the reference: `cd tools/slippi-js-reference && npm install`, then from the repo root
+    `node tools/slippi-js-reference/stats.mjs test/fixtures/expected/stats test/fixtures/*.slp`.
+  - The fixtures are mostly Jigglypuff and have few techs, edge cancels or command grabs. A larger check against
+    slippi-js on a real library is worth doing on the main machine (no replays on this one): run the script on a
+    folder and compare like the test does.
+  - Outside Touches: `test/fixtures/expected/stats/` (reference output, next to the existing
+    `slippi-js-summary.json`) and a line in `test/fixtures/README.md`. `crates/analysis` now depends on
+    `svr-replay` (for `Game::from_replay`), `svr-core` and `serde`.
