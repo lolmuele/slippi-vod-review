@@ -12,3 +12,4 @@ pub mod iso;
 
 pub mod gx;
 pub mod hsd;
+pub mod stage;

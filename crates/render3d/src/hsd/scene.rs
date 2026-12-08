@@ -227,6 +227,7 @@ impl JointTree {
 }
 
 fn load_spline(a: &Archive, o: u32) -> Result<Spline> {
+    a.bytes(o, SPLINE_SIZE)?;
     let kind = a.u8(o)?;
     let n = a.i16(o + 2)?;
     let floats = |at: Option<u32>, count: i64| -> Result<Vec<f32>> {
@@ -250,6 +251,20 @@ fn load_spline(a: &Archive, o: u32) -> Result<Spline> {
     })
 }
 
+/// Struct sizes: a struct's start is checked to have this many bytes after it before its fields
+/// are read, so offset arithmetic on a start taken from the file can never overflow.
+const JOBJ_SIZE: usize = 0x40;
+const DOBJ_SIZE: usize = 0x10;
+const MOBJ_SIZE: usize = 0x18;
+const TOBJ_SIZE: usize = 0x5c;
+const POBJ_SIZE: usize = 0x18;
+const SPLINE_SIZE: usize = 0x18;
+const IMAGE_SIZE: usize = 0x0c;
+const TLUT_SIZE: usize = 0x0e;
+const TEV_SIZE: usize = 0x20;
+const PE_SIZE: usize = 0x0c;
+const MATERIAL_SIZE: usize = 0x14;
+
 /// Load the joint tree rooted at `off` (and its siblings).
 pub fn load_joint(a: &Archive, off: u32) -> Result<JointTree> {
     // the offsets of every joint reachable without passing through an instance joint
@@ -262,6 +277,7 @@ pub fn load_joint(a: &Archive, off: u32) -> Result<JointTree> {
             if !in_tree.insert(at) {
                 break;
             }
+            a.bytes(at, JOBJ_SIZE)?;
             guard += 1;
             if guard > MAX_LIST || in_tree.len() > MAX_LIST {
                 return malformed("joint tree too large");
@@ -332,6 +348,7 @@ impl Walker<'_> {
             if !self.seen.insert(at) {
                 return malformed("joint tree loops back on itself");
             }
+            a.bytes(at, JOBJ_SIZE)?;
             let flags = a.u32(at + 0x04)?;
             let index = self.joints.len();
             let inv_bind = match a.ptr(at + 0x38)? {
@@ -372,6 +389,7 @@ impl Walker<'_> {
                     if !seen.insert(dob) || seen.len() > MAX_LIST {
                         return malformed("mesh list loops back on itself");
                     }
+                    a.bytes(dob, DOBJ_SIZE)?;
                     let mobj = a.ptr(dob + 0x08)?.map(|m| load_mobj(a, m)).transpose()?;
                     let pobjs = match a.ptr(dob + 0x0c)? {
                         Some(p) => load_pobjs(a, p)?,
@@ -430,6 +448,7 @@ impl Walker<'_> {
 }
 
 pub fn load_image(a: &Archive, img: u32) -> Result<Image> {
+    a.bytes(img, IMAGE_SIZE)?;
     let has = (img as usize).saturating_add(0x18) <= a.len();
     Ok(Image {
         offset: img,
@@ -444,6 +463,7 @@ pub fn load_image(a: &Archive, img: u32) -> Result<Image> {
 }
 
 pub fn load_tlut(a: &Archive, tl: u32) -> Result<Tlut> {
+    a.bytes(tl, TLUT_SIZE)?;
     Ok(Tlut {
         offset: tl,
         data_off: a.u32(tl)?,
@@ -453,6 +473,7 @@ pub fn load_tlut(a: &Archive, tl: u32) -> Result<Tlut> {
 }
 
 fn load_tev(a: &Archive, o: u32) -> Result<Option<TevDesc>> {
+    a.bytes(o, TEV_SIZE)?;
     let active = a.u32(o + 0x1c)?;
     if active & 0xc000_0000 == 0 {
         return Ok(None);
@@ -478,6 +499,7 @@ fn load_tev(a: &Archive, o: u32) -> Result<Option<TevDesc>> {
 }
 
 pub fn load_mobj(a: &Archive, o: u32) -> Result<MObj> {
+    a.bytes(o, MOBJ_SIZE)?;
     let mut tobjs = Vec::new();
     let mut t = a.ptr(o + 0x08)?;
     let mut seen = HashSet::new();
@@ -485,6 +507,7 @@ pub fn load_mobj(a: &Archive, o: u32) -> Result<MObj> {
         if !seen.insert(at) || seen.len() > 64 {
             return malformed("texture list loops back on itself");
         }
+        a.bytes(at, TOBJ_SIZE)?;
         t = a.ptr(at + 0x04)?;
         let Some(img) = a.ptr(at + 0x4c)? else { continue };
         let lod = match a.ptr(at + 0x54)? {
@@ -514,8 +537,12 @@ pub fn load_mobj(a: &Archive, o: u32) -> Result<MObj> {
         });
     }
     let mat = a.ptr(o + 0x0c)?;
+    if let Some(m) = mat {
+        a.bytes(m, MATERIAL_SIZE)?;
+    }
     let pe = match a.ptr(o + 0x14)? {
         Some(p) => {
+            a.bytes(p, PE_SIZE)?;
             let b = |i: u32| a.u8(p + i);
             Some(PeDesc {
                 flags: b(0)?,
@@ -557,6 +584,7 @@ pub fn load_pobjs(a: &Archive, first: u32) -> Result<Vec<PObj>> {
         if !seen.insert(at) || seen.len() > MAX_LIST {
             return malformed("primitive list loops back on itself");
         }
+        a.bytes(at, POBJ_SIZE)?;
         o = a.ptr(at + 0x04)?;
         let Some(al) = a.ptr(at + 0x08)? else { continue };
         let mut attrs = Vec::new();
@@ -569,6 +597,7 @@ pub fn load_pobjs(a: &Archive, first: u32) -> Result<Vec<PObj>> {
             if attrs.len() >= 32 {
                 return malformed("vertex descriptor list without an end");
             }
+            a.bytes(p, 0x18)?;
             attrs.push(VtxAttr {
                 attr,
                 kind: a.u32(p + 0x04)?,
@@ -621,4 +650,245 @@ pub fn load_pobjs(a: &Archive, first: u32) -> Result<Vec<PObj>> {
         });
     }
     Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::gx::dlist::decode_pobj;
+    use crate::hsd::archive::tests::Builder;
+
+    /// A small model: a root joint (an inverse bind matrix, a mesh with a textured material and
+    /// a PE desc, one triangle) with a child joint (a skinned mesh) and a sibling.
+    fn model() -> (Builder, u32) {
+        let mut b = Builder::default();
+        let root = b.alloc(JOBJ_SIZE);
+        let child = b.alloc(JOBJ_SIZE);
+        let sibling = b.alloc(JOBJ_SIZE);
+        for j in [root, child, sibling] {
+            for k in 0..3 {
+                b.put_f32(j + 0x20 + k * 4, 1.0);
+            }
+        }
+        b.put_f32(root + 0x2c, 5.0);
+        b.put_ptr(root + 0x08, child);
+        b.put_ptr(root + 0x0c, sibling);
+        let ib = b.alloc(48);
+        for k in [0, 5, 10] {
+            b.put_f32(ib + k * 4, 1.0);
+        }
+        b.put_ptr(root + 0x38, ib);
+
+        // the root's mesh: material, texture, image, PE, one triangle of s16 positions
+        let dobj = b.alloc(DOBJ_SIZE);
+        b.put_ptr(root + 0x10, dobj);
+        let mobj = b.alloc(MOBJ_SIZE);
+        b.put_ptr(dobj + 0x08, mobj);
+        b.put_u32(mobj + 0x04, 0x4);
+        let mat = b.alloc(MATERIAL_SIZE);
+        b.put_bytes(mat, &[10, 20, 30, 255, 200, 200, 200, 255, 255, 255, 255, 255]);
+        b.put_f32(mat + 0x0c, 1.0);
+        b.put_ptr(mobj + 0x0c, mat);
+        let pe = b.alloc(PE_SIZE);
+        b.put_bytes(pe, &[0, 0, 0, 0, 1, 4, 5, 0, 3, 7, 0, 7]);
+        b.put_ptr(mobj + 0x14, pe);
+        let tobj = b.alloc(TOBJ_SIZE);
+        b.put_ptr(mobj + 0x08, tobj);
+        let img = b.alloc(0x18);
+        let pixels = b.alloc(32);
+        b.put_u32(img, pixels);
+        b.put_u16(img + 4, 4);
+        b.put_u16(img + 6, 4);
+        b.put_u32(img + 8, 1);
+        b.put_ptr(tobj + 0x4c, img);
+        let pobj = b.alloc(POBJ_SIZE);
+        b.put_ptr(dobj + 0x0c, pobj);
+        let pos = b.alloc(18);
+        for (i, v) in [0i16, 0, 0, 16, 0, 0, 0, 16, 0].iter().enumerate() {
+            b.put_u16(pos + i as u32 * 2, *v as u16);
+        }
+        let attrs = b.alloc(0x18 * 2);
+        b.put_u32(attrs, 9); // POS
+        b.put_u32(attrs + 0x04, 2); // index8
+        b.put_u32(attrs + 0x08, 1); // xyz
+        b.put_u32(attrs + 0x0c, 3); // s16
+        b.put_bytes(attrs + 0x10, &[4]);
+        b.put_u16(attrs + 0x12, 6);
+        b.put_u32(attrs + 0x14, pos);
+        b.put_u32(attrs + 0x18, 0xff);
+        b.put_ptr(pobj + 0x08, attrs);
+        let dl = b.alloc(32);
+        b.put_bytes(dl, &[0x90, 0, 3, 0, 1, 2]);
+        b.put_u16(pobj + 0x0e, 1);
+        b.put_u32(pobj + 0x10, dl);
+
+        // the child's mesh: skinned to the root and the child, half each
+        let dobj2 = b.alloc(DOBJ_SIZE);
+        b.put_ptr(child + 0x10, dobj2);
+        let pobj2 = b.alloc(POBJ_SIZE);
+        b.put_ptr(dobj2 + 0x0c, pobj2);
+        b.put_ptr(pobj2 + 0x08, attrs);
+        b.put_u16(pobj2 + 0x0c, 0x2000);
+        b.put_u16(pobj2 + 0x0e, 1);
+        b.put_u32(pobj2 + 0x10, dl);
+        let envs = b.alloc(8);
+        let env = b.alloc(24);
+        b.put_ptr(envs, env);
+        b.put_ptr(env, root);
+        b.put_f32(env + 4, 0.5);
+        b.put_ptr(env + 8, child);
+        b.put_f32(env + 12, 0.5);
+        b.put_ptr(pobj2 + 0x14, envs);
+        (b, root)
+    }
+
+    #[test]
+    fn loads_a_small_model() {
+        let (b, root) = model();
+        let a = Archive::parse(&b.build()).unwrap();
+        let t = load_joint(&a, root).unwrap();
+        assert_eq!(t.joints.len(), 3);
+        assert_eq!(t.joints[0].children, vec![1]);
+        assert_eq!(t.joints[1].parent, Some(0));
+        assert_eq!(t.joints[2].parent, None);
+        assert_eq!(t.joints[0].trans, [5.0, 0.0, 0.0]);
+        assert!(t.joints[0].inv_bind.is_some());
+        assert_eq!(t.dobjs.len(), 2);
+        let m = t.dobjs[0].mobj.as_ref().unwrap();
+        assert_eq!(m.tobjs.len(), 1);
+        assert_eq!((m.tobjs[0].image.width, m.tobjs[0].image.format), (4, 1));
+        assert_eq!(m.pe.unwrap().kind, 1);
+        assert_eq!(t.dobjs[1].joint, 1);
+        let p = &t.dobjs[1].pobjs[0];
+        assert_eq!(p.kind, PObjKind::Envelope);
+        assert_eq!(p.envelopes, vec![vec![(root, 0.5), (t.joints[1].offset, 0.5)]]);
+        let mesh = decode_pobj(&a, &t.dobjs[0].pobjs[0]).unwrap();
+        assert_eq!(mesh.indices, vec![0, 1, 2]);
+        assert_eq!(&mesh.pos[3..6], &[1.0, 0.0, 0.0]);
+    }
+
+    #[test]
+    fn loops_and_bad_offsets_are_errors() {
+        let (mut b, root) = model();
+        b.put_ptr(root + 0x0c, root); // the root is its own sibling
+        let a = Archive::parse(&b.build()).unwrap();
+        assert!(load_joint(&a, root).is_err());
+        let a = Archive::parse(&model().0.build()).unwrap();
+        for off in [u32::MAX, u32::MAX - 3, a.len() as u32, a.len() as u32 - 4] {
+            assert!(load_joint(&a, off).is_err());
+            assert!(load_mobj(&a, off).is_err());
+            assert!(load_pobjs(&a, off).is_err());
+            assert!(load_image(&a, off).is_err());
+            assert!(load_tlut(&a, off).is_err());
+        }
+    }
+
+    /// Load and decode everything reachable; the result doesn't matter, only that it returns.
+    fn load_all(a: &Archive, root: u32) {
+        if let Ok(t) = load_joint(a, root) {
+            for d in &t.dobjs {
+                for p in &d.pobjs {
+                    let _ = decode_pobj(a, p);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn truncated_models_never_panic() {
+        let (b, root) = model();
+        for n in 0..b.data.len() {
+            let cut = Builder {
+                data: b.data[..n].to_vec(),
+                reloc: b.reloc.clone(),
+                publics: Vec::new(),
+            };
+            if let Ok(a) = Archive::parse(&cut.build()) {
+                assert!(load_joint(&a, root).is_err() || n >= root as usize + JOBJ_SIZE);
+                load_all(&a, root);
+            }
+        }
+    }
+
+    /// A small xorshift, so the "random" damage is the same on every run.
+    struct Rng(u64);
+    impl Rng {
+        fn next(&mut self) -> u64 {
+            self.0 ^= self.0 << 13;
+            self.0 ^= self.0 >> 7;
+            self.0 ^= self.0 << 17;
+            self.0
+        }
+        fn below(&mut self, n: usize) -> usize {
+            (self.next() % n as u64) as usize
+        }
+    }
+
+    #[test]
+    fn damaged_models_never_panic() {
+        let (b, root) = model();
+        let mut rng = Rng(0x9e37_79b9_7f4a_7c15);
+        for _ in 0..3000 {
+            let mut d = Builder {
+                data: b.data.clone(),
+                reloc: b.reloc.clone(),
+                publics: Vec::new(),
+            };
+            for _ in 0..1 + rng.below(8) {
+                let at = rng.below(d.data.len());
+                let v = match rng.below(4) {
+                    0 => 0xff,
+                    1 => 0,
+                    2 => rng.next() as u8,
+                    _ => d.data[at] ^ (1 << rng.below(8)),
+                };
+                d.data[at] = v;
+            }
+            // and now and then a word made a pointer, or a pointer's value replaced
+            if rng.below(3) == 0 {
+                let at = (rng.below(d.data.len() / 4) * 4) as u32;
+                d.reloc.push(at);
+            }
+            if rng.below(3) == 0 {
+                let r = d.reloc[rng.below(d.reloc.len())];
+                let v = match rng.below(3) {
+                    0 => u32::MAX - rng.below(64) as u32,
+                    1 => (rng.below(d.data.len() / 4) * 4) as u32,
+                    _ => rng.next() as u32,
+                };
+                d.put_u32(r, v);
+            }
+            if let Ok(a) = Archive::parse(&d.build()) {
+                load_all(&a, root);
+            }
+        }
+    }
+
+    #[test]
+    fn random_bytes_never_panic() {
+        let mut rng = Rng(0x0123_4567_89ab_cdef);
+        for _ in 0..300 {
+            let len = 4 + rng.below(1024) * 4;
+            let data: Vec<u8> = (0..len).map(|_| rng.next() as u8).collect();
+            // most words pointers, so the walk goes somewhere
+            let reloc = (0..len as u32 / 4)
+                .map(|i| i * 4)
+                .filter(|_| rng.below(4) != 0)
+                .collect();
+            // pointers kept inside the block, or the walk ends at once
+            let mut b = Builder {
+                data,
+                reloc,
+                publics: Vec::new(),
+            };
+            for r in b.reloc.clone() {
+                let v = (rng.below(len / 4) * 4) as u32;
+                b.put_u32(r, v);
+            }
+            let a = Archive::parse(&b.build()).unwrap();
+            for _ in 0..8 {
+                load_all(&a, (rng.below(len / 4) * 4) as u32);
+            }
+        }
+    }
 }

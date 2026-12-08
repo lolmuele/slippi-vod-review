@@ -150,6 +150,8 @@ but they aren't tested), live spectating of games in progress.
 | 2026-12-08 | Take-over 7.1 ships **none of `tm_replay`'s game-derived blobs** (R3 §4 option b): the function tables are generated from the user's ISO at first use (the crate's `extract_fn_table`), and the 54 KB match-init savestate has to come from the user's machine too, or 7.1 waits. Provisional: the owner was asked on PR #23 and may choose (a), using the crate as it is | Follows the R2 row above (no game data in the repo or installer). Switching to (a) later only removes work; shipping the blobs first couldn't be undone for copies already given out |
 | 2026-12-08 | **Port melee-3d-viewer's 3D renderer to Rust** (step 6.6, `crates/render3d/`), reversing "Don't port the 3D renderer" | The owner wants a live, scrubbable 3D view inside the app, which neither a browser (against R0b) nor offline rendering (6.5) gives. Port only from melee-3d-viewer (MIT, incl. code under noclip's MIT notice) and HSDLib (MIT); never from the decompilation or decomp-generated tables (`item-animations.generated.ts`, `public/gx/`); no game data in the repo, files are read from the user's ISO at run time. R2 found that melee-3d-viewer's behaviour was itself written from the decompilation, so the port carries that grey zone into the repo; the owner accepted this |
 | 2026-12-08 | 3D: file parsing and animation in **`svr-render3d`** (`#![forbid(unsafe_code)]`, no GL); the GL drawing in a second package **`svr-render3d-gl`** at `crates/render3d/gl/` (listed in the workspace members), the only place with `unsafe` (glow's API is all `unsafe fn`) | Everything that reads untrusted file data stays unsafe-free, as AGENTS.md asks; a crate-level `forbid` can't be relaxed for one module |
+| 2026-12-08 | 3D **camera is our own**: a simple camera that frames the stage's models; melee-3d-viewer's `camera.ts` and its math helpers (`gxmath.ts`, `fx/gamemath.ts`) are not ported | Those files describe themselves as written from the decompilation; a framing camera needs none of it |
+| 2026-12-08 | 3D **maths in plain `f32`** (`glam`), not GameCube bit-exact floating point (no fused multiply-add emulation, Gekko estimate tables or the game's `sinf`) | A viewer needs the right picture, not the game's last bits; the bit-exact helpers are decomp-derived |
 
 ---
 
@@ -744,7 +746,7 @@ Goal: at frame N of a replay, hand control of port X to a real controller with t
 - **Touches:** `crates/render3d/` (new: `svr-render3d` + `svr-render3d-gl`), later a minimal viewer source hookup in `crates/app/src/viewer/sources/`
 - **Do (port from melee-3d-viewer at `d58321c`, MIT; HSDLib, MIT; never the decomp; see the decision log):**
   - [x] ISO reader: disc header + FST, validate NTSC 1.02 (`GALE01` rev 2), list/extract files or read them straight from the ISO.
-  - [ ] HSD archive (`.dat`) reader: header, relocations, root/reference nodes; JObj/DObj/MObj/TObj/PObj; GX display lists → triangles.
+  - [x] HSD archive (`.dat`) reader: header, relocations, root/reference nodes; JObj/DObj/MObj/TObj/PObj; GX display lists → triangles.
   - [ ] Static stage render in bind pose with glow inside an `egui::PaintCallback` (dev example), stage camera.
   - [ ] Textures: I4, I8, IA4, IA8, RGB565, RGB5A3, RGBA8, CMPR, C4/C8/C14X2 with palettes.
   - [ ] Fighter model in bind pose (envelope / single-bind skinning at rest).
@@ -1327,7 +1329,7 @@ _(Append here: gotchas, deviations from the plan, things the next agent must kno
     don't read files whole for extraction), `GameFiles` (ISO or extracted folder; `GameFiles::from_env()` reads
     `SVR_MELEE_ISO`). Checked on the owner's ISO: 1,209 files (the R2 Python script reported 1,001 because it flattens
     folders); every root file byte-identical to the Python extraction. `examples/extract_iso.rs` lists/extracts.
-  - **Half-done (milestone 2), compiles and unit-tested on synthetic archives, NOT yet run on a real `.dat`:**
+  - **Milestone 2 (done, see the next entry):**
     `hsd/archive.rs` (header, relocations, publics/externs, bounds-checked reads, `ptr` = pointer only if relocated),
     `hsd/scene.rs` (JObj tree with instance copies and splines, DObj, MObj, TObj, Image, Tlut, TEV/PE descs, PObj with
     vertex descriptors and envelopes; loop and depth guards), `gx/dlist.rs` (`decode_pobj`: GX display list → triangles,
@@ -1345,3 +1347,13 @@ _(Append here: gotchas, deviations from the plan, things the next agent must kno
     anything from the decomp; `fx/gamemath.ts` and `camera.ts` describe themselves as written from the decomp, so keep
     the camera our own (a static fit of the stage's camera range is enough for now).
   - `THIRD_PARTY_NOTICES` in `crates/render3d/` holds melee-3d-viewer's, noclip's and HSDLib's MIT notices.
+- **2026-12-08 · 6.6 milestone 2 (done)** — the readers run on real stage files.
+  - `stage.rs`: `StageFile::parse` reads `grGroundParam` +0 (scale) and every `map_head` part (+0x08 array, +0x0c
+    count, 0x34 bytes an entry, +0 root JObj). Which parts a match shows is the stage's code (melee-3d-viewer's
+    `STAGES` table is written from the decomp), so it is **not** ported: all parts are loaded and the caller picks.
+  - Real files: `stage::tests::real_stages_when_available` loads GrIz, GrPs, GrSt, GrOp, GrNBa, GrNLa and decodes every
+    mesh (0 errors; GrIz 197 meshes / 9.8k triangles; GrOp is genuinely low-poly, 362). It passes with a skip note when
+    `SVR_MELEE_ISO` is unset. `examples/dump_dat.rs` prints per-part counts for any stage file.
+  - Every struct start taken from the file is checked to have the struct's size after it (`*_SIZE` in `scene.rs`), so
+    offset arithmetic can't overflow. Fuzz-style tests: `hsd::scene::tests::{truncated_models_never_panic,
+    damaged_models_never_panic, random_bytes_never_panic, loops_and_bad_offsets_are_errors}`.
