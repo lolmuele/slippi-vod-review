@@ -5,11 +5,13 @@
 //! on the right holds the replay info, display options, and later markers, layers and events.
 //! In fullscreen only the viewport and the controls below it are shown.
 //!
-//! Mouse: click the view to play/pause, double-click it for fullscreen. Keys until the
-//! keybinding system (2.4): Space, `,` / `.`, Esc leaves fullscreen.
+//! Mouse: click the view to play/pause, double-click it for fullscreen. Keys come from the
+//! keybinding system (`app::keybinds`) as commands, which map onto the same
+//! [`TransportAction`]s as the buttons.
 
 pub mod transport;
 
+use crate::app::keybinds::{CommandId, Keymap};
 use crate::viewer::playback::PlaybackController;
 use crate::viewer::sources::twod::camera::CameraMode;
 use crate::viewer::sources::twod::paint::port_color;
@@ -84,8 +86,9 @@ impl ViewerTab {
         }
     }
 
-    /// Draw the tab into `ui` (all of it) and advance playback.
-    pub fn show(&mut self, ui: &mut Ui) {
+    /// Draw the tab into `ui` (all of it) and advance playback. `commands` are this frame's
+    /// keyboard commands (the app takes them from the input); `keys` labels the tooltips.
+    pub fn show(&mut self, ui: &mut Ui, keys: &Keymap, commands: &[CommandId]) {
         let ctx = ui.ctx().clone();
         if self.source.poll()
             && let Some((first, last)) = self.source.frame_range()
@@ -97,7 +100,10 @@ impl ViewerTab {
             self.playback = Some(pb);
         }
         let fullscreen = Self::is_fullscreen(&ctx);
-        let mut actions = self.keys(&ctx, fullscreen);
+        let mut actions: Vec<_> = commands
+            .iter()
+            .filter_map(|&c| transport::for_command(c))
+            .collect();
 
         if !fullscreen {
             let side = egui::Panel::right(self.id.with("side"))
@@ -126,7 +132,7 @@ impl ViewerTab {
                     format!("Incomplete replay: {d}. It plays up to that point."),
                 );
             }
-            actions.extend(transport::bar(ui, self.id, state.as_ref()));
+            actions.extend(transport::bar(ui, self.id, state.as_ref(), keys));
             // The timeline (2.5) goes here.
             actions.extend(transport::scrubber(ui, self.id, state.as_ref()));
             ui.add_space(2.0);
@@ -163,29 +169,6 @@ impl ViewerTab {
             self.run(&ctx, clicks);
             ctx.request_repaint();
         }
-    }
-
-    /// Keys until the keybinding system (2.4) takes over.
-    fn keys(&self, ctx: &egui::Context, fullscreen: bool) -> Vec<TransportAction> {
-        if ctx.egui_wants_keyboard_input() {
-            return Vec::new();
-        }
-        ctx.input(|i| {
-            let mut a = Vec::new();
-            if i.key_pressed(egui::Key::Space) {
-                a.push(TransportAction::TogglePlay);
-            }
-            if i.key_pressed(egui::Key::Comma) {
-                a.push(TransportAction::StepBack);
-            }
-            if i.key_pressed(egui::Key::Period) {
-                a.push(TransportAction::StepForward);
-            }
-            if fullscreen && i.key_pressed(egui::Key::Escape) {
-                a.push(TransportAction::LeaveFullscreen);
-            }
-            a
-        })
     }
 
     fn run(&mut self, ctx: &egui::Context, actions: Vec<TransportAction>) {
@@ -315,9 +298,10 @@ fn side_panel(ui: &mut Ui, source: &mut TwoDSource) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::app::keybinds::{self, KeyContext};
     use eframe::egui::{Event, Modifiers, PointerButton, Pos2, RawInput, Rect, ViewportCommand, vec2};
     use std::time::{Duration, Instant};
-    use svr_core::consts::SKIP_LARGE;
+    use svr_core::consts::{SKIP_LARGE, SKIP_SMALL};
 
     fn fixture(name: &str) -> PathBuf {
         PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -365,18 +349,24 @@ mod tests {
 
         fn frame(&mut self, events: Vec<Event>) {
             self.time += 1.0 / 60.0;
-            let mut input = RawInput {
+            let mut raw = RawInput {
                 time: Some(self.time),
                 screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1280.0, 800.0))),
                 events,
                 ..Default::default()
             };
-            input
-                .viewports
+            raw.viewports
                 .entry(egui::ViewportId::ROOT)
                 .or_default()
                 .fullscreen = Some(self.fullscreen);
-            let mut out = self.ctx.run_ui(input, |ui| self.tab.show(ui));
+            let keys = Keymap::defaults();
+            let viewer = KeyContext {
+                viewer: true,
+                draw_mode: false,
+            };
+            // What the app does each frame: take the keys, give the tab its commands.
+            let commands = keybinds::take_commands(&self.ctx, &keys, viewer, &mut raw);
+            let mut out = self.ctx.run_ui(raw, |ui| self.tab.show(ui, &keys, &commands));
             out.textures_delta.clear();
             for v in out.viewport_output.into_values() {
                 for c in v.commands {
@@ -496,37 +486,94 @@ mod tests {
         h.frame(vec![button(true), button(false)]);
         assert!(h.fullscreen);
         assert!(!h.playing(), "a double-click leaves playback as it was");
-        h.frame(vec![Event::Key {
-            key: egui::Key::Escape,
-            physical_key: None,
-            pressed: true,
-            repeat: false,
-            modifiers: Modifiers::NONE,
-        }]);
+        h.frame(vec![key(egui::Key::Escape, Modifiers::NONE)]);
         assert!(!h.fullscreen, "Esc leaves fullscreen");
+        h.frame(vec![key(egui::Key::F, Modifiers::NONE)]);
+        assert!(h.fullscreen, "F toggles fullscreen");
+        h.frame(vec![key(egui::Key::F, Modifiers::NONE)]);
+        assert!(!h.fullscreen);
     }
 
-    #[test]
-    fn keys_and_speed() {
-        let mut h = Harness::new(fixture("ko-ps-roy-puff-v3.19.1.slp"));
-        let key = |key| Event::Key {
+    fn key(key: egui::Key, modifiers: Modifiers) -> Event {
+        Event::Key {
             key,
             physical_key: None,
             pressed: true,
             repeat: false,
-            modifiers: Modifiers::NONE,
-        };
-        h.frame(vec![key(egui::Key::Period)]);
-        h.frame(vec![key(egui::Key::Period)]);
+            modifiers,
+        }
+    }
+
+    /// Every default viewer key that is built does what the plan's table says.
+    #[test]
+    fn default_keys_drive_playback() {
+        let mut h = Harness::new(fixture("ko-ps-roy-puff-v3.19.1.slp"));
+        let none = Modifiers::NONE;
+        h.frame(vec![key(egui::Key::Period, none)]);
+        h.frame(vec![key(egui::Key::Period, none)]);
         assert_eq!(h.frame_no(), -121);
-        h.frame(vec![key(egui::Key::Comma)]);
+        h.frame(vec![key(egui::Key::Comma, none)]);
         assert_eq!(h.frame_no(), -122);
-        h.frame(vec![key(egui::Key::Space)]);
+        h.frame(vec![key(egui::Key::ArrowRight, none)]);
+        assert_eq!(h.frame_no(), -122 + SKIP_LARGE);
+        h.frame(vec![key(egui::Key::ArrowLeft, Modifiers::SHIFT)]);
+        assert_eq!(h.frame_no(), -122 + SKIP_LARGE - SKIP_SMALL);
+        h.frame(vec![key(egui::Key::ArrowRight, Modifiers::SHIFT)]);
+        h.frame(vec![key(egui::Key::ArrowRight, Modifiers::SHIFT)]);
+        assert_eq!(h.frame_no(), -122 + SKIP_LARGE + SKIP_SMALL);
+        h.frame(vec![key(egui::Key::ArrowLeft, none)]);
+        assert_eq!(h.frame_no(), -122 + SKIP_SMALL);
+
+        let speed = |h: &Harness| h.tab.playback.as_ref().unwrap().speed();
+        h.frame(vec![key(egui::Key::OpenBracket, none)]);
+        h.frame(vec![key(egui::Key::OpenBracket, none)]);
+        assert_eq!(speed(&h), 0.5);
+        h.frame(vec![key(egui::Key::CloseBracket, none)]);
+        assert_eq!(speed(&h), 0.75);
+        h.frame(vec![key(egui::Key::Backslash, none)]);
+        assert_eq!(speed(&h), 1.0);
+
+        h.frame(vec![key(egui::Key::Space, none)]);
         assert!(h.playing());
+        // Holding Space doesn't toggle again and again.
+        h.frame(vec![Event::Key {
+            key: egui::Key::Space,
+            physical_key: None,
+            pressed: true,
+            repeat: true,
+            modifiers: none,
+        }]);
+        assert!(h.playing());
+        h.frame(vec![key(egui::Key::Space, none)]);
+        assert!(!h.playing());
         h.tab.run(&h.ctx.clone(), vec![TransportAction::SetSpeed(0.5)]);
-        assert_eq!(h.tab.playback.as_ref().unwrap().speed(), 0.5);
+        assert_eq!(speed(&h), 0.5);
+        h.frame(vec![key(egui::Key::Space, none)]);
         h.tab.pause();
         assert!(!h.playing());
+    }
+
+    /// Space toggles once while a button has keyboard focus (after Tab): the key goes to the
+    /// command, not also to the focused button. The arrow keys don't move focus either.
+    #[test]
+    fn keys_are_not_also_given_to_the_focused_button() {
+        let mut h = Harness::new(fixture("ko-ps-roy-puff-v3.19.1.slp"));
+        let play = transport::button_id(h.tab.id, TransportAction::TogglePlay);
+        h.ctx.memory_mut(|m| m.request_focus(play));
+        h.frame(Vec::new());
+        assert!(h.ctx.memory(|m| m.has_focus(play)));
+        h.frame(vec![key(egui::Key::Space, Modifiers::NONE)]);
+        assert!(h.playing());
+        h.frame(vec![key(egui::Key::ArrowRight, Modifiers::NONE)]);
+        assert!(
+            h.ctx.memory(|m| m.has_focus(play)),
+            "→ skipped instead of moving focus"
+        );
+        h.frame(vec![key(egui::Key::Enter, Modifiers::NONE)]);
+        assert!(
+            !h.playing(),
+            "Enter isn't a shortcut, so the focused button still gets it"
+        );
     }
 
     #[test]
@@ -537,7 +584,7 @@ mod tests {
         while tab.error().is_none() {
             assert!(start.elapsed() < Duration::from_secs(10));
             std::thread::sleep(Duration::from_millis(5));
-            let mut out = ctx.run_ui(RawInput::default(), |ui| tab.show(ui));
+            let mut out = ctx.run_ui(RawInput::default(), |ui| tab.show(ui, &Keymap::defaults(), &[]));
             out.textures_delta.clear();
         }
         assert!(tab.playback.is_none());
@@ -552,7 +599,7 @@ mod tests {
         while tab.shown_frame() != Some(500) {
             assert!(start.elapsed() < Duration::from_secs(30));
             std::thread::sleep(Duration::from_millis(5));
-            let mut out = ctx.run_ui(RawInput::default(), |ui| tab.show(ui));
+            let mut out = ctx.run_ui(RawInput::default(), |ui| tab.show(ui, &Keymap::defaults(), &[]));
             out.textures_delta.clear();
         }
     }

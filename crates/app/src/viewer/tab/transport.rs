@@ -2,14 +2,15 @@
 //! and the side-panel and fullscreen toggles.
 //!
 //! Widgets only report [`TransportAction`]s; [`apply`] turns them into playback commands, so
-//! buttons, the viewport and (in 2.4) keybindings all go through the same code.
+//! buttons, the viewport and keybindings ([`for_command`]) all go through the same code.
 
+use crate::app::keybinds::{CommandId, Keymap};
 use crate::viewer::playback::{Clock, PlaybackController};
 use eframe::egui::{
     self, Align, Color32, FontId, Id, Layout, Pos2, Rect, Response, Sense, Shape, Stroke, Ui, pos2, vec2,
 };
 use svr_core::Frame;
-use svr_core::consts::{SKIP_LARGE, SPEED_PRESETS, format_frame_time};
+use svr_core::consts::{SKIP_LARGE, SKIP_SMALL, SPEED_PRESETS, format_frame_time};
 
 /// Something the user asked the viewer to do.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -23,6 +24,13 @@ pub enum TransportAction {
     StepForward,
     /// +10 s (keeps playing).
     SkipForward,
+    /// −1 s (keeps playing).
+    NudgeBack,
+    /// +1 s (keeps playing).
+    NudgeForward,
+    /// The next slower / faster speed preset.
+    Slower,
+    Faster,
     SetSpeed(f32),
     Seek(Frame),
     ToggleSidePanel,
@@ -40,11 +48,45 @@ pub fn apply<C: Clock>(pb: &mut PlaybackController<C>, action: TransportAction) 
         TogglePlay => pb.toggle(),
         StepForward => pb.step(1),
         SkipForward => pb.seek(pb.frame().saturating_add(SKIP_LARGE)),
+        NudgeBack => pb.seek(pb.frame().saturating_sub(SKIP_SMALL)),
+        NudgeForward => pb.seek(pb.frame().saturating_add(SKIP_SMALL)),
+        Slower => pb.slower(),
+        Faster => pb.faster(),
         SetSpeed(s) => pb.set_speed(s),
         Seek(f) => pb.seek(f),
         ToggleSidePanel | ToggleFullscreen | LeaveFullscreen => return false,
     }
     true
+}
+
+/// The viewer action a keyboard command stands for (`None`: not a viewer command, or not
+/// built yet). `Back` (Esc) leaves fullscreen; later also draw and presentation mode.
+pub fn for_command(cmd: CommandId) -> Option<TransportAction> {
+    use TransportAction::*;
+    Some(match cmd {
+        CommandId::TogglePlay => TogglePlay,
+        CommandId::SkipBack => SkipBack,
+        CommandId::SkipForward => SkipForward,
+        CommandId::NudgeBack => NudgeBack,
+        CommandId::NudgeForward => NudgeForward,
+        CommandId::StepBack => StepBack,
+        CommandId::StepForward => StepForward,
+        CommandId::Slower => Slower,
+        CommandId::Faster => Faster,
+        CommandId::NormalSpeed => SetSpeed(1.0),
+        CommandId::Fullscreen => ToggleFullscreen,
+        CommandId::SidePanel => ToggleSidePanel,
+        CommandId::Back => LeaveFullscreen,
+        _ => return None,
+    })
+}
+
+/// A button's tooltip with its current key, if it has one: "Pause (Space)".
+fn tip(keys: &Keymap, text: &str, cmd: CommandId) -> String {
+    match keys.label(cmd) {
+        Some(k) => format!("{text} ({k})"),
+        None => text.to_string(),
+    }
 }
 
 /// `1×`, `0.25×`: speeds as shown in the dropdown.
@@ -70,7 +112,7 @@ pub struct BarState {
 
 /// Draw the bar and return what was clicked. With `state == None` (replay still loading or
 /// unreadable) the playback controls are disabled.
-pub fn bar(ui: &mut Ui, tab: Id, state: Option<&BarState>) -> Vec<TransportAction> {
+pub fn bar(ui: &mut Ui, tab: Id, state: Option<&BarState>, keys: &Keymap) -> Vec<TransportAction> {
     let mut actions = Vec::new();
     let s = state.unwrap_or(&BarState {
         frame: svr_core::consts::FIRST_FRAME,
@@ -86,7 +128,7 @@ pub fn bar(ui: &mut Ui, tab: Id, state: Option<&BarState>) -> Vec<TransportActio
         ui.spacing_mut().item_spacing.x = 4.0;
         ui.add_enabled_ui(ready, |ui| {
             use TransportAction::*;
-            let mut button = |ui: &mut Ui, action, icon, text: Option<&str>, tip: &str| {
+            let mut button = |ui: &mut Ui, action, icon, text: Option<&str>, tip: String| {
                 if icon_button(ui, button_id(tab, action), icon, text)
                     .on_hover_text(tip)
                     .clicked()
@@ -94,21 +136,40 @@ pub fn bar(ui: &mut Ui, tab: Id, state: Option<&BarState>) -> Vec<TransportActio
                     actions.push(action);
                 }
             };
-            button(ui, SkipBack, Icon::SkipBack, Some("10 s"), "Back 10 seconds");
-            button(ui, StepBack, Icon::StepBack, None, "Previous frame (,)");
-            let (icon, tip) = if s.playing {
-                (Icon::Pause, "Pause (Space)")
+            let t = |text, cmd| tip(keys, text, cmd);
+            button(
+                ui,
+                SkipBack,
+                Icon::SkipBack,
+                Some("10 s"),
+                t("Back 10 seconds", CommandId::SkipBack),
+            );
+            button(
+                ui,
+                StepBack,
+                Icon::StepBack,
+                None,
+                t("Previous frame", CommandId::StepBack),
+            );
+            let (icon, text) = if s.playing {
+                (Icon::Pause, "Pause")
             } else {
-                (Icon::Play, "Play (Space)")
+                (Icon::Play, "Play")
             };
-            button(ui, TogglePlay, icon, None, tip);
-            button(ui, StepForward, Icon::StepForward, None, "Next frame (.)");
+            button(ui, TogglePlay, icon, None, t(text, CommandId::TogglePlay));
+            button(
+                ui,
+                StepForward,
+                Icon::StepForward,
+                None,
+                t("Next frame", CommandId::StepForward),
+            );
             button(
                 ui,
                 SkipForward,
                 Icon::SkipForward,
                 Some("10 s"),
-                "Forward 10 seconds",
+                t("Forward 10 seconds", CommandId::SkipForward),
             );
 
             ui.separator();
@@ -122,7 +183,7 @@ pub fn bar(ui: &mut Ui, tab: Id, state: Option<&BarState>) -> Vec<TransportActio
                     }
                 })
                 .response
-                .on_hover_text("Playback speed");
+                .on_hover_text(speed_tip(keys));
             if speed != s.speed {
                 actions.push(SetSpeed(speed));
             }
@@ -149,31 +210,52 @@ pub fn bar(ui: &mut Ui, tab: Id, state: Option<&BarState>) -> Vec<TransportActio
         });
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
             use TransportAction::*;
-            let (icon, tip) = if s.fullscreen {
-                (Icon::ExitFullscreen, "Leave fullscreen (Esc)")
+            let (icon, text) = if s.fullscreen {
+                (
+                    Icon::ExitFullscreen,
+                    tip(keys, "Leave fullscreen", CommandId::Back),
+                )
             } else {
-                (Icon::Fullscreen, "Fullscreen (or double-click the view)")
+                let t = tip(keys, "Fullscreen", CommandId::Fullscreen);
+                (Icon::Fullscreen, format!("{t}; or double-click the view"))
             };
             if icon_button(ui, button_id(tab, ToggleFullscreen), icon, None)
-                .on_hover_text(tip)
+                .on_hover_text(text)
                 .clicked()
             {
                 actions.push(ToggleFullscreen);
             }
             if !s.fullscreen {
-                let tip = if s.side_panel {
+                let text = if s.side_panel {
                     "Hide the side panel"
                 } else {
                     "Show the side panel (replay, display, markers, layers, events)"
                 };
                 let r = icon_button(ui, button_id(tab, ToggleSidePanel), Icon::SidePanel, None);
-                if r.on_hover_text(tip).clicked() {
+                if r.on_hover_text(tip(keys, text, CommandId::SidePanel)).clicked() {
                     actions.push(ToggleSidePanel);
                 }
             }
         });
     });
     actions
+}
+
+/// "Playback speed (slower [, faster ], 1× \)" with the current keys.
+fn speed_tip(keys: &Keymap) -> String {
+    let parts: Vec<_> = [
+        ("slower", CommandId::Slower),
+        ("faster", CommandId::Faster),
+        ("1×", CommandId::NormalSpeed),
+    ]
+    .into_iter()
+    .filter_map(|(what, cmd)| keys.label(cmd).map(|k| format!("{what} {k}")))
+    .collect();
+    if parts.is_empty() {
+        "Playback speed".into()
+    } else {
+        format!("Playback speed ({})", parts.join(", "))
+    }
 }
 
 /// Transport icons, painted as shapes (the default egui fonts have no media-control glyphs).
@@ -398,6 +480,59 @@ mod tests {
         apply(&mut pb, TransportAction::TogglePlay);
         apply(&mut pb, TransportAction::TogglePlay);
         assert!(!pb.is_playing());
+    }
+
+    #[test]
+    fn nudges_are_one_second_and_speed_keys_walk_the_presets() {
+        let mut pb = controller();
+        pb.seek(1000);
+        apply(&mut pb, TransportAction::TogglePlay);
+        apply(&mut pb, TransportAction::NudgeForward);
+        assert_eq!(pb.frame(), 1060);
+        apply(&mut pb, TransportAction::NudgeBack);
+        apply(&mut pb, TransportAction::NudgeBack);
+        assert_eq!(pb.frame(), 940);
+        assert!(pb.is_playing(), "nudging keeps playing");
+        apply(&mut pb, TransportAction::Slower);
+        assert_eq!(pb.speed(), 0.75);
+        apply(&mut pb, TransportAction::Faster);
+        apply(&mut pb, TransportAction::Faster);
+        assert_eq!(pb.speed(), 1.5);
+        apply(&mut pb, for_command(CommandId::NormalSpeed).unwrap());
+        assert_eq!(pb.speed(), 1.0);
+    }
+
+    #[test]
+    fn viewer_commands_map_to_actions() {
+        use crate::app::keybinds::COMMANDS;
+        assert_eq!(
+            for_command(CommandId::TogglePlay),
+            Some(TransportAction::TogglePlay)
+        );
+        assert_eq!(
+            for_command(CommandId::Back),
+            Some(TransportAction::LeaveFullscreen)
+        );
+        assert_eq!(
+            for_command(CommandId::Fullscreen),
+            Some(TransportAction::ToggleFullscreen)
+        );
+        assert_eq!(for_command(CommandId::AddMarker), None, "not built yet");
+        assert_eq!(for_command(CommandId::Shortcuts), None, "handled by the app");
+        // Every playback command that's available does something in the viewer.
+        for d in COMMANDS {
+            if d.group == crate::app::keybinds::commands::Group::Playback {
+                assert!(d.available && for_command(d.cmd).is_some(), "{}", d.id);
+            }
+        }
+    }
+
+    #[test]
+    fn tooltips_show_the_current_key() {
+        let keys = Keymap::defaults();
+        assert_eq!(tip(&keys, "Play", CommandId::TogglePlay), "Play (Space)");
+        assert_eq!(tip(&keys, "Side panel", CommandId::SidePanel), "Side panel");
+        assert_eq!(speed_tip(&keys), "Playback speed (slower [, faster ], 1× \\)");
     }
 
     #[test]

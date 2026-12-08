@@ -12,10 +12,12 @@
 // Unsafe code is only allowed in the libmpv glue module (viewer::sources::video::mpv_gl).
 #![deny(unsafe_code)]
 
+mod app;
 mod library;
 mod services;
 mod viewer;
 
+use app::keybinds::{self, CommandId, KeyContext, Keymap, ShortcutsWindow};
 use eframe::egui;
 use library::Library;
 use library::browser::{Browser, BrowserAction};
@@ -139,6 +141,13 @@ struct SvrApp {
     viewer: Option<ViewerTab>,
     view: MainView,
     screenshot: Option<ScreenshotJob>,
+    /// Keys from the settings (defaults until they're loaded).
+    keymap: Keymap,
+    shortcuts: ShortcutsWindow,
+    /// The `?` cheat sheet is shown.
+    cheat_sheet: bool,
+    /// Shortcut commands taken from the input in `raw_input_hook`, handled in `ui`.
+    pending_keys: Vec<CommandId>,
 }
 
 impl SvrApp {
@@ -148,6 +157,7 @@ impl SvrApp {
             match event {
                 Event::Settings(SettingsEvent::Loaded { settings, warnings }) => {
                     self.replay_dirs.on_loaded(&settings);
+                    self.keymap = Keymap::from_overrides(&settings.keybind_overrides);
                     self.settings = Some(settings);
                     if let Some(w) = warnings.into_iter().next() {
                         self.service_warning = Some(w);
@@ -202,6 +212,47 @@ impl SvrApp {
             self.close_replay(ui.ctx());
         }
         ui.separator();
+    }
+
+    /// Handle the shortcut keys taken from this frame's input. App commands (cheat sheet, tabs)
+    /// are handled here; the viewer's are returned for the viewer tab.
+    fn shortcuts(&mut self, ctx: &egui::Context) -> Vec<CommandId> {
+        let mut viewer = Vec::new();
+        for cmd in std::mem::take(&mut self.pending_keys) {
+            match cmd {
+                CommandId::Shortcuts => self.cheat_sheet = !self.cheat_sheet,
+                CommandId::Back if self.cheat_sheet => self.cheat_sheet = false,
+                // Library ⇄ replay until 2.6 has more tabs.
+                CommandId::NextTab if self.viewer.is_some() => {
+                    self.view = match self.view {
+                        MainView::Library => MainView::Viewer,
+                        MainView::Viewer => MainView::Library,
+                    };
+                }
+                CommandId::CloseTab if self.view == MainView::Viewer => self.close_replay(ctx),
+                _ if self.view == MainView::Viewer => viewer.push(cmd),
+                _ => {}
+            }
+        }
+        viewer
+    }
+
+    /// The shortcuts window and the cheat sheet; saves changed keys.
+    fn show_shortcuts(&mut self, ctx: &egui::Context) {
+        if self.cheat_sheet && keybinds::ui::cheat_sheet(ctx, &self.keymap, &mut self.cheat_sheet) {
+            self.shortcuts.open = true;
+        }
+        let overrides = self.settings.as_ref().map(|s| &s.keybind_overrides);
+        if let Some(new) = self.shortcuts.show(ctx, &self.keymap, overrides)
+            && let Some(settings) = &mut self.settings
+        {
+            // Use the new keys right away; the service saves them and echoes them back.
+            self.keymap = Keymap::from_overrides(&new);
+            settings.keybind_overrides = new;
+            if let Some(services) = &self.services {
+                services.send(Command::Settings(SettingsCommand::Update(settings.clone())));
+            }
+        }
     }
 
     fn check_screenshot(&mut self, ui: &egui::Ui) {
@@ -302,6 +353,21 @@ impl SvrApp {
 }
 
 impl eframe::App for SvrApp {
+    /// Shortcut keys are taken out of the input before egui sees it (see
+    /// `keybinds::take_commands`); the shortcuts window takes the next key when rebinding.
+    fn raw_input_hook(&mut self, ctx: &egui::Context, raw: &mut egui::RawInput) {
+        if self.shortcuts.is_capturing() {
+            self.shortcuts.capture(raw);
+            return;
+        }
+        let kctx = KeyContext {
+            viewer: self.view == MainView::Viewer && self.viewer.is_some(),
+            draw_mode: false, // 3.1
+        };
+        let keys = keybinds::take_commands(ctx, &self.keymap, kctx, raw);
+        self.pending_keys.extend(keys);
+    }
+
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
         self.handle_events();
         if matches!(self.player, Player::NotStarted) {
@@ -315,6 +381,7 @@ impl eframe::App for SvrApp {
         if self.viewer.is_none() {
             self.view = MainView::Library;
         }
+        let viewer_commands = self.shortcuts(ui.ctx());
         let in_viewer = self.view == MainView::Viewer;
         if !in_viewer && let Some(v) = &mut self.viewer {
             v.pause(); // a hidden replay doesn't keep playing
@@ -359,6 +426,16 @@ impl eframe::App for SvrApp {
                         None => {
                             ui.label("loading settings…");
                         }
+                    }
+                    if ui
+                        .button("Shortcuts")
+                        .on_hover_text(match self.keymap.label(CommandId::Shortcuts) {
+                            Some(k) => format!("Keyboard shortcuts; {k} shows them anywhere"),
+                            None => "Keyboard shortcuts".to_string(),
+                        })
+                        .clicked()
+                    {
+                        self.shortcuts.open = true;
                     }
                     ui.separator();
                     let (replays, damaged, unreadable) = self.library.counts();
@@ -419,7 +496,7 @@ impl eframe::App for SvrApp {
                 });
         }
         if in_viewer && let Some(v) = &mut self.viewer {
-            v.show(ui);
+            v.show(ui, &self.keymap, &viewer_commands);
         } else {
             egui::CentralPanel::default().show(ui, |ui| {
                 for action in self.browser.show(ui, &self.library, self.settings.as_ref()) {
@@ -435,6 +512,7 @@ impl eframe::App for SvrApp {
                 }
             });
         }
+        self.show_shortcuts(ui.ctx());
         self.check_screenshot(ui);
     }
 
@@ -522,6 +600,10 @@ fn main() -> std::process::ExitCode {
                 viewer,
                 view,
                 screenshot,
+                keymap: Keymap::defaults(),
+                shortcuts: ShortcutsWindow::default(),
+                cheat_sheet: false,
+                pending_keys: Vec::new(),
             }))
         }),
     );
