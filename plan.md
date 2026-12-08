@@ -743,7 +743,7 @@ Goal: at frame N of a replay, hand control of port X to a real controller with t
 ### 6.6 Live 3D view (Rust port of melee-3d-viewer's renderer)
 - **Touches:** `crates/render3d/` (new: `svr-render3d` + `svr-render3d-gl`), later a minimal viewer source hookup in `crates/app/src/viewer/sources/`
 - **Do (port from melee-3d-viewer at `d58321c`, MIT; HSDLib, MIT; never the decomp; see the decision log):**
-  - [ ] ISO reader: disc header + FST, validate NTSC 1.02 (`GALE01` rev 2), list/extract files or read them straight from the ISO.
+  - [x] ISO reader: disc header + FST, validate NTSC 1.02 (`GALE01` rev 2), list/extract files or read them straight from the ISO.
   - [ ] HSD archive (`.dat`) reader: header, relocations, root/reference nodes; JObj/DObj/MObj/TObj/PObj; GX display lists → triangles.
   - [ ] Static stage render in bind pose with glow inside an `egui::PaintCallback` (dev example), stage camera.
   - [ ] Textures: I4, I8, IA4, IA8, RGB565, RGB5A3, RGBA8, CMPR, C4/C8/C14X2 with palettes.
@@ -1321,3 +1321,27 @@ _(Append here: gotchas, deviations from the plan, things the next agent must kno
   - Checked in the real app (nested `kwin_wayland --virtual`, `--screenshot`, a temporary seeding patch, reverted): bars,
     side panel and windows gone, markers-only timeline, "Presenting · Esc to leave", the caption. Walking through
     was driven only by the headless tab test (real keys, real clock).
+- **2026-12-08 · 6.6 (in progress)** — Rust port of melee-3d-viewer's renderer started; branch `step/6.6-3d-port`, not merged.
+  - **Done:** `crates/render3d` (`svr-render3d`, `forbid(unsafe_code)`). `iso.rs`: disc header + FST, NTSC 1.02 check,
+    `Disc::read_path` (case-insensitive) straight from the image, `extract_all` (streamed; `MvOmake15.mth` is ~490 MB, so
+    don't read files whole for extraction), `GameFiles` (ISO or extracted folder; `GameFiles::from_env()` reads
+    `SVR_MELEE_ISO`). Checked on the owner's ISO: 1,209 files (the R2 Python script reported 1,001 because it flattens
+    folders); every root file byte-identical to the Python extraction. `examples/extract_iso.rs` lists/extracts.
+  - **Half-done (milestone 2), compiles and unit-tested on synthetic archives, NOT yet run on a real `.dat`:**
+    `hsd/archive.rs` (header, relocations, publics/externs, bounds-checked reads, `ptr` = pointer only if relocated),
+    `hsd/scene.rs` (JObj tree with instance copies and splines, DObj, MObj, TObj, Image, Tlut, TEV/PE descs, PObj with
+    vertex descriptors and envelopes; loop and depth guards), `gx/dlist.rs` (`decode_pobj`: GX display list → triangles,
+    ported from `hsd.ts` `decodePObj`). No fuzz test over `load_joint` yet.
+  - **Next:** run `load_joint` + `decode_pobj` over `GrIz.dat` (`map_head` +0x08 = parts array, 0x34 bytes each, first
+    word = root JObj; `grGroundParam` +0 = stage scale) and log counts; add a garbage/truncation test for `load_joint`;
+    then the GL side. Port `decodeImage` (hsd.ts, right after `decodePObj`) for milestone 4; skinning is
+    `skeleton.ts` (`setupNode`, `matrices`, `envelopeNodeMtx`); keyframes are `decodeKeys`/`sample`/`loadFigaTree` in `hsd.ts`.
+  - **GL plan:** glow's API is all `unsafe fn`, so drawing goes in a second package `svr-render3d-gl` at
+    `crates/render3d/gl/` (add it to the workspace `members`, as the decision log says); the parsers stay unsafe-free.
+    GPU skinning: up to 10 `mat4` per drawable, per-vertex matrix slot = `Mesh::mtx`.
+  - **Gotchas:** melee-3d-viewer's math emulates the GameCube bit for bit (fused multiply-adds, Gekko estimate tables,
+    the game's own `sinf`); the port uses plain `f32` and `mul_add`, so results can differ in the last bits. GX `Mtx` is
+    3x4 row-major (`m[r*4+c]`, translation in column 3). Don't port `item-animations.generated.ts`, `public/gx/`, or
+    anything from the decomp; `fx/gamemath.ts` and `camera.ts` describe themselves as written from the decomp, so keep
+    the camera our own (a static fit of the stage's camera range is enough for now).
+  - `THIRD_PARTY_NOTICES` in `crates/render3d/` holds melee-3d-viewer's, noclip's and HSDLib's MIT notices.
