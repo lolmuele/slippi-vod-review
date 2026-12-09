@@ -35,6 +35,43 @@ pub struct StageEvents {
     /// Fountain of Dreams: each side platform's height, `(platform, height)` (0 left, 1 right
     /// as Slippi numbers them).
     pub platforms: Vec<(u8, f32)>,
+    /// Dream Land: Whispy's latest blowing direction (0 none, 1 left, 2 right) and the frame it
+    /// was recorded at; `None` when the replay doesn't record Whispy (older replays: every part
+    /// plays its first set).
+    pub whispy: Option<(u8, i32)>,
+}
+
+/// The length (frames) of the animation sets Whispy's parts play while blowing left and right.
+/// Dream Land's file has, on its face and its flowers, sets of exactly these lengths (the face:
+/// six sets of 35, 319, 33, 33, 35 and 321 frames; the flowers: two of 319 and 321). Which is which
+/// we found by looking (the 319-frame set bends the flowers on the right); see plan.md's decision
+/// log, 6.6 stages.
+pub const WHISPY_BLOW_FRAMES: [f32; 2] = [321.0, 319.0];
+
+/// A part's animation sets for Whispy blowing left and right, if it has them.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+struct BlowSets {
+    sets: [Option<usize>; 2],
+    /// Its first set is a blowing one: it rests (no animation) while Whispy doesn't blow.
+    rest_when_idle: bool,
+}
+
+/// How long an animation set runs: its longest AObj.
+fn set_end(set: &[Option<AObj>]) -> f32 {
+    set.iter()
+        .flatten()
+        .map(|a| a.end)
+        .filter(|e| e.is_finite())
+        .fold(0.0, f32::max)
+}
+
+fn blow_sets(anims: &[Vec<Option<AObj>>]) -> Option<BlowSets> {
+    let find = |len: f32| anims.iter().position(|s| set_end(s) == len);
+    let sets = WHISPY_BLOW_FRAMES.map(find);
+    sets.iter().any(Option::is_some).then(|| BlowSets {
+        sets,
+        rest_when_idle: sets.contains(&Some(0)),
+    })
 }
 
 struct PartScene {
@@ -45,8 +82,9 @@ struct PartScene {
     mat: Option<usize>,
     /// Per mesh of `model`: its DObj's place in its joint's MatAnim list.
     mesh_mat: Vec<Option<(usize, usize)>>,
-    /// Texture tables per `(joint, k)` MatAnim, one per TexAnim.
-    tables: HashMap<(usize, usize), Vec<TexTable>>,
+    /// Texture tables per `(set, joint, k)` MatAnim, one per TexAnim.
+    tables: HashMap<(usize, usize, usize), Vec<TexTable>>,
+    blow: Option<BlowSets>,
     by_offset: HashMap<u32, usize>,
     /// Joints a recorded platform height moves: `(joint, platform)`.
     platforms: Vec<(usize, u8)>,
@@ -105,7 +143,7 @@ impl StageScene {
                 })
                 .collect();
             let mut tables = HashMap::new();
-            if let Some(set) = mat.and_then(|s| p.mat_anims.get(s)) {
+            for (si, set) in p.mat_anims.iter().enumerate() {
                 for (j, list) in set.iter().enumerate() {
                     for (k, ma) in list.iter().enumerate() {
                         let t: Vec<TexTable> = ma
@@ -114,7 +152,7 @@ impl StageScene {
                             .map(|t| tex_table(&file.archive, t, &mut textures))
                             .collect();
                         if !t.is_empty() {
-                            tables.insert((j, k), t);
+                            tables.insert((si, j, k), t);
                         }
                     }
                 }
@@ -129,6 +167,7 @@ impl StageScene {
                 tables,
                 by_offset: p.tree.index_by_offset(),
                 platforms: platform_joints(&p.tree),
+                blow: blow_sets(&p.anims),
             });
         }
         Ok(StageScene {
@@ -147,7 +186,8 @@ impl StageScene {
             let Some(p) = self.file.parts.get(ps.part) else {
                 continue;
             };
-            let anims = ps.anim.and_then(|s| p.anims.get(s));
+            let (set, mat_set, t) = ps.clock(frame, t, events);
+            let anims = set.and_then(|s| p.anims.get(s));
             let (mut srt, paths, hidden) = joint_values(&p.tree, anims.map(Vec::as_slice), &ps.by_offset, t);
             for &(j, platform) in &ps.platforms {
                 if let (Some(s), Some(&(_, h))) =
@@ -157,12 +197,12 @@ impl StageScene {
                 }
             }
             let world = pose_with_paths(&p.tree, &srt, self.file.placement(), &paths);
-            let mats = ps.mat.and_then(|s| p.mat_anims.get(s));
+            let mats = mat_set.and_then(|s| Some((s, p.mat_anims.get(s)?)));
             for (i, mut m) in ps.model.pose(&p.tree, &world).into_iter().enumerate() {
-                if let (Some(set), Some(Some((j, k)))) = (mats, ps.mesh_mat.get(i))
+                if let (Some((si, set)), Some(Some((j, k)))) = (mats, ps.mesh_mat.get(i))
                     && let Some(ma) = set.get(*j).and_then(|l| l.get(*k))
                 {
-                    let tables = ps.tables.get(&(*j, *k)).map_or(&[][..], Vec::as_slice);
+                    let tables = ps.tables.get(&(si, *j, *k)).map_or(&[][..], Vec::as_slice);
                     m.material = animate(&m.material, ma, tables, t, true);
                 }
                 fill_placeholder(&mut m.material);
@@ -188,6 +228,32 @@ fn fill_placeholder(m: &mut Material) {
     for c in [&mut m.diffuse, &mut m.ambient] {
         if c[..3] == PLACEHOLDER {
             c[..3].copy_from_slice(&PLACEHOLDER_FILL);
+        }
+    }
+}
+
+impl PartScene {
+    /// The joint and material animation sets this part plays at replay frame `frame` (`t` frames
+    /// into the match), and the clock to play them at.
+    fn clock(&self, frame: i32, t: f32, events: &StageEvents) -> (Option<usize>, Option<usize>, f32) {
+        let (Some(b), Some((dir, since))) = (self.blow, events.whispy) else {
+            return (self.anim, self.mat, t);
+        };
+        // a blow plays its set once from the frame it was recorded at, then the part goes back
+        let blowing = dir
+            .checked_sub(1)
+            .and_then(|d| b.sets.get(usize::from(d)).copied().flatten());
+        let into = (frame - since) as f32;
+        if let Some(s) = blowing
+            && into >= 0.0
+            && into < WHISPY_BLOW_FRAMES[usize::from(dir - 1)]
+        {
+            return (Some(s), self.mat.map(|_| s), into);
+        }
+        if b.rest_when_idle {
+            (None, None, 0.0)
+        } else {
+            (self.anim, self.mat, t)
         }
     }
 }
@@ -390,6 +456,49 @@ mod tests {
         fill_placeholder(&mut m);
         assert_eq!(m.diffuse, [0.82, 0.78, 1.0, 1.0]);
         assert_eq!(m.ambient, Material::plain().ambient);
+    }
+
+    fn set(ends: &[f32]) -> Vec<Option<AObj>> {
+        ends.iter()
+            .map(|&end| {
+                Some(AObj {
+                    flags: 0,
+                    end,
+                    tracks: Vec::new(),
+                    object: None,
+                })
+            })
+            .chain([None])
+            .collect()
+    }
+
+    #[test]
+    fn whispy_sets_are_found_by_length() {
+        assert_eq!(set_end(&set(&[10.0, 35.0])), 35.0);
+        assert_eq!(set_end(&[]), 0.0);
+        // the face: sets of 35, 319, 33, 33, 35, 321 frames
+        let face: Vec<_> = [35.0, 319.0, 33.0, 33.0, 35.0, 321.0]
+            .iter()
+            .map(|&e| set(&[e]))
+            .collect();
+        assert_eq!(
+            blow_sets(&face),
+            Some(BlowSets {
+                sets: [Some(5), Some(1)],
+                rest_when_idle: false
+            })
+        );
+        // the flowers: 319 and 321, resting between blows
+        let flowers = vec![set(&[319.0]), set(&[100.0, 321.0])];
+        assert_eq!(
+            blow_sets(&flowers),
+            Some(BlowSets {
+                sets: [Some(1), Some(0)],
+                rest_when_idle: true
+            })
+        );
+        assert_eq!(blow_sets(&[set(&[35.0])]), None);
+        assert_eq!(blow_sets(&[]), None);
     }
 
     #[test]

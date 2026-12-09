@@ -383,18 +383,31 @@ fn upload(gl: &eframe::glow::Context, g: &mut Gpu, scene: &Scene) {
 }
 
 /// What the replay recorded about the stage at `frame`: Fountain of Dreams' platform heights
-/// (their heights at the start of a match until the first event).
+/// (their heights at the start of a match until the first event) and Dream Land's latest Whispy
+/// blow (the stage scene plays it out whole; replays from before Slippi 3.18 record neither).
 fn stage_events(game: &GameFrames, frame: Frame) -> StageEvents {
     use super::twod::stages::{FOD_START_LEFT, FOD_START_RIGHT};
-    if game.stage != 2 {
-        return StageEvents::default();
-    }
     let e = &game.stage_events;
-    StageEvents {
-        platforms: vec![
-            (0, e.fod_height(0, frame).unwrap_or(FOD_START_RIGHT)),
-            (1, e.fod_height(1, frame).unwrap_or(FOD_START_LEFT)),
-        ],
+    match game.stage {
+        2 => StageEvents {
+            platforms: vec![
+                (0, e.fod_height(0, frame).unwrap_or(FOD_START_RIGHT)),
+                (1, e.fod_height(1, frame).unwrap_or(FOD_START_LEFT)),
+            ],
+            ..StageEvents::default()
+        },
+        28 if !e.whispy.is_empty() => StageEvents {
+            whispy: Some(
+                e.whispy
+                    .iter()
+                    .take_while(|w| w.frame <= frame)
+                    .filter(|w| w.direction != 0)
+                    .last()
+                    .map_or((0, 0), |w| (w.direction, w.frame)),
+            ),
+            ..StageEvents::default()
+        },
+        _ => StageEvents::default(),
     }
 }
 

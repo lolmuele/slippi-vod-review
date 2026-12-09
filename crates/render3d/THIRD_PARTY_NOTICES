@@ -27,6 +27,18 @@ Also from melee-3d-viewer: Nana's fallback to Popo's action table at the same in
 root-motion flag 0x80000000 and its TransN joint (fighter.ts applyAnim), and holding the last
 animation frame (animtime.ts), and the fighters' starting mesh parts in src/fighter.rs
 (fighter.ts DEFAULT_PART, PEACH_PARTS, PICHU_PARTS).
+Stages (src/stage.rs, src/stage_scene.rs, src/material.rs, src/hsd/aobj.rs, src/hsd/light.rs,
+gl/src/shader.rs): the stage file's layout is HSDLib's SBM_Map_Head, SBM_Map_GOBJ,
+SBM_GeneralPoint(s) and SBM_GroundParam; joint and material animation (HSD_AnimJoint,
+HSD_MatAnimJoint, HSD_MatAnim, HSD_TexAnim, HSD_AOBJ) and lights and fog (HSD_Light, HSD_FogDesc)
+are read as HSDLib describes them and applied as its viewer does (LiveMaterial, LiveTObj,
+MatAnimManager); the GLSL condenses HSDLib's viewer shaders (HSDRawViewer/Shader/gx.vert, gx.frag,
+gx_material.frag, gx_lightmap.frag, gx_alpha_test.frag, gx_uv.frag) and their setup in
+RenderJObj.cs. From melee-3d-viewer: the AObj/AnimJoint loading and track meanings (hsd.ts
+loadAObj, loadAnimJoint) and how a PATH track places a joint and how material tracks are applied
+(skeleton.ts). Splines are evaluated with the standard linear, Bezier, B-spline and cardinal
+formulas, not melee-3d-viewer's spline code. melee-3d-viewer's stage logic (gr/*.ts, the STAGES
+table) and texp.ts are not used.
 Those projects' notices follow. The rest of this
 repository is GPL-3.0-or-later; the ported code is used under the MIT licences below.
 
