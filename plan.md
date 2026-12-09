@@ -73,7 +73,7 @@ It is written so that independent agents can each pick up one step, finish it, a
 | 4.2 | Missing-replay relinking + portability hooks | 4.1 | done |
 | 5.0 | Stats library (port of slippi-js stats: conversions, combos, actions, overall) | 0.4 | done |
 | 5.1 | Game event detection library | 5.0 | done |
-| 5.2 | Event tracks in the timeline + toggles | 5.1, 2.5 | in progress |
+| 5.2 | Event tracks in the timeline + toggles | 5.1, 2.5 | done |
 | 5.3 | Event navigation + "event → marker" | 5.2, 3.3 | todo |
 | 6.1 | Dolphin + ISO locator and isolated Dolphin config | R1, 0.2 | done |
 | 6.2 | HQ render jobs (frame dump → video) | 6.1 | todo |
@@ -224,6 +224,8 @@ but they aren't tested), live spectating of games in progress.
 | 2026-12-09 | **Who took a stock**: the opponent who last damaged the player, unless the player was *safe* after that hit (standing, on the ledge or the respawn platform, not in hitstun, teching or lying after a missed tech): then it's a self-destruct, except when an opponent hung on the ledge in the last second (ledgehog → that opponent). A shield break counts as the breaker's hit | Matches slippi-js's conversions on the checked case (a missed tech at the edge, slide off, die = the hitter's kill); intentional run-offs and Rollouts off the stage come out as self-destructs |
 | 2026-12-09 | **Edgeguard** = an offstage span (in the air past a ledge or > 10 units below the stage, until standing, holding the ledge or dying) in which the target used their double jump or a recovery move (special fall or a character-specific state) and an opponent hit them, or held the ledge as they died; success = died. Ledge x of the 6 legal stages is duplicated in `svr-analysis` (`events/geometry.rs`) from the 2D renderer's measurements; other stages get no edgeguards or recoveries | The spec's conditions with a concrete "offstage"; a hit that only launched them (onstage) isn't an edgeguard. The analysis crate can't depend on the app |
 | 2026-12-09 | **Deeper analysis (milestone 9) is explainable and coach-confirmed**: every verdict (execution / decision / outplayed / trade / unclear) carries its frames, inputs and a sentence of evidence; rules before any learned model; the coach confirms or overrides and that is saved in the session. R4 labels real openings with the owner first | A wrong verdict shown as fact in a live lesson does more harm than none; the ground truth tells us which classes the replay data can really separate |
+| 2026-12-09 | **A tab's event types are saved only once the user picks them**: an empty `enabled_event_types` means "the settings' defaults" (which is also what tabs saved before 5.2 have); `display.no_event_types` marks a tab with every type switched off; ids this version doesn't know are kept. Failed attempts (`result: fail`) are drawn fainter on the timeline | Changing the defaults reaches every tab that never chose; old sessions open with the defaults and don't show as unsaved; round trips stay exact |
+| 2026-12-09 | **One event-detection worker for the whole app** (`viewer/events/service.rs`), started on first use, results kept by replay path; a timeline click on an event seeks `event_lead_in_frames` before it | Tabs of the same replay share the cache; detection never runs on the UI thread; the lead-in shows what led to the event |
 
 ---
 
@@ -753,10 +755,12 @@ Goal: at frame N of a replay, hand control of port X to a real controller with t
 
 ### 5.2 Event tracks + toggles
 - **Touches:** `crates/app/src/viewer/timeline/tracks/events/`, side panel "Events" section
+  _(Built as `crates/app/src/viewer/events/`, next to `viewer/markers/`, since it holds the side-panel section too.)_
 - **Do:**
-  - [ ] One timeline track per enabled event type (or one combined track with per-type colors, user choice).
-  - [ ] Checkbox per event type (with counts); the defaults come from settings; per-tab state is saved in the session.
-  - [ ] Hover tooltip: "Fox edgeguards Marth — success, 2 hits, 38 %"; click seeks to `frameStart − lead-in` (default 1 s).
+  - [x] One timeline track per enabled event type (or one combined track with per-type colors, user choice).
+  - [x] Checkbox per event type (with counts); the defaults come from settings; per-tab state is saved in the session.
+        _"Save as default" stores the shown types in the settings (`default_event_types`)._
+  - [x] Hover tooltip: "Fox edgeguards Marth — success, 2 hits, 38 %"; click seeks to `frameStart − lead-in` (default 1 s).
 - **Done when:** toggling types updates the timeline instantly; state persists in sessions.
 
 ### 5.3 Event navigation + "event → marker"
@@ -2066,3 +2070,29 @@ _(Append here: gotchas, deviations from the plan, things the next agent must kno
   - `cargo run -p svr-analysis --example events -- <file.slp>…` prints every event of replays (handy for checking a
     detector on a new replay).
   - **For 1.4:** its event summary can now count `detect` results; compute them in the details worker next to the stats.
+- **2026-12-09 · 5.2** — Event tracks: `crates/app/src/viewer/events/` (the plan said `timeline/tracks/events/`; it sits
+  next to `viewer/markers/` because it also holds the side-panel section).
+  - `TabEvents` (pure, tested): the user's choice (`None` = the settings' defaults), `combined`, and `Detection`
+    (`Idle` / `Waiting` / `Ready(thresholds, events)` / `Failed`). `tracks(prefs, lead_in, first)` builds one track per
+    shown type (`events.<id>`, label in the type's colour, rows kept even when empty) or one `events` track; items
+    are ranges for events with an end, ticks otherwise, and seek `event_lead_in_frames` before the start (never
+    before the first frame). Failed edgeguards are fainter.
+  - `service.rs`: one `svr_analysis::events::Worker` for all tabs, started on first use; results kept by path for
+    tabs to collect (`request` / `result`). The tab asks when its replay is loaded and again when the thresholds
+    change, and rebuilds its event tracks only when the shown types, layout, events or lead-in change.
+  - `ui.rs`: the side panel's "Events" section (replaces 2.3's placeholder): colour swatch + checkbox + count per
+    type, "One track for all types", All / None / Defaults, "Save as default" (`EventsAction::SaveAsDefault`, taken
+    by the app through `ViewerTab::take_default_events_request` and written to `Settings::default_event_types`).
+  - The app hands each shown tab `EventPrefs::from_settings` (thresholds + defaults) every frame, like the ISO path.
+  - Outside `Touches`, all small: `TrackItem::seek` / `seek_to` (a click can seek somewhere other than the start);
+    `Settings::default_event_types` (core, `None` = the registry's defaults); `TabDisplay` gains `combined_events`
+    and `no_event_types`; `viewer/tab/saved.rs` (the tab's event state in sessions); `main.rs` (prefs in, default
+    request out); the registry's descriptions in `svr-analysis` reworded for the tooltips.
+  - The tab test harness now waits for the events too, so the timeline's rows are final before it clicks.
+  - Checked in the real app (Xvfb, release, the FD fixture): the default rows with the 5.1 events, the tooltip
+    "Falcon edgeguards Puff — success, 1 hit, 16%", clicking it went to frame 2872 (60 before 2932), ticking Punish
+    added its row at once, the combined track, and "Save as default" wrote `default_event_types` to settings.json.
+    Saving and reopening a session is covered by tests (not done by hand: no file dialog on Xvfb).
+  - **For 5.3:** `TimelineAction::ItemClicked { track, index }` for an event track: `events::is_event_track(track)`,
+    and the item's event is the `index`-th event of that type (per-type tracks) or of the shown types (combined) in
+    `TabEvents::events()` order; a helper returning the shown events in track order would make that direct.
