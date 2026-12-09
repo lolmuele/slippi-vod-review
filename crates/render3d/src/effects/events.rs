@@ -5,6 +5,14 @@
 //! flags. Which effect model a moment shows was found by watching the game in Dolphin next to
 //! the effect file's models (see plan.md's decision log, 6.6 effects).
 
+use glam::{Mat4, Vec3};
+
+/// `EfCoData.dat`'s model of the blast-zone explosion: its shape (the column with the green
+/// flames) and its first frames match the game's at the first frame of a `DeadDown`,
+/// `DeadLeft`, `DeadRight` or `DeadUp` state (watched in Dolphin on the FD fixture's three
+/// blast-zone deaths, frames 2055, 3296 and 5260).
+pub const DEATH_BLAST_MODEL: usize = 25;
+
 /// The death states (`DeadDown` 0 … `DeadUpFallHitCameraIce` 10).
 pub const DEAD_STATES: std::ops::RangeInclusive<u16> = 0..=10;
 
@@ -45,6 +53,23 @@ impl DeathKind {
             self,
             DeathKind::Bottom | DeathKind::Left | DeathKind::Right | DeathKind::Top
         )
+    }
+}
+
+impl DeathKind {
+    /// Where the blast-zone explosion is drawn: at the fighter's position on the death's first
+    /// frame, its column (the model's +y) pointing back into the stage. `None` for star and
+    /// screen KOs, which have no explosion.
+    pub fn blast_place(self, x: f32, y: f32) -> Option<Mat4> {
+        use std::f32::consts::{FRAC_PI_2, PI};
+        let turn = match self {
+            DeathKind::Bottom => 0.0,
+            DeathKind::Right => FRAC_PI_2,
+            DeathKind::Top => PI,
+            DeathKind::Left => -FRAC_PI_2,
+            DeathKind::Star | DeathKind::Screen => return None,
+        };
+        Some(Mat4::from_translation(Vec3::new(x, y, 0.0)) * Mat4::from_rotation_z(turn))
     }
 }
 
@@ -114,6 +139,21 @@ mod tests {
         assert_eq!(DeathKind::of_state(11), None);
         assert!(DeathKind::Left.blast());
         assert!(!DeathKind::Star.blast());
+    }
+
+    #[test]
+    fn blasts_point_back_into_the_stage() {
+        let up = |k: DeathKind| {
+            let m = k.blast_place(10.0, 20.0).expect("a blast");
+            let d = m.transform_vector3(Vec3::Y);
+            assert_eq!(m.transform_point3(Vec3::ZERO), Vec3::new(10.0, 20.0, 0.0));
+            [d.x.round(), d.y.round()]
+        };
+        assert_eq!(up(DeathKind::Bottom), [0.0, 1.0]);
+        assert_eq!(up(DeathKind::Top), [0.0, -1.0]);
+        assert_eq!(up(DeathKind::Right), [-1.0, 0.0]);
+        assert_eq!(up(DeathKind::Left), [1.0, 0.0]);
+        assert!(DeathKind::Star.blast_place(0.0, 0.0).is_none());
     }
 
     #[test]

@@ -16,7 +16,7 @@ use crate::LoadError;
 use crate::anim::{Srt, rest_pose, track};
 use crate::hsd::aobj::{AObj, MatAnim, load_anim_joint, load_mat_anim_joint};
 use crate::hsd::archive::{Archive, HsdError, Result};
-use crate::hsd::scene::{JointTree, load_joint};
+use crate::hsd::scene::{JointTree, PeDesc, load_joint};
 use crate::iso::GameFiles;
 use crate::material::{TexTable, animate, tex_table, visibility};
 use crate::model::{PreparedModel, Textures, WorldMesh};
@@ -30,6 +30,26 @@ const MODEL_SIZE: u32 = 0x14;
 const MODELS_AT: u32 = 0x08;
 /// More models than any effect file has: a table claiming more is damaged.
 const MAX_MODELS: usize = 1024;
+
+/// How an effect mesh without a PE description of its own is blended: added to what is behind
+/// it by its alpha (GX `BLEND`, `SRCALPHA`, `ONE`), depth-tested (`LEQUAL`) but not written. The
+/// game's effects only ever brighten what is behind them: dark texels of the blast's dome, drawn
+/// with ordinary alpha blending, cover the stage in grey, where the game shows the stage
+/// (Dolphin, FD fixture frame 3300).
+pub const ADDITIVE: PeDesc = PeDesc {
+    flags: 0,
+    ref0: 0,
+    ref1: 0,
+    dest_alpha: 0,
+    kind: 1,
+    src: 4,
+    dst: 1,
+    logic_op: 0,
+    z_comp: 3,
+    alpha_comp0: 7,
+    alpha_op: 0,
+    alpha_comp1: 7,
+};
 
 /// One effect model: a joint tree with its animations, shown for `frames` frames.
 #[derive(Clone, Debug)]
@@ -199,6 +219,7 @@ impl PreparedEffect {
                 let tables = self.tables.get(&(*j, *k)).map_or(&[][..], Vec::as_slice);
                 m.material = animate(&m.material, ma, tables, t, false);
             }
+            m.material.pe.get_or_insert(ADDITIVE);
             out.visible.push(!hidden.get(m.joint).copied().unwrap_or(false));
             out.meshes.push(m);
         }

@@ -51,6 +51,11 @@ loadAObj, loadAnimJoint) and how a PATH track places a joint and how material tr
 (skeleton.ts). Splines are evaluated with the standard linear, Bezier, B-spline and cardinal
 formulas, not melee-3d-viewer's spline code. melee-3d-viewer's stage logic (gr/*.ts, the STAGES
 table) and texp.ts are not used.
+Effects (src/effects/): an effect file's table is read as HSDLib's SBM_EffectTable /
+SBM_EffectModel describe it, its models with the joint and material animation readers above.
+Which model the game shows when, where and how it turns were found by watching the game in
+Dolphin next to the replay's action states (the public Slippi spec and libmelee's Action list
+name them). Nothing of melee-3d-viewer's effect code (effects3d.ts, fx/, hitlag.ts) is used.
 Those projects' notices follow. The rest of this
 repository is GPL-3.0-or-later; the ported code is used under the MIT licences below.
 

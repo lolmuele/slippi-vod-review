@@ -3,7 +3,8 @@
 //! is which effect by looking at it next to the game.
 //!
 //! `SVR_MELEE_ISO=<image.iso> cargo run -p svr-render3d-gl --example effect_view -- [EfCoData.dat]
-//!  [--from <i>] [--count <n>] [--age <frames>] [--yaw <radians>] [--screenshot <out.ppm>]`
+//!  [--from <i>] [--count <n>] [--age <frames>] [--yaw <radians>] [--materials] [--ages]
+//!  [--screenshot <out.ppm>]`
 //!
 //! Never save the screenshot in the repository: it shows game data.
 
@@ -29,6 +30,8 @@ struct Args {
     age: f32,
     yaw: f32,
     screenshot: Option<PathBuf>,
+    materials: bool,
+    ages: bool,
 }
 
 fn parse_args() -> Result<Args, String> {
@@ -39,6 +42,8 @@ fn parse_args() -> Result<Args, String> {
         age: 4.0,
         yaw: 0.0,
         screenshot: None,
+        materials: false,
+        ages: false,
     };
     let mut it = std::env::args().skip(1);
     while let Some(x) = it.next() {
@@ -49,6 +54,8 @@ fn parse_args() -> Result<Args, String> {
             "--age" => a.age = val()?.parse().map_err(|e| format!("--age: {e}"))?,
             "--yaw" => a.yaw = val()?.parse().map_err(|e| format!("--yaw: {e}"))?,
             "--screenshot" => a.screenshot = Some(PathBuf::from(val()?)),
+            "--materials" => a.materials = true,
+            "--ages" => a.ages = true,
             f if !f.starts_with("--") => a.file = f.into(),
             other => return Err(format!("unknown option {other}")),
         }
@@ -198,6 +205,23 @@ fn main() -> ExitCode {
                 continue;
             }
         };
+        if args.ages {
+            // per age: each mesh's visibility and its extent (no window)
+            for age in 0..=frames.ceil() as i32 {
+                let posed = p.pose(age as f32, Mat4::IDENTITY);
+                let cols: Vec<String> = posed
+                    .meshes
+                    .iter()
+                    .zip(&posed.visible)
+                    .map(|(m, v)| {
+                        let size = Bounds::of_points(&m.pos).map_or(0.0, |b| b.size().max_element());
+                        format!("{}{size:.0}", if *v { "+" } else { "-" })
+                    })
+                    .collect();
+                println!("model {i} age {age}: {}", cols.join(" "));
+            }
+            continue;
+        }
         let turn = Mat4::from_rotation_y(args.yaw);
         let posed = p.pose(args.age, turn);
         let pts: Vec<f32> = posed
@@ -223,9 +247,23 @@ fn main() -> ExitCode {
             "model {i}: {frames} frames, {} meshes, size {size:.2}",
             posed.meshes.len()
         );
+        if args.materials {
+            for (m, v) in posed.meshes.iter().zip(&posed.visible) {
+                println!(
+                    "  joint {} dobj {} visible {v} verts {}: {:?}",
+                    m.joint,
+                    m.dobj,
+                    m.pos.len() / 3,
+                    m.material
+                );
+            }
+        }
         labels.push((k, format!("{i} ({frames}) x{size:.1}")));
         visible.extend(posed.visible);
         meshes.extend(posed.meshes);
+    }
+    if args.ages {
+        return ExitCode::SUCCESS;
     }
     let rows = args.count.div_ceil(COLS).max(1);
     let options = eframe::NativeOptions {
