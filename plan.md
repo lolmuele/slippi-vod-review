@@ -822,6 +822,22 @@ Goal: at frame N of a replay, hand control of port X to a real controller with t
   more detail). Same rules as 6.6: no game data in the repo, never the Melee decompilation or tables generated from it, never TM-CE
   source. Game behaviour must match the real game exactly; colours must be close to it. Check every change against the playback
   Dolphin showing the same replay frame (frame-dump the replay and compare; keep reference images local, never commit them).
+- **Quick start for the next agent:**
+  - Game files: set `SVR_MELEE_ISO` to an NTSC 1.02 Melee ISO (empty counts as unset; tests that need it skip without it). The app
+    uses the ISO from its settings (the one "Open in Dolphin" uses), else `SVR_MELEE_ISO`.
+  - Our view: `cargo run --release -p app -- --replay <file.slp> --frame <n> --3d` (add `--screenshot <out.ppm>` to write the
+    window after the 3D scene has loaded, then exit). Dev examples: `cargo run -p svr-render3d-gl --example replay_view -- <slp>`,
+    `stage_view` (`--stadium <type>[:<scale>]`), `effect_view`.
+  - The real game: `tools/dolphin-ref/dolphin_ref.sh <replay.slp> <frame> <out.png>` (Linux/KDE; see its README.txt) renders the
+    same replay frame in the Slippi playback Dolphin, headless. Compare the two side by side; never commit the images.
+  - Headless runs on KDE: always `dbus-run-session -- kwin_wayland --virtual --xwayland --exit-with-session <script>`
+    (a bare nested KWin once broke the desktop's Alt+Tab). Kill only the processes you started, by PID.
+  - Code map: `crates/render3d/src/` (`iso` disc reader, `hsd/` `.dat` reader, `gx/` display lists and textures, `model`,
+    `material`, `fighter` + `fighter/`, `costume`, `actions`/`motion`/`anim`/`animjoint`/`pose`, `thrown`, `still`, `status`,
+    `item`, `stage`/`stage_scene`/`stadium`, `camera`, `effects/`), `crates/render3d/gl/` (renderer, `shader.rs`), the app side in
+    `crates/app/src/viewer/sources/threed/` (`mod.rs`, `fighters.rs`, `items.rs`, `effects.rs`, `cleanup.rs`), replay data in
+    `crates/replay/src/{items,stage_events}.rs`. Sources used are listed in `crates/render3d/THIRD_PARTY_NOTICES`.
+  - The 6.6 work branches (`step/6.6-3d-*`) are all merged into `main` through `step/6.6-3d-port`; start new work from `main`.
 - **Do (no owner decision needed; work them out by observation in Dolphin, the replay data, HSDLib or public facts):**
   - [ ] Status tints: match the game. Some of ours are invented (e.g. Puff tinted pale blue in Rest and other intangible frames, where
         the game shows no tint). Add the white glow on both fighters during the match entry (`EntryStart`/`EntryEnd`).
