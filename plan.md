@@ -71,6 +71,8 @@ It is written so that independent agents can each pick up one step, finish it, a
 | 6.3 | Video playback source with frame sync | 6.2, 2.3 | todo |
 | 6.4 | Source switching (2D ⇄ video) | 6.3 | todo |
 | 6.5 | HQ 3D render backend (melee-3d-viewer in a headless browser → video) | R2, 6.2 | todo |
+| 6.6 | Live 3D view (Rust port of melee-3d-viewer's renderer) | R2, 2.3 | done (first version; open work in 6.7) |
+| 6.7 | 3D view polish and missing pieces (follow-ups to 6.6) | 6.6 | todo |
 | 7.1 | Take-over stage A (simplest working approach from R3) | R3, 6.1 | todo |
 | 7.2 | Take-over UX in the viewer | 7.1, 2.3 | todo |
 | 7.3 | Take-over stage B: patched playback Dolphin (optional) | 7.2 | todo |
@@ -153,9 +155,49 @@ but they aren't tested), live spectating of games in progress.
 | 2026-12-07 | 2D renderer v1 draws **shapes only** (port-coloured bodies, measured stage geometry), and its camera and picture are a **pure function of the frame** (follow camera = players' box averaged over the last 20 frames) | No assets or licences needed before R2; seeking is as cheap as playing and gives exactly the picture playback would |
 | 2026-12-08 | **No game data in the repo or installer, ever**: 2D v2 outlines are downloaded at first use (pinned Slippi Lab commit + sha256), 3D renders read the user's own ISO (see [R2](docs/research/R2-2d-renderer-assets.md)) | Melee's models/animations are Nintendo's; Slippi Lab's MIT licence covers its code, not the traced outlines |
 | 2026-12-08 | **HQ video can also come from melee-3d-viewer** (MIT, pinned commit) driven headless, as a second backend to Dolphin frame dumping (step 6.5); its GX player / Export Video (`public/gx`, built from the unlicensed decompilation) are stripped and never used | Measured: real 3D stage and fighters, ~1 s load, 26 fps frame-exact in-page capture; no Dolphin config or real-time limit. Not a live in-app view, so R0b's "no browser in the app" stands |
-| 2026-12-08 | **Don't port the 3D renderer to Rust** | ~41.5k lines of TS (HSD scene graph, skinning, GX materials) for a picture we can already capture |
+| 2026-12-08 | ~~**Don't port the 3D renderer to Rust**~~ | **Reversed 2026-12-08 (next row).** ~41.5k lines of TS (HSD scene graph, skinning, GX materials) for a picture we can already capture |
 | 2026-12-08 | Marker **show / hide layer actions are playback state, not edits**: they override the layer's rule (not its eye or its view) until the next jump (seek, step, skip, scrub) or until actions are switched off; the layer's saved rule never changes | A prepared tab looks the same every time it's opened or scrubbed; playing across the marker again redoes it (3.4) |
 | 2026-12-08 | Take-over 7.1 ships **none of `tm_replay`'s game-derived blobs** (R3 §4 option b): the function tables are generated from the user's ISO at first use (the crate's `extract_fn_table`), and the 54 KB match-init savestate has to come from the user's machine too, or 7.1 waits. Provisional: the owner was asked on PR #23 and may choose (a), using the crate as it is | Follows the R2 row above (no game data in the repo or installer). Switching to (a) later only removes work; shipping the blobs first couldn't be undone for copies already given out |
+| 2026-12-08 | **Port melee-3d-viewer's 3D renderer to Rust** (step 6.6, `crates/render3d/`), reversing "Don't port the 3D renderer" | The owner wants a live, scrubbable 3D view inside the app, which neither a browser (against R0b) nor offline rendering (6.5) gives. Port only from melee-3d-viewer (MIT, incl. code under noclip's MIT notice) and HSDLib (MIT); never from the decompilation or decomp-generated tables (`item-animations.generated.ts`, `public/gx/`); no game data in the repo, files are read from the user's ISO at run time. R2 found that melee-3d-viewer's behaviour was itself written from the decompilation, so the port carries that grey zone into the repo; the owner accepted this |
+| 2026-12-08 | 3D: file parsing and animation in **`svr-render3d`** (`#![forbid(unsafe_code)]`, no GL); the GL drawing in a second package **`svr-render3d-gl`** at `crates/render3d/gl/` (listed in the workspace members), the only place with `unsafe` (glow's API is all `unsafe fn`) | Everything that reads untrusted file data stays unsafe-free, as AGENTS.md asks; a crate-level `forbid` can't be relaxed for one module |
+| 2026-12-08 | 3D **camera is our own**: a simple camera that frames the stage's models; melee-3d-viewer's `camera.ts` and its math helpers (`gxmath.ts`, `fx/gamemath.ts`) are not ported | Those files describe themselves as written from the decompilation; a framing camera needs none of it |
+| 2026-12-08 | 3D **maths in plain `f32`** (`glam`), not GameCube bit-exact floating point (no fused multiply-add emulation, Gekko estimate tables or the game's `sinf`) | A viewer needs the right picture, not the game's last bits; the bit-exact helpers are decomp-derived |
+| 2026-12-08 | 3D **fighter mesh visibility from HSDLib's description** (MIT, Ploaj) of the data file's model lookup tables (`SBM_PlayerModelLookupTables`: each high-detail group shows its first option, low-detail meshes hidden, as its viewer's `ResetModelState` does); melee-3d-viewer's code for it is not ported | Owner's decision. HSDLib documents the structure and its default state; if it hadn't, every mesh would have stayed drawn and the gap written up |
+| 2026-12-08 | 3D **action state → animation by name**: the public action-state names (the sheet the Slippi spec links, as Slippi Lab's MIT `actionNameById` transcribes it) matched to the animation names in the fighter's own `PlXxAJ.dat` (`..._ACTION_<Name>_figatree`); character-specific or unmatched states stay unmapped (bind pose / wait) and are listed in the notes. melee-3d-viewer's action tables, `item-animations.generated.ts` and anything decomp-derived are not used | Owner's decision. Names are public; the animations come from the user's disc |
+| 2026-12-08 | 3D **animation playback written from the file format**: figatree tracks decoded and interpolated (constant, linear, Hermite spline, slope, key) with our own `f32` code from HSDLib's description (`HSD_FigaTree`, `HSD_Track`, `FOBJ_Decoder`, `FOBJ_Player`), applied to the skeleton every frame | Owner's decision. Keeps the animation code clear of the decomp; plain `f32` as for the rest of the 3D maths |
+| 2026-12-08 | The app's **3D view is a switch on the tab** ("3D view" in the side panel, `--3d` on the command line), drawing the frame the tab's 2D source was given from the same extracted frames; the disc image is the settings' `iso_path` (the one "Open in Dolphin" uses, chosen under "Dolphin"), else `SVR_MELEE_ISO` | Playback, markers, speed and presentation mode stay one code path; no second replay read; one ISO setting for both features. Without a disc, or with one that can't be read, the 2D view is drawn and the side panel says why |
+| 2026-12-09 | 3D **action state → animation from the game's own tables**, read at run time: the motion-state tables in the user's `main.dol` give each state an index into the fighter's action table in `PlXx.dat` (HSDLib `SBM_FighterAction`: animation offset in `PlXxAJ.dat`, flags); name matching stays as the fallback when the executable can't be read | Name matching can't get there: the action table isn't state-ordered (Fox's `KneeBend` plays `Landing`, `Wait1` appears twice) and the specials (341+) have no public names that match the files. The DOL addresses and state counts are offsets from melee-3d-viewer's `dol.ts` (`DOL_TABLES`), **possibly decompilation-informed** (open provenance question for the owner); they are kept in one place (`crates/render3d/src/motion.rs`) and nothing read from the DOL is stored or shipped |
+| 2026-12-09 | 3D **animation frame = Slippi's `state_age`**, clamped to the animation's length (hold the last frame, never wrap); a stand-in animation (Wait/Fall) keeps looping | The game scales the counter by the animation rate and restarts it itself when a looping animation loops (checked on the FoD fixture: `LandingAirLw` counts 0, 3.34, 6.69…); melee-3d-viewer `animtime.ts` does the same. The old `state_age − 1` with wrap-around was off by one and restarted one-shot animations |
+| 2026-12-09 | 3D **root motion**: when the action-table entry has flag `0x80000000`, `TransN` (joint 1; 2 for Mewtwo and Game & Watch) gets no translation (melee-3d-viewer `fighter.ts` `applyAnim`) | Rolls, dashes, ledge getups and the like move the fighter in the animation and in the replay's position; without this they move twice. The `0x04000000` second-root flag isn't handled |
+| 2026-12-09 | 3D **starting mesh parts per fighter** (`fighter::starting_parts`, from melee-3d-viewer's `DEFAULT_PART`/`PEACH_PARTS`/`PICHU_PARTS`) on top of HSDLib's default visibility | HSDLib's default shows each high-detail group's first option, which shows Ganondorf's sword and other parts the game hides until a move brings them out; subaction scripts that show them again aren't interpreted |
+| 2026-12-09 | 3D **thrown/held states use our own stand-in**: `Thrown*`, `Shouldered*` and the character-specific `Capture*` states without an animation show `CaptureWaitHi` (the held pose) | The game plays the thrower's animation retargeted onto the victim by named parts (needs `PlCo.dat`'s part table and more of melee-3d-viewer's `parts.ts`); the held pose is much closer than standing |
+| 2026-12-09 | 3D **item type → model is our own matching**: the common items (ids 0x00–0x2A) are their index in `ItCo.dat`'s `itPublicData` item list (HSDLib's script editor loads items by that index); fighters' projectiles are an index into the fighter's article list (`ftData` +0x48). The indices agree with melee-3d-viewer's (MIT) article table and were checked by dumping every article (joints, meshes, states) and by screenshots of replays with lasers, blasters, missiles, Samus's charge shot, Sheik's needles, Dr. Mario's pill, Mario's fireball, Peach's parasol and Mr. Game & Watch's turtle and parachute | Item ids are the Slippi spec's public list; HSDLib (MIT) describes `SBM_Article` / `SBM_ItemState` / `SBM_ItemModel`. Kirby's copy items (0x82–0x99), Fox/Falco's illusion shadows, the capes, Disable and Toad's spores have no mapping (not drawn, logged) |
+| 2026-12-09 | 3D **item state → animation is the identity**: the replay's item state indexes the article's own `SBM_ItemState` list (its `HSD_AnimJoint` plays from the state's first frame, looping when its AOBJ says so); a state past the list or without an animation is the rest pose. melee-3d-viewer's `item-animations.generated.ts` (from the decompilation) is never read | Our own matching from the file's data. The game maps some states to other list entries; where that differs the wrong (or no) animation shows. The state's age isn't in the replay: it is counted by spawn id |
+| 2026-12-09 | 3D **item joint visibility from HSDLib**: joints with `JOBJ_HIDDEN` start hidden and the state's `HSD_A_J_BRANCH` track (HSDLib's `JointTrackType`) shows or hides them (value ≥ 0.5 shown); a joint's own flag decides for its meshes | Mr. Game & Watch's props switch their pictures this way; without it most of them drew nothing |
+| 2026-12-09 | 3D **costume = the replay's costume index, no team table**: the model file is that index in the fighter's costume list (melee-3d-viewer `fighter.ts` `FIGHTERS`, names checked against the disc); Nana pairs with Popo by position | In team battles the replay's index already is the team costume (doubles fixture: red team costume 0, blue team costume 2 = `Bu`), so the game's team → costume table (game data) isn't needed. The team shade (light/dark, for same-character teammates) is our own white/black tint |
+| 2026-12-09 | 3D **a costume without visibility tables takes the first costume's**, per table (melee-3d-viewer `fighter.ts`); the metal model's tables (HSDLib `MetalMainModel`) start hidden | Most fighters fill in only costume 0's tables: with empty ones every mesh showed in other costumes (Ganondorf's sword and the low-detail model in his blue costume) |
+| 2026-12-09 | 3D **shield = our own sphere** at the centre of the posed body's bounding box, radius `ShieldSize / 2` (HSDLib `ScriptRenderer`) × our own health factor (`0.3 + 0.7 × shield / 60`) × model scale, in the port colour, from the spec's shield flag or the guard states 178–182 | HSDLib's `ShieldBone` doesn't index our preorder joint list (Falcon's lands at his feet); the game's shield effect and shrinking rule are game logic. Yoshi gets the sphere, not his egg |
+| 2026-12-09 | 3D **status visuals are our own drawing from recorded state only**: red flash while in hitlag (spec flags), white / pale-blue blinking every other two frames while invulnerable / intangible (hurtbox state), ±0.8 sideways shake in hitlag, a flat disc for the respawn platform (states 12–13) | The game's colour animations, shake and the angel platform model are game logic or effects; these are simple, deterministic functions of the frame |
+| 2026-12-09 | 3D **Mr. Game & Watch: outline shells hidden, costume colour on every material** (melee-3d-viewer `fighter.ts`: article slot 10's lookups; special attributes +0x4, four bytes a costume) | Without it every outline shell of every prop drew over him. melee-3d-viewer draws the shells as a coloured outline behind him; we don't draw an outline. The two offsets' comments in melee-3d-viewer name game functions: **possibly decompilation-informed** (open provenance question). His thinness factor (attributes +0x0) isn't applied |
+| 2026-12-09 | 3D **Kirby's copy hats: not drawn** | They are separate files (`PlKbCp*.dat`); which ability Kirby holds isn't in the replay, and gaining/losing one and attaching the hat is game logic (melee-3d-viewer's `kirby.ts` follows decompilation functions) |
+| 2026-12-09 | 3D **stage materials from HSDLib's viewer shaders** (MIT; `HSDRawViewer/Shader/gx*.frag`, `RenderJObj.cs` `SetupMObj`): ambient/diffuse/specular passes, per-TObj colour/alpha maps, lightmap flags and TEV, PE blending, alpha test and depth, opaque before translucent; lights and fog per stage part from the part's own light list and fog (`SBM_Map_GOBJ` +0x18/+0x1c); fighters and items use a default light | melee-3d-viewer's `texp.ts` (written from the decompilation) and its bit-exact `gx.ts`/`gxlights.ts`/`fog.ts` stay unported; HSDLib describes the same rendering model as a viewer, which is what we need |
+| 2026-12-09 | 3D **stage animation: every part plays its first AnimJoint / MatAnimJoint set, looped from the match's first frame (`-123`)** | Which set a match plays is the stage's own code (not ported). Set 0 is what the file offers first; it gives FD's colours, Battlefield's and Dream Land's backgrounds, FoD's and Yoshi's Story's motion. Exceptions only where the replay says more (FoD platforms, Whispy) |
+| 2026-12-09 | 3D **placeholder colour**: a material whose diffuse/ambient is exactly magenta `(1, 0, 1)` is drawn pale violet `(0.82, 0.78, 1.0)` | Final Destination's trims are magenta in the file and coloured by the stage's code at run time (melee-3d-viewer's `skeleton.ts` notes it); the real colour is game logic, so we pick one that fits the stage |
+| 2026-12-09 | 3D **Fountain of Dreams' platforms** are the joints right under a part's root at `x = ±47, y = -1.5`; the replay's heights (event `0x3F`, read by `svr_replay::stage_events`) set their `y`, the 2D view's start heights before the first event | Found by looking at the file; matches the 2D view's measured platform positions |
+| 2026-12-09 | 3D **Whispy**: while a replay's latest non-zero Whispy event (`0x40`) is recent, Dream Land's face and flower parts play their set of 321 frames (direction 1, left) or 319 frames (direction 2, right) once from the event's frame; the flower part rests between blows; replays without Whispy events play set 0 | The file's face part has sets of 35, 319, 33, 33, 35 and 321 frames and the flower part 319 and 321; a blow event is followed by a stop 274 frames later, close to those lengths. Which length is which direction: from screenshots (the 319 set bends the right-hand flowers and turns the mouth right on a direction-2 event) |
+| 2026-12-09 | 3D **camera limits and follow box**: the stage's camera limits and blast zones come from its general points (`map_head` +0x00, HSDLib `SBM_GeneralPoints`, point types 149–152); the follow box clamps fighters into the camera limits, ignores dead/respawning fighters (states 0–10, as the 2D follow camera) and is at least the 2D view's smallest follow view (140 × 80) | Fighters far off-stage pulled the camera to the backdrop (FoD) or far out (Pokémon Stadium); the camera itself stays our own |
+| 2026-12-09 | 3D **GL objects of a closed tab** are queued in a process-wide list on `Drop` and deleted by the next 3D paint callback (`threed/cleanup.rs`) | GL calls need the context, which only a paint callback has; anything still queued at exit goes with the context |
+| 2026-12-09 | 3D **effects: melee-3d-viewer's effect code is not ported** | Every one of its effect files (`effects3d.ts`, `hitlag.ts`, `shadow.ts`, `illusion.ts`, and in `fx/`: `appsrt`, `bgflash`, `charges`, `colanim`, `contact`, `dispatch`, `drawn`, `draw`, `gamemath`, `invincible`, `launchsmoke`, `native-callbacks`, `particles`, `script`, `swordtrail`, `world`) says in its header that it was written from the decompilation or names game functions as its source; `bank.ts` and `checkpoints.ts` don't, but they only serve those. Effect files are read from HSDLib's layouts (`SBM_EffectTable`, `SBM_EffectModel`) |
+| 2026-12-09 | 3D **blast-zone explosion** = `EfCoData.dat` effect model 25, from the first frame of `DeadDown`/`DeadLeft`/`DeadRight`/`DeadUp` (states 0-3), for its table's 50.1 frames, at the fighter's position on that frame, its +y turned towards the stage (down 0, right +90°, up 180°, left −90° about z). Star and screen KOs (states 4-10) have none | Watched in Dolphin on the FD fixture's three blast deaths (2055 right, 3296 bottom, 5260 bottom): the model's dome, column and green flames are there from the death's first frame, where the replay puts the fighter, and match the model's own animation over ages 0-7. The game's red/blue port-coloured column, star, sparkles and smoke after it are particles, not drawn (see the 6.6 effects notes) |
+| 2026-12-09 | 3D **effect blending**: an effect mesh without a PE description of its own is blended additively (`SRCALPHA`, `ONE`, depth-tested, no depth write) | The blast's materials have no PE; drawn with ordinary alpha blending, its dark texels grey out the stage behind it, which the game never does (Dolphin, FD frame 3300). Done in `svr_render3d::effects` by giving those materials a PE, so the GL crate is unchanged |
+| 2026-12-09 | 3D **thrown fighters** play the thrower's victim animation (`PlyTaro_Share_ACTION_T<Thrower>Throw…`, one node per named part) laid on the victim's joints through `PlCo.dat`'s per-fighter part tables, minus the parts a model leaves out (`svr_render3d::thrown`). The replay doesn't name the thrower: of the other shown fighters with an animation for that state, one in a grab/throw state (212–222) first, then the nearest (our own rule; only matters with more than two fighters) | HSDLib (MIT) `SBM_BoneLookupTable`, `BoneTables`, `SBM_PlCoFighterBoneExt`, `ScriptRenderer`'s throw dummy. melee-3d-viewer's `parts.ts` says it comes from the decompilation and isn't used. Checked against Dolphin (Falcon's down throw on Puff) |
+| 2026-12-09 | 3D **states without an animation** (motion index `-1`): `DeadDown/Left/Right/Up`, `Sleep` and `Entry` hide the fighter; any other (e.g. `EntryEnd`) keeps the pose of the latest earlier frame that had an animation, up to 600 frames back (`svr_render3d::still`) | Observed in the playback Dolphin (`ko-fd-puff-falcon-v3.20.slp` frames -120, -70, 2080). Replaces the Wait/Fall fallback for those states |
+| 2026-12-09 | 3D **not ported, decompilation-derived in melee-3d-viewer**: Rollout's spin (`rollout.ts`), the `0x04000000` second root (`fighter.ts applyAnim`, cites game functions), the hand's hold pose and item attachment (`itemhold.ts`, `parts.ts`) | Provenance rules; left for the owner (see the 6.6 anim gaps notes) |
+| 2026-12-09 | 3D **placeholder colour dropped** (replaces the pale-violet row): magenta materials are drawn as the file has them | The playback Dolphin shows FD's trims pure magenta at every frame checked (-60 to 5400, all background phases), so the file's colour is the game's |
+| 2026-12-09 | 3D **GX colour channel**: lit colour = material colour x clamp(ambient register x ambient + lights, 0, 1); a vertex-coloured material uses the vertex colour as its material colour, not the diffuse | GX's channel rules (public GX docs); the unclamped sum washed out bright stages |
+| 2026-12-09 | 3D **Pokémon Stadium transformations**: the fields are `GrPs1.dat` fire (type 3), `GrPs2.dat` grass (4), `GrPs3.dat` water (9), `GrPs4.dat` rock (6, by elimination: no replay here has one); the normal field is `GrPs.dat` part 2 joint 2 + part 5. A field moves as a whole: height `h` drawn at `scale × h + lift`; lowering (event 4) scale 1 → 0.05 over 120 frames; rising (event 5) scale 0.05 → 1 over 120 frames and lift -10 → 0 over the first 60; the lowered old field shows until event 6 | Fields by looking at the files and the game in Dolphin (slippi-js' `stadiumTransformations.slp`, used in place). Motion measured from that replay: fighters standing still ride the fields' ground, and their recorded heights fit this to 1e-3 for every transformation in it (grass, fire, water, back to normal). When the game drops the old field can't be seen (it's under the new ground by then) |
+| 2026-12-09 | 3D **follow camera's smallest box 112 × 64** (was 140 × 80) | Our own camera (not ported); with fighters close together the game in Dolphin shows them about 1.25× bigger (FD, Yoshi's Story, Battlefield, FoD compared at the same frames) |
+| 2026-12-09 | 3D **merged into main with five decompilation-cited facts kept**: DOL offsets (`dol.ts`), starting parts + root motion, item article indices/drawing, G&W offsets, Kirby hats groundwork | The owner chose to keep them for the merge rather than drop the features; they are facts restated in our own code, no decompilation code or game data in the repo. Step 6.7 tracks re-deriving them by observation |
 
 ---
 
@@ -750,6 +792,73 @@ Goal: at frame N of a replay, hand control of port X to a real controller with t
   - [ ] Clear message when no browser or no GPU (software GL is ~100× slower).
 - **Done when:** a 3-minute replay renders to a silent MP4 unattended on both OSes and plays frame-exact in 6.3.
 
+### 6.6 Live 3D view (Rust port of melee-3d-viewer's renderer)
+- **Touches:** `crates/render3d/` (new: `svr-render3d` + `svr-render3d-gl`), later a minimal viewer source hookup in `crates/app/src/viewer/sources/`
+- **Do (port from melee-3d-viewer at `d58321c`, MIT; HSDLib, MIT; never the decomp; see the decision log):**
+  - [x] ISO reader: disc header + FST, validate NTSC 1.02 (`GALE01` rev 2), list/extract files or read them straight from the ISO.
+  - [x] HSD archive (`.dat`) reader: header, relocations, root/reference nodes; JObj/DObj/MObj/TObj/PObj; GX display lists → triangles.
+  - [x] Static stage render in bind pose with glow inside an `egui::PaintCallback` (dev example), stage camera.
+  - [x] Textures: I4, I8, IA4, IA8, RGB565, RGB5A3, RGBA8, CMPR, C4/C8/C14X2 with palettes.
+  - [x] Fighter model in bind pose (envelope / single-bind skinning at rest).
+  - [x] Joint animation (figatree tracks) posed by action state + frame from a replay read through `crates/replay`.
+  - [x] Materials / TEV-like stage shader, lighting, fog, stage animation and events (FoD, Whispy, Pokémon Stadium
+        transformations), HUD. Effects: blast-zone explosion only; the rest moved to 6.7.
+  - [x] Items and projectiles from the replay's item frames, models from `ItCo.dat` / the fighters' article lists,
+        animated by state where the article has animations (first version: see "6.6 items" in the notes).
+  - [x] Fighter extras: replay costumes (and team costumes), shield bubbles, hit flash / invulnerability blinking /
+        hitlag shake, respawn platform, Zelda ↔ Sheik switch, Game & Watch, HUD over the 3D view (see "6.6 fighter
+        extras" in the notes; Kirby's copy hats not done).
+  - [x] Viewer source "3D" in the app, driven by the playback controller (first version: see the notes; not yet
+        checked on Windows, and the branch still needs `main` merged in).
+- **Rules:** no game data (ISO, `.dat`, anything derived: meshes, textures, tables, screenshots) in the repo; tests needing game files
+  read `SVR_MELEE_ISO` and skip when it is unset. Parsers never panic on malformed files (fuzz-style tests).
+- **Done when:** a replay plays and scrubs in a live 3D view in the app, frame-exact with the playback controller, on Linux and Windows.
+  Done on Linux; the Windows check and everything still missing or off is listed in 6.7.
+
+### 6.7 3D view polish and missing pieces (follow-ups to 6.6)
+- **Touches:** `crates/render3d/`, `crates/render3d/gl/`, `crates/app/src/viewer/sources/threed/`, `crates/replay/` (only for
+  the replay-reading bug below).
+- **Read first:** step 6.6, its decision-log rows and the "6.6 …" implementer notes at the bottom (each lists its own open items in
+  more detail). Same rules as 6.6: no game data in the repo, never the Melee decompilation or tables generated from it, never TM-CE
+  source. Game behaviour must match the real game exactly; colours must be close to it. Check every change against the playback
+  Dolphin showing the same replay frame (frame-dump the replay and compare; keep reference images local, never commit them).
+- **Do (no owner decision needed; work them out by observation in Dolphin, the replay data, HSDLib or public facts):**
+  - [ ] Status tints: match the game. Some of ours are invented (e.g. Puff tinted pale blue in Rest and other intangible frames, where
+        the game shows no tint). Add the white glow on both fighters during the match entry (`EntryStart`/`EntryEnd`).
+  - [ ] Camera: during a KO ours zooms into the blast zone while the game stays wide on the stage; FoD's angle differs. The game's
+        camera code isn't ported (melee-3d-viewer's `camera.ts` is excluded); fit the behaviour by observation.
+  - [ ] Stage backgrounds: FD's galaxy and grid backgrounds are dark in ours; Battlefield's background is a bright swirl where the game
+        is dark. What decides FD's galaxy → grid switch (around frames 1900–2100 in some replays, not in others) is unknown.
+  - [ ] FoD leaves; FoD's pond (the game uses a reflection; a flat colour would be invented); Pokémon Stadium's big screen (what it shows
+        when is unknown; its layers and `OV*` images are in the file). Rock field (`GrPs4.dat`) is by elimination only: check it once a
+        replay with a rock transformation is at hand.
+  - [ ] Particle effects: hit sparks, dust, landing/dash smoke, launch smoke, shield hit and shield break, the port-coloured KO column
+        and star after the blast explosion. HSDLib (MIT) has a portable particle system (`ParticleSystem.cs`, `ParticleGenerator.cs`,
+        `Particle.cs`, `ParticleEncoding.cs`). Which effect the game spawns when, where and turned how must come from observation, not
+        from melee-3d-viewer's `fx/` (decompilation-derived). The blast dome is a bit brighter than the game's.
+  - [ ] Items: item 0x38 is unidentified (6 frames under the stage in `lras-fod-fox-puff-v3.19.0.slp` from frame 1092); items are drawn
+        after see-through shields (draw order).
+  - [ ] Replay reading: `stadiumTransformations.slp` (slippi-js test replay, v3.17) fails with "failed to fill whole buffer"; a v0.1.0
+        replay screenshots at frame -123 instead of the asked frame.
+  - [ ] Not yet checked for lack of a replay on the dev machine: the charge shot's size per charge (misc byte 4 is the charge power),
+        turnip faces and item material animations, Kirby's copy items (0x82–0x99), capes, Disable, Toad's spores, Pokémon and stage
+        items, whether inhaled (`CaptureWaitKirby`) or barrelled (`BarrelWait`) fighters are hidden.
+  - [ ] Windows: build and run the app with the 3D view on Windows (so far only the render3d crates were checked with `cargo check`).
+- **Kept for now, re-derive later by observation** (owner's decision 2026-12-09, see the decision log): DOL data offsets (`dol.ts`),
+  a fighter's starting parts and the root-motion rule, item article indices and article drawing, Game & Watch's offsets, the Kirby
+  hats groundwork. They came from melee-3d-viewer files that cite the decompilation.
+  - [ ] Re-derive each from Dolphin observation (RAM reads at public addresses, frame dumps) or public facts, and replace it.
+- **Needs the owner's decision first** (the only written source is melee-3d-viewer code that its own headers say came from the
+  decompilation; options per item: re-derive by observation, accept that source, or leave it out):
+  - [ ] Sword trails (Marth, Roy, Link): `fx/swordtrail.ts`.
+  - [ ] Jigglypuff/Kirby Rollout spin: `rollout.ts`.
+  - [ ] The `0x04000000` second model root: `fighter.ts applyAnim`.
+  - [ ] Items held in the hand (hold pose, attachment): `itemhold.ts`, `parts.ts`. Items are drawn at the replay's item position for now.
+  - [ ] Puff's costume accessory (`PlyPurin<Col>Hat_TopN_joint`, e.g. the red flower): which joint it follows. Could be fitted by
+        observation.
+  - [ ] Kirby's copy-ability hats.
+- **Done when:** each item above is matched against the game in Dolphin or listed with the owner's decision.
+
 ### 7.1 Take-over stage A
 - **Touches:** `crates/takeover/`
 - **Do:** implement the approach R3 recommends as "simplest that works". Expected shape:
@@ -1316,6 +1425,145 @@ _(Append here: gotchas, deviations from the plan, things the next agent must kno
   - Checked in the real app (nested `kwin_wayland --virtual`, `--screenshot`, a temporary seeding patch, reverted): bars,
     side panel and windows gone, markers-only timeline, "Presenting · Esc to leave", the caption. Walking through
     was driven only by the headless tab test (real keys, real clock).
+- **2026-12-08 · 6.6 (in progress)** — Rust port of melee-3d-viewer's renderer started; branch `step/6.6-3d-port`, not merged.
+  - **Done:** `crates/render3d` (`svr-render3d`, `forbid(unsafe_code)`). `iso.rs`: disc header + FST, NTSC 1.02 check,
+    `Disc::read_path` (case-insensitive) straight from the image, `extract_all` (streamed; `MvOmake15.mth` is ~490 MB, so
+    don't read files whole for extraction), `GameFiles` (ISO or extracted folder; `GameFiles::from_env()` reads
+    `SVR_MELEE_ISO`). Checked on the owner's ISO: 1,209 files (the R2 Python script reported 1,001 because it flattens
+    folders); every root file byte-identical to the Python extraction. `examples/extract_iso.rs` lists/extracts.
+  - **Milestone 2 (done, see the next entry):**
+    `hsd/archive.rs` (header, relocations, publics/externs, bounds-checked reads, `ptr` = pointer only if relocated),
+    `hsd/scene.rs` (JObj tree with instance copies and splines, DObj, MObj, TObj, Image, Tlut, TEV/PE descs, PObj with
+    vertex descriptors and envelopes; loop and depth guards), `gx/dlist.rs` (`decode_pobj`: GX display list → triangles,
+    ported from `hsd.ts` `decodePObj`). No fuzz test over `load_joint` yet.
+  - **Next:** run `load_joint` + `decode_pobj` over `GrIz.dat` (`map_head` +0x08 = parts array, 0x34 bytes each, first
+    word = root JObj; `grGroundParam` +0 = stage scale) and log counts; add a garbage/truncation test for `load_joint`;
+    then the GL side. Port `decodeImage` (hsd.ts, right after `decodePObj`) for milestone 4; skinning is
+    `skeleton.ts` (`setupNode`, `matrices`, `envelopeNodeMtx`); keyframes are `decodeKeys`/`sample`/`loadFigaTree` in `hsd.ts`.
+  - **GL plan:** glow's API is all `unsafe fn`, so drawing goes in a second package `svr-render3d-gl` at
+    `crates/render3d/gl/` (add it to the workspace `members`, as the decision log says); the parsers stay unsafe-free.
+    GPU skinning: up to 10 `mat4` per drawable, per-vertex matrix slot = `Mesh::mtx`.
+  - **Gotchas:** melee-3d-viewer's math emulates the GameCube bit for bit (fused multiply-adds, Gekko estimate tables,
+    the game's own `sinf`); the port uses plain `f32` and `mul_add`, so results can differ in the last bits. GX `Mtx` is
+    3x4 row-major (`m[r*4+c]`, translation in column 3). Don't port `item-animations.generated.ts`, `public/gx/`, or
+    anything from the decomp; `fx/gamemath.ts` and `camera.ts` describe themselves as written from the decomp, so keep
+    the camera our own (a static fit of the stage's camera range is enough for now).
+  - `THIRD_PARTY_NOTICES` in `crates/render3d/` holds melee-3d-viewer's, noclip's and HSDLib's MIT notices.
+- **2026-12-08 · 6.6 milestone 2 (done)** — the readers run on real stage files.
+  - `stage.rs`: `StageFile::parse` reads `grGroundParam` +0 (scale) and every `map_head` part (+0x08 array, +0x0c
+    count, 0x34 bytes an entry, +0 root JObj). Which parts a match shows is the stage's code (melee-3d-viewer's
+    `STAGES` table is written from the decomp), so it is **not** ported: all parts are loaded and the caller picks.
+  - Real files: `stage::tests::real_stages_when_available` loads GrIz, GrPs, GrSt, GrOp, GrNBa, GrNLa and decodes every
+    mesh (0 errors; GrIz 197 meshes / 9.8k triangles; GrOp is genuinely low-poly, 362). It passes with a skip note when
+    `SVR_MELEE_ISO` is unset. `examples/dump_dat.rs` prints per-part counts for any stage file.
+  - Every struct start taken from the file is checked to have the struct's size after it (`*_SIZE` in `scene.rs`), so
+    offset arithmetic can't overflow. Fuzz-style tests: `hsd::scene::tests::{truncated_models_never_panic,
+    damaged_models_never_panic, random_bytes_never_panic, loops_and_bad_offsets_are_errors}`.
+  - **Modified disc images** (e.g. "Diet Melee", files removed or replaced): the GALE01 rev 2 check stays as it is.
+    Every game file goes through `StageFile::load`-style loaders that return `svr_render3d::LoadError` naming the
+    file: `Missing` (not on the disc/in the folder), `Read`, or `Damaged` (not the file expected). Nothing assumes a
+    file exists. New loaders (fighters, effects) should follow the same pattern.
+- **2026-12-08 · 6.6 milestone 3 (done)** — untextured stages drawn with glow in an eframe window.
+  - `svr-render3d`: `pose.rs` (bind-pose joint matrices, instance copies), `model.rs` (`world_meshes`: PObjs in world
+    space; rigid, shared-vertex second joint, envelopes with the node matrix, as `skeleton.ts` does; `Cull` from PObj
+    flags; `Material` colours), `camera.rs` (our own: `Bounds::focus` picks the meshes no bigger than 4x the median mesh,
+    so sky domes and tunnels don't shrink the stage; `Camera::framing`, orbit/zoom; own `look_at`/`perspective`, as
+    glam 0.34 moved its camera functions), `StageFile::bind_meshes`.
+  - `svr-render3d-gl` (`crates/render3d/gl/`, in the workspace members): `StageRenderer` (one VAO per mesh, opaque then
+    see-through without depth writes, GX culling with clockwise front faces, two-sided Lambert light). Unsafe only
+    around glow calls, each with a SAFETY note. `examples/stage_view.rs`: `egui_glow::CallbackFn` in a `PaintCallback`,
+    `--parts`, `--yaw`, `--screenshot <out.ppm>`; drag turns, scroll zooms.
+  - Checked under `kwin_wayland --virtual` on FoD, Battlefield, FD, Stadium, Yoshi's, Dream Land (screenshots kept
+    outside the repo). Yoshi's and Dream Land are mostly flat textured cards, so they read as grey boxes until
+    textures land; their backdrop parts (GrSt 1, GrOp 3) cover the view without `--parts`.
+  - Gotchas: eframe draws a window nobody looks at only once; the example sends `RequestPaintWhileHidden` while taking a
+    screenshot. Needs `depth_buffer: 24` in `NativeOptions` (the app will need it too). egui_glow restores its own
+    state after a callback, but not `depth_mask`/`front_face`, which `paint` resets.
+  - Not yet: billboards (need the view), HSD's parent-scale compensation, which parts a match shows (game logic; the
+    caller picks), textures, TEV, lights, fog.
+- **2026-12-08 · 6.6 milestone 4 (done)** — textured stages.
+  - `gx/texture.rs` `decode_image` (port of `decodeImage`, bounds-checked: the image's whole block data and palette
+    must fit, sides ≤ 1024). Every texture of the six stages decodes (`real_stages_when_available`).
+  - `model.rs`: `Textures` (each image + palette decoded once), `TexUse` on `WorldMesh` (the first colour-map TObj on
+    TEX0/TEX1), UVs baked through the TObj's transform. That transform follows **HSDLib's `LiveTObj.MakeMatrix`**
+    (MIT): `(uv - translate) * repeat / scale`, plus one repeat on T when T mirrors; rotation left out (no stage TObj
+    has one). melee-3d-viewer's version is in `gxmath.ts` (decomp-derived), so it was not used.
+  - `svr-render3d-gl`: one GL texture per (image, wraps, filter), mipmapped; the shader does colour maps 3 (blend by
+    the TObj's factor), 5 (replace), else modulate, and the alpha map multiplies alpha; opaque meshes drop fragments
+    with alpha < 0.5 (cut-outs like leaves and clouds).
+  - Checked on all six stages under `kwin_wayland --virtual` (screenshots kept outside the repo). Still missing:
+    TEV / multi-texture, the stages' own lights and fog, render-mode details (Final Destination's edge lines show
+    magenta), which parts a match shows (Yoshi's backdrop part 1 sits in front without `--parts 2,3`).
+- **2026-12-08 · 6.6 milestone 5 (done, with one gap)** — fighter models in the bind pose.
+  - `fighter.rs`: `FighterModel::load` (root = the public ending `_Share_joint`), `bind_meshes`. Envelope skinning
+    (`model.rs`) gives correct T-poses for Fox, Mario, Popo (checked visually); `real_fighters_when_available` loads
+    PlFx/PlMr/PlPp/PlKb Nr and poses every mesh (all finite). `stage_view --model PlFxNr.dat` shows one.
+  - **Gap:** every DObj is drawn. Which meshes the game shows (high/low detail, Kirby's copy hats, Popo's hammer,
+    hand variants) is in the fighter's `PlXx.dat` data (its model-part tables), whose meaning comes from the game's
+    code; not read yet. Ask the owner before porting melee-3d-viewer's `fighter.ts` handling of it.
+  - Next (milestone 6): `decodeKeys`/`sample`/`loadFigaTree` in `hsd.ts` (noclip-derived, MIT) for figatree tracks,
+    then posing from a replay's action state + frame through `crates/replay`. The action-state → animation mapping
+    is the open provenance question (the fighter data's action table is file data; its use is game logic).
+- **2026-12-08 · 6.6 milestone 5 gap closed** — fighter mesh visibility.
+  - `FighterData` (`fighter.rs`) reads `PlXx.dat`'s `ftData*` root +0x08 (model lookup tables) as HSDLib describes it;
+    `Visibility::hidden()` gives the DObjs hidden by default (HSDLib's `ResetModelState`). DObj indices are preorder over
+    joints, each joint's DObj list in order (= `JointTree::dobjs`). Kirby's 7 hat options: only the first shows now.
+    Popo's hammer stays: the Ice Climbers always hold it. `stage_view --model` applies it (`--all-meshes` to compare).
+  - `Archive::extent(at)`: a structure's size up to the next pointer target, as HSDLib sizes unsized arrays.
+  - `hsd::archive::tests::fuzz(builder, read)`: shared truncate/damage/random-bytes test harness for new readers.
+  - `model.rs`: `PreparedModel` decodes the visible meshes once; `pose(tree, world)` re-skins them (for animation).
+- **2026-12-08 · 6.6 milestone 6, playback part (done)** — figatree animations play.
+  - `anim.rs` (from HSDLib's description, not melee-3d-viewer): `decode_keys` (packed runs: op in the low 4 bits, count-1
+    above; values **little-endian** in float/s16/u16/s8/u8 over 2^n), `sample` (constant, linear, Hermite with per-frame
+    slopes, slope-only and value-only keys; the key that starts a segment picks its interpolation), `FigaTree::parse`
+    (+8 frame count, +0xC per-joint track counts ended by 0xFF, +0x10 tracks of 0xC: length, start frame, type, value
+    and slope formats, data), `FigaTree::pose` → `Srt` per joint, `AnimationFile::parse` (`PlXxAJ.dat` = archives one
+    after another on 32-byte boundaries, names `..._ACTION_<Name>_figatree`).
+  - A track's start frame moves its clock forward (`sample(frame + start)`); checked by `real_animations_when_available`:
+    looping animations (Wait1, Run, Dash, …) of Fox, Mario, Kirby, Popo meet at the loop point only with that sign.
+  - `pose::pose(tree, srt, root)` (bind pose = rest values), `FighterModel::{prepare, posed}`,
+    `StageRenderer::update_vertices` (CPU skinning; vertex buffers re-filled each frame).
+  - `stage_view PlFxNr.dat --anim Wait1` (or `Dash`) loops it; `--delay <ms>` times the screenshot. Checked on Wait1 and
+    Dash (screenshots outside the repo).
+- **2026-12-08 · 6.6 milestone 6/7 stepping stone (done)** — a replay in 3D, dev example.
+  - `actions.rs`: `ACTION_NAMES` (0–340, the Slippi spec's sheet as Slippi Lab's MIT `actionNameById` has them;
+    credited in `THIRD_PARTY_NOTICES`), `animation_for(anims, state)` = same name, or name + `1` (`Wait` → `Wait1`).
+    Nothing else: no aliases, no decomp tables.
+  - **Unmapped common states** (Fox, Falco, Marth, Puff, Falcon, Sheik checked by `unmapped_states_when_available`,
+    173–187 of 341 each): the deaths/respawn (0–13), `KneeBend` (jumpsquat), `LandingFallSpecial`, `RunDirect`,
+    `Attack13`, the `AttackS4*` angles (the files have `AttackS4` only) and for some `AttackS3*`/`Attack100*`,
+    `GuardSetOff` (shield stun), `GuardReflect`, `Escape` (spot dodge), `DownSpot{U,D}`, `CatchPull`, `CatchDashPull`,
+    `CaptureNeck/Foot`, `ReboundStop`, `Thrown*` (the throws' victims: those animations are in the thrower's file),
+    `AppealR/L`, all item-specific states, and every character-specific state (341+). They fall back to the Wait
+    state's animation (the Fall state's in the air). Each would need a game-logic rule, so they wait for the owner.
+  - `fighter.rs`: `character_code(external id)`, `NANA` (`PlNn*`; her own AJ file only has specials, so Popo's
+    animations are appended), `FighterAssets::load(files, code)` (model, data, AJ, prepared meshes, model scale from
+    the common attributes +0x8C as HSDLib names it), `FighterAssets::pose(state, frame, airborne, place)`.
+  - `stage::stage_file(id)` for the six legal stages; `camera::follow(frames)` (fighters' box, averaged over the last
+    20 frames, so the camera is a pure function of the frame); `Frame::clear_depth` so several renderers share a picture.
+  - `examples/replay_view.rs` (svr-render3d-gl): reads the `.slp` through `svr-replay`, draws stage + every character
+    (Nana too), pose per frame from position, facing, action state, state age − 1 (looping past the end); play/pause,
+    frame slider, drag/scroll. `SVR_MELEE_ISO=… cargo run -p svr-render3d-gl --example replay_view -- <replay.slp>`.
+    Checked on `test/fixtures/lras-fod-fox-puff-v3.19.0.slp` (screenshots outside the repo).
+  - Rough edges: Puff's jumps are character-specific states (bind-pose-ish Wait); no root motion handling (TransN);
+    the camera's pitch shows a lot of FoD's floor; stage parts all drawn (FoD trees in front); no items, effects,
+    stage animation, colours (costume 0 only), shield bubble, hitlag shake.
+- **2026-12-08 · 6.6 in-app 3D view (first version)** — `crates/app/src/viewer/sources/threed/`.
+  - `ThreeDSource::open(iso, &GameFrames, wake)` reads the disc and builds the scene (stage meshes, `FighterAssets` per
+    character, Nana included) on a `threed-load` thread; `paint(ui, rect, game, frame)` poses each character on the UI
+    thread (CPU skinning) and hands the meshes to an `egui_glow::CallbackFn`, which makes the renderers on its first
+    run (GL uploads only there) and then only refills vertex buffers. Camera: `camera::follow` over the last 20 frames
+    (a pure function of the frame), right-drag turns, the wheel zooms.
+  - `ViewerTab`: `show_3d`, `three`, `iso` (set by the app from the settings each frame), `paint_3d` falls back to the
+    2D view when off, without a disc, or when the disc fails (`three_d_switch` says why in the side panel).
+    `--3d` turns it on from the command line; `--screenshot` waits for the 3D load. `NativeOptions::depth_buffer: 24`.
+  - Checked in the real app (nested `kwin_wayland --virtual`, scratch HOME, `SVR_MELEE_ISO`) on the FoD, FD, Stadium,
+    Dream Land and doubles fixtures; screenshots kept outside the repo.
+  - `main` (PRs #19–#26) was merged into the branch on the owner's request (merge commit, no rebase).
+  - Missing / wrong: GL objects of a closed tab aren't freed (no GL context in `Drop`); costume colours (always `Nr`);
+    shields, items, projectiles, effects, stage animations, TEV and the stage's lights and fog; FD's edge lines magenta;
+    unmapped action states (above) show the Wait/Fall animation; no root-motion handling; Ganondorf shows his sword
+    (default visibility); not tested on Windows.
 - **2026-12-08 · 1.4** — Details panel in `crates/app/src/library/details/`: a right-hand panel in the library for the
   selected replay.
   - `model.rs` is the pure, tested part: `Details::new(&Stats, ports)` formats every number once (sections of
@@ -1344,6 +1592,110 @@ _(Append here: gotchas, deviations from the plan, things the next agent must kno
   - The panel is **always shown in the library** (a hint when nothing is selected): when it only appeared on the
     first selection, the filter bar wrapped and the list moved down a row under the pointer, so the second click of
     a double-click could open a different replay.
+- **2026-12-09 · 6.6 animation coverage** — branch `step/6.6-3d-anim` (from `step/6.6-3d-port`).
+  - `motion.rs`: `MotionTables::{from_dol, load}` reads the common motion-state table (341 states) and the 27
+    per-fighter tables (Nana's `Nn` is her own) from `main.dol` (`GameFiles::read_dol`): DOL sections from the header,
+    0x20-byte entries (HSDLib `MEX_MoveLogic`, first word = action-table index, `-1` = none). Addresses and counts
+    (`COMMON_TABLE`, `FIGHTER_TABLES`) are melee-3d-viewer `dol.ts`'s (possibly decomp-informed; see the decision log).
+    A disc whose state 0/1 aren't `-1` is "not 1.02" and falls back to name matching.
+  - `actions.rs`: `ActionTable::parse(archive, ftData root)` (+0x0C, 0x18-byte `SBM_FighterAction` entries, the
+    count from `Archive::extent`), `ActionMap::build(code, motion, anims, sources)` → per state `StateAnimation
+    { animation, flags }` (`AnimationFile::index_at`/`Animation::offset` joins the entry's AJ offset to the parsed
+    animation). Nana: her own table first, then Popo's at the same index with Popo's animations. The victim side of
+    a throw (`PlyTaro_Share_ACTION_T<Fighter>Throw…`) counts as unmapped. `stand_in(state)` = `CaptureWaitHi` for
+    `Thrown*`/`Shouldered*`/`Capture*`. Name matching (`animation_for`) remains when the map is empty.
+  - `FighterAssets::load` reads the DOL once per fighter; `load_with(files, code, Some(&motion))` reuses tables.
+    `pose` clamps the frame (no wrap), zeroes `TransN` for `ROOT_MOTION` entries. Callers (app `threed/mod.rs`,
+    `replay_view.rs`) pass `state_age` (no `− 1`).
+  - Coverage (`coverage_when_available` prints it per fighter): before, by name, 4318 of 9207 common states
+    (27 fighters × 341, ~160 each) and 0 specials; now 6942 of 9207 common (252–264 each) and 861 of 882 specials.
+    Unmapped with an index (the entry has no animation): angles/jabs the fighter doesn't have (`AttackS4Hi`,
+    `Attack13`, `Attack100*`; never entered), one of `DownSpotU/D`, `CaptureNeck/Foot`, the throw victims and
+    character captures (stand-in), Kirby/Puff `JumpAerialF/B` (they use their own states). States with index `-1`
+    (deaths, `Sleep`, `Rebirth`, …) fall back to Wait/Fall; melee-3d-viewer keeps the previous pose there.
+  - Ganondorf's sword was a bug: his data file's second high-detail group (the sword) has one option, so HSDLib's
+    default shows it, but the game starts him without it (only his taunt shows it). `fighter::starting_parts(code)`
+    (melee-3d-viewer `DEFAULT_PART`/`PEACH_PARTS`/`PICHU_PARTS`, costume 0) + `Visibility::hidden_from(start)` fix
+    it for Ganondorf, Sheik, Roy, Game & Watch, Peach and Pichu; other costumes are the costume work's. `dump_actions` (svr-render3d example) prints a data file's
+    action table.
+  - Not done: the victim's retargeted throw animation (`parts.ts`, `PlCo.dat`), Kirby's copy hats (more tracks than
+    joints), the `0x04000000` second root, keeping the previous pose for `-1` states.
+- **2026-12-09 · 6.6 items** — Items and projectiles in the 3D view (branch `step/6.6-3d-items`).
+  - `svr_replay::items` (`crates/replay/src/items.rs`): every 0x3B field as a plain `Item` (`misc` and the
+    missile / turnip face / charge helpers, `owner`, `instance_id` as `Option`s for older replays),
+    `items_in_row` and `Replay::items(frame)`. `examples/item_kinds.rs` lists the item types of replays
+    (`ITEM_FRAME=n` prints one frame's items).
+  - `svr_render3d::animjoint`: `HSD_AnimJoint` → `AOBJ` → `FOBJDesc` trees as a `FigaTree` (node i = joint i in
+    preorder), with looping or clamping. `svr_render3d::item`: `Article` (HSDLib's `SBM_Article`), `source(kind)`
+    (item id → `ItCo.dat` index or fighter article), `ItemModel::{srt, visible, pose}` and
+    `ItemLibrary::load(files, kinds) -> (lib, skipped)`: a missing file or model is skipped and reported, never an
+    error. `cargo test -p svr-render3d real_items -- --nocapture` with `SVR_MELEE_ISO` dumps every mapped article.
+  - App: `twod/frames.rs` `ItemState` gained `state, state_age, facing, vel, spawn_id, misc` (read through
+    `svr_replay::items`; the age counts frames in the same state by spawn id). `threed/items.rs` loads the models
+    on the loader thread (opening the disc a second time, to keep `threed::load` unchanged), poses each frame's
+    items (position, facing turn when the article's attributes say it turns, the article's scale, tilt along the
+    velocity for arrows, thrown needles and the missile) and draws them with a pool of `StageRenderer`s per item
+    type. `ThreeDSource::set_show_items` follows the side panel's switch (called in `tab/mod.rs` `paint_3d`).
+  - Checked in screenshots: Falco's laser and blaster, Samus's missile and charge shot, Sheik's needles, Dr.
+    Mario's pill, Mario's fireball, Peach's parasol, Game & Watch's turtle and parachute. Not checked (no replay):
+    Link's and Young Link's items, Ness, Pikachu, Peach's turnip, Ice Climbers, Luigi, Mewtwo, Yoshi's egg, the
+    common items. Game & Watch's other props draw but sit inside his own model, which shows all its props at
+    once (fighter area), so they weren't judged.
+  - Open: the state → animation identity is our own guess (see the decision log); the charge shot is drawn at
+    full size whatever its charge (no public rule for the scale); the turnip's face and material animations
+    (`HSD_MatAnimJoint`, texture swaps, colour flashes) aren't read; held items are drawn at the replay's item
+    position, not attached to the hand joint (`SBM_ItemModel` +8 is read as `held_by` but unused); Kirby's copy
+    items (0x82–0x99, in `PlKbCp*.dat`), Fox/Falco's illusion shadows, the capes, Disable, Toad's spores and
+    the stage / Pokémon items have no model mapping and are logged as not drawn. Each new item instance compiles
+    a `StageRenderer` (its own shader program); fine for a handful, could share one program later.
+- **2026-12-09 · 6.6 fighter extras** — Costumes, shields, status visuals, transforms and the HUD in the 3D view
+  (branch `step/6.6-3d-fighters`, merged with `step/6.6-3d-port` at 5774e3c).
+  - `svr_render3d::costume` (index → `PlXx<Col>.dat`), `FighterAssets::load_costume[_with]`, `FighterData::{shield_size,
+    shield_joint}` (joint unused, see the decision log), `Posed::joints`. `svr_render3d::status` (pure, tested: shield
+    active and radius, tint, shake, respawn platform, team shade, port colours) and `svr_render3d::shapes` (own sphere and
+    disc meshes). `src/fighter/gamewatch.rs`: G&W's outline shells and colour. `iso::env_iso()`: an empty
+    `SVR_MELEE_ISO` counts as unset everywhere (tests and the app's disc fallback).
+  - App: `twod/frames.rs` `PlayerTrack` gained `costume` and `shade`, `PlayerState` `flags`. `threed/fighters.rs`: the
+    cast (every track's model in its costume; Zelda and Sheik both loaded when either starts, the one matching the
+    frame's character drawn), posing, and `FighterGpu` (platforms and bodies with a tint uniform, then see-through
+    shields). The HUD (2D `paint_hud`) is painted over the 3D view when its checkbox is on (`tab/mod.rs` `paint_3d`).
+    `StageRenderer::paint_tinted` (`u_tint`, zero = no-op).
+  - Checked in screenshots (`--3d --screenshot`): costumes (Fox lavender, Falcon white, the doubles fixture's team
+    costumes), HUD, Game & Watch and Nana (`stage_view PlGwNr.dat --anim Wait1 --yaw 1.57`, `stage_view PlNnYe.dat`;
+    `stage_view` now applies the starting parts and G&W's outline hiding like the app). Not checked visually (no
+    replay): a Zelda ↔ Sheik transform (unit-tested model choice only), Ice Climbers in a replay, team shades.
+  - Open: Kirby's copy hats (decision log); G&W's outline colour and thinness; the shield sits at the body's
+    bounding-box centre, not a joint; the respawn platform is a disc, not the game's model; `cargo check --target
+    x86_64-pc-windows-gnu` passes for `svr-render3d` (all targets) and `svr-render3d-gl` (lib); the crates that pull
+    peppi (`lz4-sys`, `zstd-sys`) need a MinGW C toolchain, which this machine lacks, so the app wasn't checked for
+    Windows. No `std::os::unix` outside `#[cfg(unix)]` tests; the GL shaders pick GLSL 330 core or 300 es.
+- **2026-12-09 · 6.6 stages** — Stage materials, lighting, animation, camera framing (branch `step/6.6-3d-stage`, has
+  `step/6.6-3d-port` with the anim and items work merged in).
+  - `svr_render3d::hsd::{aobj, light}`: AnimJoint / MatAnimJoint / TexAnim sets (`load_anim_joint`,
+    `load_mat_anim_joint`, `AObj::clock/values`), lights and fog; `stage.rs` reads each part's anim sets (GOBJ +0x04),
+    mat anim sets (+0x08), lights (+0x18), fog (+0x1c) and the general points (`camera_limits()`, `blast_zones()`).
+    `examples/dump_dat.rs --materials` prints every DObj's material, TObjs and TEV.
+  - `model.rs` `Material` carries everything the shader needs (colours, render mode, joint flags, PE, up to four
+    `TexUse` with transform and TEV); `material.rs` applies MatAnims and builds a part's `Lighting`; the GL crate's
+    `shader.rs` is HSDLib's viewer shaders in one program (`update_materials`, `set_groups`, `set_lighting`,
+    `set_visible` on `StageRenderer`; a renderer without lighting uses `Frame::light`).
+  - `stage_scene.rs`: `StageScene::new(file)` / `pose(frame, &StageEvents) -> StagePose` (meshes, visibility, lighting
+    group per mesh). Joint tracks incl. PATH (our own spline formulas), NODE / BRANCH; FoD platform heights and Whispy
+    blows from the replay (`svr_replay::stage_events`: events 0x3F–0x41 with `fod_height`, `whispy_at`,
+    `stadium_at`); FD's magenta placeholder trims drawn pale violet. Decisions in the log (2026-12-09 rows).
+  - App: `threed/mod.rs` poses the stage each shown frame on the UI thread (cheap) and hands it to the paint callback;
+    `threed/cleanup.rs` frees a closed tab's GL objects at the next paint. `stage_view --frame <n>` shows a stage as
+    `StageScene` poses it (used for Battlefield and Yoshi's Story, which have no fixture replay).
+  - Checked in screenshots (not in git): all six stages in `stage_view --frame 600`; FD, FoD, Pokémon Stadium and
+    Dream Land (incl. Whispy blowing both ways) in the app with the fixtures. FD's magenta is gone, FoD and Stadium
+    frame the playable area.
+  - Open: Pokémon Stadium's transformations aren't drawn (the events are read; the transformation models and which
+    parts each shows are stage code, and no fixture reaches one); Stadium's big screen and FoD's pond reflection are
+    images the game renders at run time and show as plain surfaces; FD's white corner triangles (GrNLa part 3,
+    DObj 12, constant white, coplanar with the floor) are probably also coloured or hidden by stage code; FoD's
+    foreground leaves still cover part of the view at some angles; Randall moves along its PATH spline, but its
+    position wasn't compared with the game (no Yoshi's Story replay); every part plays its first animation set,
+    so phases the game switches between (FD's and Dream Land's backgrounds) don't change.
 - **2026-12-08 · 4.1** — Sessions: save, open, autosave and recovery.
   - Core: `svr_core::session` (`SCHEMA_VERSION` 1, `migrate` on a `serde_json::Value`, `read`/`write`, atomic
     `write_atomic`, `with_extension`, `name_from_path`). Additive fields (all `#[serde(default)]`):
@@ -1387,6 +1739,80 @@ _(Append here: gotchas, deviations from the plan, things the next agent must kno
     WM_DELETE_WINDOW close with unsaved changes is held back with the prompt and "Don't save" quits and leaves no
     recovery file. The file dialogs (Save As, Open, Save tab as session) weren't tried: Xvfb has no portal; the
     tests save and open without them.
+- **2026-12-09 · 6.6 effects** — The game's effects in the 3D view (branch `step/6.6-3d-effects`, from
+  `step/6.6-3d-port` at a3a74fe).
+  - `svr_render3d::effects`: `EffectFile` reads an effect file (`EfCoData.dat`, the fighters' `Ef*Data.dat`) as
+    HSDLib's `SBM_EffectTable` (particle bank, texture bank, models); `PreparedEffect::pose(age, place)` poses a model
+    with its AnimJoint, MatAnimJoint and joint visibility tracks and gives meshes without a PE of their own the
+    additive `ADDITIVE` PE. `effects::events`: `DeathKind` (by death state), `last_death`, `blast_place`,
+    `DEATH_BLAST_MODEL`. Fuzz-style tests for the reader.
+  - App: `threed/effects.rs` (`load` on the loader thread, `pose(lib, game, frame)`, `EffectGpu` pool of renderers
+    per model, like the items); `threed/mod.rs` has a small hook (scene field, pending slot, paint after items).
+  - Dev tools: `svr-render3d-gl --example effect_view [file] [--from i] [--count n] [--age a] [--materials] [--ages]`
+    (contact sheet of an effect file's models; `--ages` prints each mesh's visibility and size per age without a
+    window); `svr-replay --example fighter_events <slp> [from] [to]` (deaths, damage, hitlag, stock changes).
+  - Effect models in `EfCoData.dat` by look (contact sheet, not yet tied to an occasion except 25): 1-3, 16-24
+    dust/impact sprays, 7 crossed orange arcs, 11-14 shield-like spheres, 15 red/white swirl, 25/26 the blast (26 a
+    half-size copy with frame count 0), 27-31 rock/shell debris, 33 green ring, 34 a yellow ring, 35 an electric
+    bar, 36 a blue glow, 37 an ice block, 38 a white V spray, 43 a bubble, 44 a fire column, 45 a blue electric
+    ring, 46 white streaks.
+  - Checked against Dolphin (`dolphin_ref.sh`, FD fixture frames 2055-2085, 3297-3306, 5260-5267; side by side in
+    the scratchpad, not in git): the blast's model, start frame, place and direction match; its dome is somewhat
+    brighter than the game's. The camera differs (not this area).
+  - **Not done, needs the owner's decision:** almost everything else the game shows as an effect is a particle
+    generator (hit sparks, smoke and dust, the blast's port-coloured column, star, sparkles and smoke, launch smoke,
+    shield hit sparks). HSDLib (MIT) has a particle system (`HSDRawViewer/Rendering/Renderers/ParticleSystem.cs`,
+    `ParticleGenerator.cs`, `Particle.cs`, `HSDRaw/Tools/ParticleEncoding.cs`) that could be ported to run
+    `EfCoData`'s generators. What no allowed source gives is which generator or model the game starts on which
+    occasion (hit element and size, dash, landing, shield hit and break), where and turned how: that is the game's
+    effect dispatch, which only melee-3d-viewer's decompilation-derived `fx/dispatch.ts`, `fx/contact.ts` and
+    `fx/script.ts` contain. Options: identify each one by eye in Dolphin (slow, and the choice by element/size
+    stays guesswork), accept those tables, or leave particles out. Sword trails (Marth, Roy, Link) likewise: their
+    shape and colours are game code (melee-3d-viewer `fx/swordtrail.ts`, decompilation-derived).
+- **2026-12-09 · 6.6 anim and item gaps** — branch `step/6.6-3d-anim2` (from `step/6.6-3d-port`).
+  - `svr_render3d::thrown`: `PartMap` (PlCo.dat's named-part → joint table per internal character id, minus the
+    parts a model leaves out), `Throws` (per state, the animation this fighter's throw plays on a victim) and
+    `FighterAssets::pose_thrown(state, age, place, &thrower)`. App `threed/fighters.rs` `thrower()` picks the thrower
+    (decision log). Checked against Dolphin: Falcon's down throw on Puff (`ko-fd-puff-falcon-v3.20.slp` 1432, 1440).
+  - `svr_render3d::still`: states without an animation hide the fighter (`DeadDown/Left/Right/Up`, `Sleep`, `Entry`)
+    or keep the pose of the latest animated frame (`EntryEnd`, `Bury`, the boss/Koopa captures, …); `FallF`/`FallB`
+    keep the Fall fallback. Checked in Dolphin at frames -120, -70, 2080.
+  - Compared with Dolphin (`ko-fd-puff-falcon-v3.20.slp` 702, 752, 808, 1055, 1110, 1620, 2500, 3940, 4540; pictures
+    not in git): poses match. Differences outside animation: Puff's costume hat (her `Re`/`Bu`/`Gr`/`Ye` files have a
+    second root, `PlyPurin<Col>Hat_TopN_joint`, the flower/bow/…, which we don't draw; the joint it follows is only
+    known from a decompilation-citing melee-3d-viewer comment, so it needs the owner or an observation-based fit);
+    the status tints (`status.rs`) tint Puff pale blue in Rest and other intangible frames, where the game shows no
+    tint.
+  - `CaptureWaitKirby` (inhaled) and `BarrelWait` keep the held pose; the game likely hides the fighter there, not
+    checked (no replay).
+  - Not done, needs the owner: Rollout's spin, the `0x04000000` second root and the held item's hand pose are only
+    known from melee-3d-viewer files that cite the decompilation (`rollout.ts`, `fighter.ts applyAnim`,
+    `itemhold.ts`, `parts.ts`). The charge shot's size per charge (replay misc byte 4 is the power; the scale rule
+    isn't public), the turnip face and item MatAnims, Kirby's copy items and hats and item 0x38 (6 frames under FoD
+    in `lras-fod-fox-puff-v3.19.0.slp`, off camera in Dolphin) have no replay on this machine to check against.
+  - Entry: the game draws both fighters as a white glow while `EntryStart`/`EntryEnd` play; ours draws them plain
+    (an effect, not an animation).
+- **2026-12-09 · 6.6 stage polish** — branch `step/6.6-3d-stage2` (from `step/6.6-3d-port`).
+  - Checked against the playback Dolphin (`dolphin_ref.sh`) at the same replay frames: FD, FoD, PS, DL (fixtures),
+    Yoshi's Story and Battlefield (slippi-js test replays, used in place). Screenshots stay local.
+  - FD's trims: the game shows them pure magenta in every background phase, so the file's colour is drawn as is
+    (the pale-violet placeholder is gone). FD's white corner triangles are white in the game too.
+  - `gl/src/shader.rs`: a GX colour channel's lit colour is clamped to 1 before it's multiplied in, and a
+    vertex-coloured material takes the vertex colour as its material colour (Yoshi's Story no longer washed out).
+  - `svr_render3d::stadium`: Pokémon Stadium's transformation fields (`GrPs1-4.dat`, loaded by
+    `StageScene::stadium`, the app does it for stage 3) shown and moved from the replay's `0x41` events
+    (`fields_at`; motion measured from recorded fighter heights, see the decision log). `stage_view --stadium
+    <type>[:<scale>]` shows a field.
+  - Follow camera's smallest box is 112 × 64 (close fighters about as big as in the game).
+  - `--screenshot` waits for the clamped frame when `--frame` is past the replay's end (the doubles fixture ends
+    at frame 53, so `--frame 600` timed out).
+  - Open / needs the owner: FD's (and Battlefield's) background phases: FD switches from the galaxy to the grid
+    around frame 1900–2100 in two replays but not by 2400 in a third (`finalizedFrame.slp`), so the switch isn't
+    tied to the frame; what decides it can't be read from the replay. Stadium's big screen (what it shows is game
+    code) and FoD's pond (a reflection the game renders at run time) are unchanged. Our app can't open slippi-js'
+    `stadiumTransformations.slp` (v3.17; peppi: "failed to fill whole buffer"), so the transformations were
+    checked in `stage_view` and by the recorded heights, not in the app. Rock (type 6) is `GrPs4.dat` by
+    elimination (no replay here has one). The game's camera isn't ported: framing is close, not the same.
 - **2026-12-09 · 4.2** — Missing-replay relinking and relative paths.
   - `crates/core/src/session/` (additive): `base_dir`, `portable_path` / `portable` (replays in or under the session's
     folder written relative, `/` on every OS), `resolve_path` / `resolve` (relative paths, either separator, against the

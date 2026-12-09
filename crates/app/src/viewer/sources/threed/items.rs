@@ -1,0 +1,224 @@
+//! Items and projectiles in the 3D view: their models are read with the rest of the scene, each
+//! frame's items are posed from the replay's item frames (type, state, position, facing; the
+//! state's age is counted by spawn id), and drawn from a pool of renderers per item type.
+//!
+//! Item types without a model (not mapped yet, a missing or damaged file) are skipped and
+//! logged once, never an error: the rest of the view still draws.
+
+use super::super::twod::frames::{GameFrames, ItemState};
+use glam::{Mat4, Vec3};
+use std::collections::{BTreeSet, HashMap};
+use std::path::Path;
+use std::sync::{Arc, Mutex};
+use svr_core::Frame;
+use svr_render3d::iso::GameFiles;
+use svr_render3d::item::ItemLibrary;
+use svr_render3d::model::WorldMesh;
+use svr_render3d_gl::{Frame as GlFrame, StageRenderer};
+
+/// Every item type that appears in `game`.
+pub fn kinds(game: &GameFrames) -> Vec<u16> {
+    let set: BTreeSet<u16> = (game.first..=game.last)
+        .flat_map(|f| game.items(f).iter().map(|i| i.kind))
+        .collect();
+    set.into_iter().collect()
+}
+
+/// Read the models of `kinds` from the disc at `iso` (runs on the loader thread). What can't be
+/// drawn is logged and left out.
+pub fn load(iso: &Path, kinds: &[u16]) -> ItemLibrary {
+    if kinds.is_empty() {
+        return ItemLibrary::default();
+    }
+    let mut files = match GameFiles::open_iso(iso) {
+        Ok(f) => f,
+        Err(e) => {
+            eprintln!("3D view: no items: {}: {e}", iso.display());
+            return ItemLibrary::default();
+        }
+    };
+    let (lib, skipped) = ItemLibrary::load(&mut files, kinds.iter().copied());
+    for s in skipped {
+        eprintln!("3D view: not drawn: {s}");
+    }
+    lib
+}
+
+/// Items that point the way they fly: arrows, Sheik's thrown needles, Samus's missile (as
+/// melee-3d-viewer, MIT, draws them).
+const TILTS: [u16; 4] = [0x40, 0x41, 0x4f, 0x5f];
+
+/// Where an item is drawn: its position, turned to face the way it faces when its model turns,
+/// and for [`TILTS`] tipped to point along its velocity.
+fn place(it: &ItemState, turns: bool) -> Mat4 {
+    let mut at = Mat4::from_translation(Vec3::new(it.x, it.y, 0.0));
+    let f = it.facing.signum();
+    let [vx, vy] = it.vel;
+    if TILTS.contains(&it.kind) && f != 0.0 && vx.hypot(vy) > 1e-3 {
+        // the model points +x (turned: the way it faces); tip it from there to the velocity
+        at *= Mat4::from_rotation_z((vy * f).atan2(vx * f));
+    }
+    if turns && f != 0.0 {
+        at * Mat4::from_rotation_y(f * std::f32::consts::FRAC_PI_2)
+    } else {
+        at
+    }
+}
+
+/// The meshes of every drawn item on `frame`, by item type, in the replay's order.
+pub fn pose(lib: &ItemLibrary, game: &GameFrames, frame: Frame) -> Vec<(u16, Vec<WorldMesh>)> {
+    game.items(frame)
+        .iter()
+        .filter_map(|it| {
+            let m = lib.models.get(&it.kind)?;
+            let posed = m.pose(it.state, it.state_age as f32, place(it, m.article.turns));
+            Some((it.kind, posed.meshes))
+        })
+        .collect()
+}
+
+/// The posed items for the next paint (`None`: unchanged since the last one).
+pub type Pending = Arc<Mutex<Option<Vec<(u16, Vec<WorldMesh>)>>>>;
+
+/// GL renderers for items, made on the GL thread as more instances of a type are on screen.
+#[derive(Default)]
+pub struct ItemGpu {
+    /// Renderers per item type; the n-th item of a type on screen uses the n-th.
+    pool: HashMap<u16, Vec<StageRenderer>>,
+    /// The instances drawn in the last update, `(type, pool index)`.
+    drawn: Vec<(u16, usize)>,
+    failed: bool,
+}
+
+impl ItemGpu {
+    /// Hand over every renderer (to delete them; see `cleanup`).
+    pub fn take_renderers(&mut self) -> Vec<StageRenderer> {
+        self.drawn.clear();
+        self.pool.drain().flat_map(|(_, v)| v).collect()
+    }
+
+    /// Take the newly posed items (if any) into the renderers, then draw the current ones.
+    pub fn paint(
+        &mut self,
+        gl: &eframe::glow::Context,
+        lib: &ItemLibrary,
+        new: Option<Vec<(u16, Vec<WorldMesh>)>>,
+        f: &GlFrame,
+    ) {
+        if let Some(items) = new {
+            self.drawn.clear();
+            let mut used: HashMap<u16, usize> = HashMap::new();
+            for (kind, meshes) in items {
+                let n = used.entry(kind).or_default();
+                let pool = self.pool.entry(kind).or_default();
+                if *n < pool.len() {
+                    pool[*n].update_vertices(gl, &meshes);
+                } else if !self.failed {
+                    let Some(m) = lib.models.get(&kind) else { continue };
+                    match StageRenderer::new(gl, &meshes, &m.textures.images) {
+                        Ok(r) => pool.push(r),
+                        Err(e) => {
+                            eprintln!("3D view: can't draw items: {e}");
+                            self.failed = true;
+                            continue;
+                        }
+                    }
+                } else {
+                    continue;
+                }
+                self.drawn.push((kind, *n));
+                *n += 1;
+            }
+        }
+        for (kind, i) in &self.drawn {
+            if let Some(r) = self.pool.get(kind).and_then(|p| p.get(*i)) {
+                r.paint(gl, f);
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::path::PathBuf;
+
+    fn game(name: &str) -> GameFrames {
+        let p = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../test/fixtures")
+            .join(name);
+        super::super::super::twod::load(&p).unwrap().game
+    }
+
+    #[test]
+    fn lists_the_item_kinds_of_a_replay() {
+        assert_eq!(kinds(&game("broken-truncated.slp")), [0x37, 0x4b]);
+        assert!(kinds(&game("timeout-dl-puff-ditto-v3.19.1.slp")).is_empty());
+    }
+
+    #[test]
+    fn a_missing_disc_means_no_items_not_a_panic() {
+        assert!(load(Path::new("/does/not/exist.iso"), &[0x37]).models.is_empty());
+    }
+
+    #[test]
+    fn items_turn_only_when_their_model_turns() {
+        let it = ItemState {
+            kind: 0x37,
+            x: 1.0,
+            y: 2.0,
+            owner: None,
+            state: 0,
+            state_age: 0,
+            facing: -1.0,
+            vel: [0.0; 2],
+            spawn_id: 0,
+            misc: None,
+        };
+        let p = place(&it, true).transform_point3(Vec3::X);
+        assert!((p - Vec3::new(1.0, 2.0, 1.0)).length() < 1e-5, "{p}");
+        let p = place(&it, false).transform_point3(Vec3::X);
+        assert!((p - Vec3::new(2.0, 2.0, 0.0)).length() < 1e-5, "{p}");
+    }
+
+    #[test]
+    fn arrows_point_along_their_velocity() {
+        let mut it = ItemState {
+            kind: 0x40,
+            x: 0.0,
+            y: 0.0,
+            owner: None,
+            state: 0,
+            state_age: 0,
+            facing: 1.0,
+            vel: [1.0, 1.0],
+            spawn_id: 0,
+            misc: None,
+        };
+        // without turning, +x is the way the arrow points
+        let d = place(&it, false).transform_vector3(Vec3::X);
+        assert!((d - Vec3::new(1.0, 1.0, 0.0).normalize()).length() < 1e-5, "{d}");
+        // facing left and flying down-left: its nose (−x before tipping) points down-left
+        it.facing = -1.0;
+        it.vel = [-1.0, -1.0];
+        let d = place(&it, false).transform_vector3(-Vec3::X);
+        assert!(
+            (d - Vec3::new(-1.0, -1.0, 0.0).normalize()).length() < 1e-5,
+            "{d}"
+        );
+    }
+
+    /// The lasers of a fixture pose from `SVR_MELEE_ISO`; skipped (passes) without it.
+    #[test]
+    fn poses_a_fixtures_items_when_available() {
+        let Some(iso) = svr_render3d::iso::env_iso() else {
+            eprintln!("SVR_MELEE_ISO not set: skipped");
+            return;
+        };
+        let g = game("broken-truncated.slp");
+        let lib = load(Path::new(&iso), &kinds(&g));
+        assert!(lib.models.contains_key(&0x37));
+        let posed: usize = (g.first..=g.last).map(|f| pose(&lib, &g, f).len()).sum();
+        assert!(posed >= 52, "{posed}");
+    }
+}

@@ -1,0 +1,192 @@
+Third-party notices for crates/render3d (svr-render3d, svr-render3d-gl)
+=========================================================================
+
+The code in this directory is a Rust port of parts of melee-3d-viewer's 3D renderer
+(https://github.com/briandle00/melee-3d-viewer, commit d58321c, src/render3d/). Parts of
+that code are themselves adapted from noclip.website (https://github.com/magcius/noclip.website).
+Where noted, the .dat format handling was also checked against HSDLib
+(https://github.com/Ploaj/HSDLib). Some parts are written from HSDLib's description alone,
+not from melee-3d-viewer: the fighter data file's mesh visibility tables
+(SBM_FighterData, SBM_PlayerModelLookupTables, ScriptRenderer.ResetModelState) and the
+figatree / keyframe animation format (HSD_FigaTree, HSD_Track, FOBJ_Decoder, FOBJ_Player), and
+the items' data in src/item.rs and src/animjoint.rs (SBM_Article, SBM_ItemCommonAttr,
+SBM_ItemState, SBM_ItemModel, SBM_ArticlePointer, itPublicData, HSD_AnimJoint, HSD_AOBJ,
+HSD_FOBJDesc, JointTrackType's branch track and LiveJObj's hidden flag). The item type ids are
+the Slippi replay spec's public list (as Slippi Lab's src/common/ids.ts, itemNamesById, names
+them); the fighters' article indices agree with melee-3d-viewer's article table.
+The public action-state names in src/actions.rs (the list the Slippi replay spec links to)
+are taken from Slippi Lab (https://github.com/frankborden/slippilab, commit 7ec0a2fe,
+src/common/ids.ts, actionNameById).
+Which animation each action state plays (src/motion.rs, src/actions.rs): the fighter action
+table's layout is HSDLib's SBM_FighterActionTable / SBM_FighterAction, and the motion-state
+entry's layout HSDLib's MEX_MoveLogic. The NTSC 1.02 addresses and state counts of the
+motion-state tables in the game executable (src/motion.rs, FIGHTER_TABLES / COMMON_TABLE) are
+offsets from melee-3d-viewer's src/render3d/dol.ts (DOL_TABLES), possibly decompilation-informed;
+they are only used to read the user's own main.dol at run time and nothing read is shipped.
+Also from melee-3d-viewer: Nana's fallback to Popo's action table at the same index, the
+root-motion flag 0x80000000 and its TransN joint (fighter.ts applyAnim), and holding the last
+animation frame (animtime.ts), and the fighters' starting mesh parts in src/fighter.rs
+(fighter.ts DEFAULT_PART, PEACH_PARTS, PICHU_PARTS).
+Fighter extras (src/costume.rs, src/fighter.rs, src/fighter/gamewatch.rs, src/status.rs): the
+costume index -> costume file list per character is melee-3d-viewer's fighter.ts FIGHTERS table
+(every name checked against the disc's file list); costumes without visibility tables of their
+own taking the first costume's, the metal model's tables (HSDLib's MetalMainModel) hidden, and
+Mr. Game & Watch's outline shells (his article slot 10's lookup tables) and per-costume colour
+(his special attributes +0x4, four bytes a costume) are from melee-3d-viewer's fighter.ts; its
+comments name the game functions they were found in, so those two G&W offsets are possibly
+decompilation-informed facts. The shield size (SBM_CommonFighterAttributes +0x90, ShieldSize)
+and shield bone (SBM_PlayerModelLookupTables +0x11, ShieldBone) are HSDLib's; the status flags,
+hurtbox state, hitlag frames, shield health, costume index and team shade are the Slippi replay
+spec's public fields. Shield bubbles, tints, blinking, shake, the respawn platform and the team
+shade tint are our own drawing.
+Stages (src/stage.rs, src/stage_scene.rs, src/material.rs, src/hsd/aobj.rs, src/hsd/light.rs,
+gl/src/shader.rs): the stage file's layout is HSDLib's SBM_Map_Head, SBM_Map_GOBJ,
+SBM_GeneralPoint(s) and SBM_GroundParam; joint and material animation (HSD_AnimJoint,
+HSD_MatAnimJoint, HSD_MatAnim, HSD_TexAnim, HSD_AOBJ) and lights and fog (HSD_Light, HSD_FogDesc)
+are read as HSDLib describes them and applied as its viewer does (LiveMaterial, LiveTObj,
+MatAnimManager); the GLSL condenses HSDLib's viewer shaders (HSDRawViewer/Shader/gx.vert, gx.frag,
+gx_material.frag, gx_lightmap.frag, gx_alpha_test.frag, gx_uv.frag) and their setup in
+RenderJObj.cs. From melee-3d-viewer: the AObj/AnimJoint loading and track meanings (hsd.ts
+loadAObj, loadAnimJoint) and how a PATH track places a joint and how material tracks are applied
+(skeleton.ts). Splines are evaluated with the standard linear, Bezier, B-spline and cardinal
+formulas, not melee-3d-viewer's spline code. melee-3d-viewer's stage logic (gr/*.ts, the STAGES
+table) and texp.ts are not used.
+Effects (src/effects/): an effect file's table is read as HSDLib's SBM_EffectTable /
+SBM_EffectModel describe it, its models with the joint and material animation readers above.
+Which model the game shows when, where and how it turns were found by watching the game in
+Dolphin next to the replay's action states (the public Slippi spec and libmelee's Action list
+name them). Nothing of melee-3d-viewer's effect code (effects3d.ts, fx/, hitlag.ts) is used.
+
+Thrown fighters (src/thrown.rs): PlCo.dat's per-fighter named-part tables and the parts a model
+leaves out are read as HSDLib describes them (SBM_BoneLookupTable, BoneTables,
+SBM_PlCoFighterBoneExt) and laid on the victim as HSDLib's ScriptRenderer does for its throw
+dummy (ThrowDummyLookup). melee-3d-viewer's parts.ts is not used. States without an animation
+(src/still.rs): hidden or holding the last pose, as observed in the playback Dolphin.
+
+Those projects' notices follow. The rest of this
+repository is GPL-3.0-or-later; the ported code is used under the MIT licences below.
+
+No game data is included: every model, texture and animation is read from the user's own
+Melee disc image at run time.
+
+
+------------------------------------------------------------------------------
+melee-3d-viewer
+------------------------------------------------------------------------------
+
+MIT License
+
+Copyright (c) 2023 Frank Borden
+Copyright (c) 2026 briandle00
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
+
+------------------------------------------------------------------------------
+noclip.website (bundled with melee-3d-viewer as src/render3d/LICENSE-noclip.txt)
+------------------------------------------------------------------------------
+
+NOTE
+
+Some implementations of game softwares were reverse-engineered, and not in a "clean-room"
+manner. The re-interpretations of these original game softwares are available under the
+MIT License.
+
+Some files written specifically for the noclip project have not been reverse engineered,
+and are available solely under the MIT License as displayed below. Please contact
+Jasper St. Pierre at jstpierre@mecheye.net for further details on which source files are
+completely clean from a reverse-engineering standpoint, and which are not.
+
+
+
+MIT License
+
+Copyright (c) 2018 Jasper St. Pierre
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
+
+------------------------------------------------------------------------------
+HSDLib
+------------------------------------------------------------------------------
+
+MIT License
+
+Copyright (c) 2021 Ploaj
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
+
+------------------------------------------------------------------------------
+Slippi Lab (action-state names only)
+------------------------------------------------------------------------------
+
+MIT License
+
+Copyright (c) 2023 Frank Borden
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.

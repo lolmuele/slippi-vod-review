@@ -1,0 +1,781 @@
+//! A fighter's files: the model (`PlXxNr.dat` and its colour variants: one joint tree, the root
+//! named `Ply<Name>5K_Share_joint`) and the data file (`PlXx.dat`, root `ftData<Name>`), whose
+//! model lookup tables say which of the model's meshes are shown by default.
+//!
+//! The data file's layout and the meaning of its visibility tables follow HSDLib (MIT, Ploaj):
+//! `SBM_FighterData` (+0x08 the model lookup tables), `SBM_PlayerModelLookupTables`,
+//! `SBM_CostumeLookupTable`, `SBM_LookupTable`/`SBM_LookupEntry`, and the default state its viewer
+//! sets in `ScriptRenderer.ResetModelState` (each high-detail group shows its first option and
+//! hides the others; every low-detail mesh is hidden). melee-3d-viewer's handling is not used.
+
+use crate::LoadError;
+use crate::actions::{ActionMap, ActionTable, ROOT_MOTION, Source};
+use crate::anim::{AnimationFile, Srt};
+use crate::hsd::archive::{Archive, HsdError, Result};
+use crate::hsd::scene::{JointTree, load_joint};
+use crate::iso::GameFiles;
+use crate::model::{PreparedModel, Textures, WorldMesh, world_meshes};
+use crate::motion::MotionTables;
+use crate::pose::{bind_pose, pose};
+use glam::Mat4;
+use std::collections::HashSet;
+
+mod gamewatch;
+
+#[derive(Clone, Debug)]
+pub struct FighterModel {
+    pub archive: Archive,
+    /// The root's public name.
+    pub root_name: String,
+    pub tree: JointTree,
+}
+
+impl FighterModel {
+    /// Read a model file (`"PlFxNr.dat"`); a missing file or one without a model root is an
+    /// error naming it.
+    pub fn load(files: &mut GameFiles, name: &str) -> std::result::Result<FighterModel, LoadError> {
+        let bytes = files.read(name).map_err(|e| LoadError::read(name, e))?;
+        FighterModel::parse(&bytes).map_err(|source| LoadError::Damaged {
+            file: name.to_owned(),
+            source,
+        })
+    }
+
+    pub fn parse(file: &[u8]) -> Result<FighterModel> {
+        let archive = Archive::parse(file)?;
+        let (root_name, root) = archive
+            .publics
+            .iter()
+            .find(|(n, _)| n.ends_with("_Share_joint"))
+            .cloned()
+            .ok_or_else(|| HsdError::NotAnArchive("not a fighter model (no *_Share_joint)".into()))?;
+        let tree = load_joint(&archive, root)?;
+        Ok(FighterModel {
+            archive,
+            root_name,
+            tree,
+        })
+    }
+
+    /// Every mesh in the bind pose, placed by `place`, and the textures they use. Meshes whose
+    /// DObj index is in `hidden` (see [`Visibility::hidden`]) are left out.
+    pub fn bind_meshes(&self, place: Mat4, hidden: &HashSet<usize>) -> Result<(Vec<WorldMesh>, Textures)> {
+        let mut textures = Textures::default();
+        let world = bind_pose(&self.tree, place);
+        let meshes = world_meshes(&self.archive, &self.tree, &world, &mut textures, &|d| {
+            !hidden.contains(&d)
+        })?;
+        Ok((meshes, textures))
+    }
+}
+
+impl FighterModel {
+    /// The meshes not in `hidden`, decoded once for posing (textures into `textures`).
+    pub fn prepare(&self, hidden: &HashSet<usize>, textures: &mut Textures) -> Result<PreparedModel> {
+        PreparedModel::new(&self.archive, &self.tree, textures, &|d| !hidden.contains(&d))
+    }
+
+    /// The prepared meshes in the pose `srt` (from [`crate::anim::FigaTree::pose`]), placed by
+    /// `place`.
+    pub fn posed(&self, prepared: &PreparedModel, srt: &[Srt], place: Mat4) -> Vec<WorldMesh> {
+        prepared.pose(&self.tree, &pose(&self.tree, srt, place))
+    }
+}
+
+/// A fighter's data file (`PlFx.dat`), as far as the 3D view reads it.
+#[derive(Clone, Debug)]
+pub struct FighterData {
+    pub archive: Archive,
+    /// The root's public name (`ftDataFox`).
+    pub root_name: String,
+    root: u32,
+}
+
+/// One costume's mesh visibility tables (HSDLib's `SBM_CostumeLookupTable`). Each group is a
+/// list of options, each option the DObj indices (preorder over the model's joints, each joint's
+/// DObj list in order) it shows.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Visibility {
+    /// High-detail groups (`HighPoly`): by default each shows its first option only.
+    pub high: Vec<Vec<Vec<u8>>>,
+    /// Low-detail groups (`LowPoly`): hidden by default.
+    pub low: Vec<Vec<Vec<u8>>>,
+    /// The metal model's groups (`MetalMainModel`, the fourth table): hidden by default, as
+    /// melee-3d-viewer's `fighter.ts` hides its lookup 3 (MIT, see `THIRD_PARTY_NOTICES`).
+    pub metal: Vec<Vec<Vec<u8>>>,
+}
+
+impl Visibility {
+    /// The DObjs hidden by default: HSDLib's `ResetModelState`, applied in the same order (a
+    /// DObj named by more than one option ends up as the last one set it).
+    pub fn hidden(&self) -> HashSet<usize> {
+        self.hidden_from(&[])
+    }
+
+    /// The DObjs hidden when high-detail group `g` shows option `start[g]` (none when `-1`; the
+    /// first when `start` doesn't say): a fighter's starting parts, see [`starting_parts`].
+    pub fn hidden_from(&self, start: &[i8]) -> HashSet<usize> {
+        let mut state: std::collections::HashMap<usize, bool> = std::collections::HashMap::new();
+        // the metal model's meshes first, so that a high-detail option showing one wins
+        for &d in self.metal.iter().flatten().flatten() {
+            state.insert(usize::from(d), false);
+        }
+        for (g, group) in self.high.iter().enumerate() {
+            let shown = start.get(g).copied().unwrap_or(0);
+            for (i, option) in group.iter().enumerate() {
+                for &d in option {
+                    state.insert(usize::from(d), usize::try_from(shown).ok() == Some(i));
+                }
+            }
+        }
+        for group in &self.low {
+            for option in group {
+                for &d in option {
+                    state.insert(usize::from(d), false);
+                }
+            }
+        }
+        state
+            .into_iter()
+            .filter(|&(_, shown)| !shown)
+            .map(|(d, _)| d)
+            .collect()
+    }
+}
+
+/// Which option of each high-detail mesh group a fighter starts with in a match, where it isn't
+/// the first (`-1`: none), for the default costume: Ganondorf's sword and Sheik's second part only
+/// show in moves that bring them out, and so on. melee-3d-viewer's `fighter.ts`
+/// (`DEFAULT_PART`, `PEACH_PARTS`, `PICHU_PARTS`; MIT, see `THIRD_PARTY_NOTICES`).
+pub fn starting_parts(code: &str) -> &'static [i8] {
+    match code {
+        "Gw" => &[0, -1, 0, 0, -1, -1, -1, -1, -1, -1, -1],
+        "Sk" | "Gn" => &[0, -1],
+        "Fe" => &[0, 0, -1],
+        "Pe" => &[0, 0, 0, -1, 0, -1, 0],
+        "Pc" => &[0, -1, -1, -1],
+        _ => &[],
+    }
+}
+
+/// Bytes per `SBM_CostumeLookupTable`, `SBM_LookupTable` and `SBM_LookupEntry`.
+const COSTUME_SIZE: u32 = 0x10;
+const TABLE_SIZE: u32 = 0x08;
+/// More groups, options or DObjs a table than this is a damaged file.
+const MAX_TABLES: usize = 256;
+
+impl FighterData {
+    /// Read a fighter data file (`"PlFx.dat"`); a missing file or one without an `ftData` root
+    /// is an error naming it.
+    pub fn load(files: &mut GameFiles, name: &str) -> std::result::Result<FighterData, LoadError> {
+        let bytes = files.read(name).map_err(|e| LoadError::read(name, e))?;
+        FighterData::parse(&bytes).map_err(|source| LoadError::Damaged {
+            file: name.to_owned(),
+            source,
+        })
+    }
+
+    /// Where the `ftData` root is in [`FighterData::archive`].
+    pub fn root(&self) -> u32 {
+        self.root
+    }
+
+    pub fn parse(file: &[u8]) -> Result<FighterData> {
+        let archive = Archive::parse(file)?;
+        let (root_name, root) = archive
+            .publics
+            .iter()
+            .find(|(n, _)| n.starts_with("ftData"))
+            .cloned()
+            .ok_or_else(|| HsdError::NotAnArchive("not a fighter data file (no ftData root)".into()))?;
+        archive.bytes(root, 0x60)?;
+        Ok(FighterData {
+            archive,
+            root_name,
+            root,
+        })
+    }
+
+    /// The model scale from the common attributes (`SBM_FighterData` +0 →
+    /// `SBM_CommonFighterAttributes` +0x8C, as HSDLib describes them); `None` when absent or absurd.
+    pub fn model_scale(&self) -> Option<f32> {
+        let a = &self.archive;
+        let attrs = a.ptr(self.root).ok()??;
+        let s = a.f32(attrs.checked_add(0x8c)?).ok()?;
+        (s.is_finite() && s > 0.0 && s < 100.0).then_some(s)
+    }
+
+    /// The shield size from the common attributes (`SBM_CommonFighterAttributes` +0x90,
+    /// HSDLib's `ShieldSize`); `None` when absent or absurd.
+    pub fn shield_size(&self) -> Option<f32> {
+        let a = &self.archive;
+        let attrs = a.ptr(self.root).ok()??;
+        let s = a.f32(attrs.checked_add(0x90)?).ok()?;
+        (s.is_finite() && s > 0.0 && s < 1000.0).then_some(s)
+    }
+
+    /// The joint the shield sits on (`SBM_PlayerModelLookupTables` +0x11, HSDLib's `ShieldBone`);
+    /// `None` when the file has no tables. Not used: it doesn't index our preorder joint list
+    /// (Captain Falcon's lands at his feet, Kirby's is past his model's last joint), so the 3D
+    /// view centres the shield on the posed body instead.
+    pub fn shield_joint(&self) -> Option<usize> {
+        let a = &self.archive;
+        let tables = a.ptr(self.root + 0x08).ok()??;
+        a.bytes(tables, 0x18).ok()?;
+        a.u8(tables + 0x11).ok().map(usize::from)
+    }
+
+    /// The mesh visibility tables of costume `costume` (0 is the `Nr` model), `None` when the
+    /// file has none for it.
+    pub fn visibility(&self, costume: usize) -> Result<Option<Visibility>> {
+        let a = &self.archive;
+        let Some(tables) = a.ptr(self.root + 0x08)? else {
+            return Ok(None);
+        };
+        a.bytes(tables, 0x18)?;
+        let groups = a.i32(tables)?;
+        let Ok(groups) = usize::try_from(groups) else {
+            return Ok(None);
+        };
+        if groups > MAX_TABLES {
+            return Err(HsdError::Malformed(format!("{groups} mesh visibility groups")));
+        }
+        let Some(costumes) = a.ptr(tables + 0x04)? else {
+            return Ok(None);
+        };
+        let Ok(costume) = u32::try_from(costume) else {
+            return Ok(None);
+        };
+        let Some(entry) = costume
+            .checked_mul(COSTUME_SIZE)
+            .filter(|&o| {
+                o.checked_add(COSTUME_SIZE)
+                    .is_some_and(|e| e as usize <= a.extent(costumes))
+            })
+            .map(|o| costumes + o)
+        else {
+            return Ok(None);
+        };
+        // a costume without a table of its own uses the first costume's (melee-3d-viewer's
+        // `fighter.ts` does the same; most fighters fill in only the first costume's tables)
+        let table = |off: u32| -> Result<Option<u32>> { Ok(a.ptr(entry + off)?.or(a.ptr(costumes + off)?)) };
+        let high = match table(0)? {
+            Some(at) => self.groups(at, Some(groups))?,
+            None => Vec::new(),
+        };
+        let low = match table(0x04)? {
+            Some(at) => self.groups(at, None)?,
+            None => Vec::new(),
+        };
+        let metal = match table(0x0c)? {
+            Some(at) => self.groups(at, None)?,
+            None => Vec::new(),
+        };
+        Ok(Some(Visibility { high, low, metal }))
+    }
+
+    /// An array of `SBM_LookupTable`s: `count` of them, or (no count stored) as many as fit before
+    /// the next structure and look like tables.
+    fn groups(&self, at: u32, count: Option<usize>) -> Result<Vec<Vec<Vec<u8>>>> {
+        let a = &self.archive;
+        let fits = a.extent(at) / TABLE_SIZE as usize;
+        let n = count.unwrap_or(fits).min(MAX_TABLES);
+        let mut out = Vec::with_capacity(n);
+        for i in 0..n as u32 {
+            let t = at + i * TABLE_SIZE;
+            a.bytes(t, TABLE_SIZE as usize)?;
+            let options = a.i32(t)?;
+            let list = a.ptr(t + 4)?;
+            let options = match (usize::try_from(options), list) {
+                (Ok(0), None) => {
+                    out.push(Vec::new());
+                    continue;
+                }
+                (Ok(k), Some(list)) if k <= MAX_TABLES => (k, list),
+                // not a table: the end of an unsized array, or damage in a sized one
+                _ if count.is_none() => break,
+                _ => return Err(HsdError::Malformed("bad mesh visibility table".into())),
+            };
+            out.push(self.options(options.1, options.0)?);
+        }
+        Ok(out)
+    }
+
+    /// `n` `SBM_LookupEntry`s at `at`: each a count and a pointer to that many DObj indices.
+    fn options(&self, at: u32, n: usize) -> Result<Vec<Vec<u8>>> {
+        let a = &self.archive;
+        a.bytes(at, n * TABLE_SIZE as usize)?;
+        let mut out = Vec::with_capacity(n);
+        for i in 0..n as u32 {
+            let e = at + i * TABLE_SIZE;
+            let count = usize::try_from(a.i32(e)?).unwrap_or(0).min(MAX_TABLES);
+            let dobjs = match a.ptr(e + 4)? {
+                Some(list) => a.bytes(list, count)?.to_vec(),
+                None => Vec::new(),
+            };
+            out.push(dobjs);
+        }
+        Ok(out)
+    }
+}
+
+/// A fighter's file code (`Fx` in `PlFxNr.dat`) by external character id (the replay's
+/// character ids, in the Slippi spec's order). The Ice Climbers' follower (Nana) is [`NANA`].
+pub fn character_code(external: u8) -> Option<&'static str> {
+    const CODES: [&str; 26] = [
+        "Ca", "Dk", "Fx", "Gw", "Kb", "Kp", "Lk", "Lg", "Mr", "Ms", "Mt", "Ns", "Pe", "Pk", "Pp", "Pr", "Ss",
+        "Ys", "Zd", "Sk", "Fc", "Cl", "Dr", "Fe", "Pc", "Gn",
+    ];
+    CODES.get(usize::from(external)).copied()
+}
+
+/// Nana's file code.
+pub const NANA: &str = "Nn";
+
+/// Mr. Game & Watch's file code.
+pub const GAME_WATCH: &str = "Gw";
+
+/// One fighter ready to pose: model (default colours), visible meshes decoded once, animations.
+#[derive(Clone, Debug)]
+pub struct FighterAssets {
+    pub code: String,
+    pub model: FighterModel,
+    pub prepared: PreparedModel,
+    pub textures: Textures,
+    pub anims: AnimationFile,
+    /// Which animation each action state plays (empty without the executable: matched by name).
+    pub actions: ActionMap,
+    /// The data file's model scale (`SBM_CommonFighterAttributes` +0x8C, as HSDLib names it).
+    pub scale: f32,
+    /// The costume index the model file was picked by (see [`crate::costume`]).
+    pub costume: u8,
+    /// The full-health shield size ([`FighterData::shield_size`]; [`DEFAULT_SHIELD_SIZE`] when
+    /// the file doesn't say).
+    pub shield_size: f32,
+    /// Throwing and being thrown ([`crate::thrown`]); empty without `PlCo.dat` or the tables.
+    pub throws: crate::thrown::Throws,
+}
+
+/// The shield size used when a data file has none (about the cast's middle; our own number).
+pub const DEFAULT_SHIELD_SIZE: f32 = 14.0;
+
+/// The joint whose translation an animation with [`ROOT_MOTION`] doesn't move (`TransN`): joint 1,
+/// 2 for Mewtwo and Game & Watch (melee-3d-viewer `fighter.ts`).
+fn trans_n(code: &str) -> usize {
+    if matches!(code, "Mt" | "Gw") { 2 } else { 1 }
+}
+
+/// How a fighter was posed for one frame.
+#[derive(Clone, Debug)]
+pub struct Posed {
+    pub meshes: Vec<WorldMesh>,
+    /// The animation used and the frame of it, `None` for the bind pose.
+    pub animation: Option<(String, f32)>,
+    /// False when the action state had no animation and a fallback was used.
+    pub matched: bool,
+    /// Every joint's world matrix in this pose (preorder, as [`crate::pose::pose`] gives them).
+    pub joints: Vec<Mat4>,
+}
+
+impl FighterAssets {
+    /// Load `PlXxNr.dat`, `PlXx.dat` and `PlXxAJ.dat` for file code `code` (Nana also takes
+    /// Popo's animations, after her own), and the executable's motion tables.
+    pub fn load(files: &mut GameFiles, code: &str) -> std::result::Result<FighterAssets, LoadError> {
+        FighterAssets::load_costume(files, code, 0)
+    }
+
+    /// [`FighterAssets::load`] in costume `costume` (the replay's costume index): the model from
+    /// that costume's file ([`crate::costume::model_file`]) with that costume's mesh visibility.
+    pub fn load_costume(
+        files: &mut GameFiles,
+        code: &str,
+        costume: u8,
+    ) -> std::result::Result<FighterAssets, LoadError> {
+        let motion = MotionTables::load(files).ok();
+        FighterAssets::load_costume_with(files, code, costume, motion.as_ref())
+    }
+
+    /// [`FighterAssets::load`] with the motion tables already read (`None`: match states by name).
+    pub fn load_with(
+        files: &mut GameFiles,
+        code: &str,
+        motion: Option<&MotionTables>,
+    ) -> std::result::Result<FighterAssets, LoadError> {
+        FighterAssets::load_costume_with(files, code, 0, motion)
+    }
+
+    /// [`FighterAssets::load_costume`] with the motion tables already read.
+    pub fn load_costume_with(
+        files: &mut GameFiles,
+        code: &str,
+        costume: u8,
+        motion: Option<&MotionTables>,
+    ) -> std::result::Result<FighterAssets, LoadError> {
+        let model_name = crate::costume::model_file(code, costume);
+        let data_name = format!("Pl{code}.dat");
+        let aj_name = format!("Pl{code}AJ.dat");
+        let model = FighterModel::load(files, &model_name)?;
+        let data = FighterData::load(files, &data_name)?;
+        let damaged = |file: &str| {
+            let file = file.to_owned();
+            move |source| LoadError::Damaged { file, source }
+        };
+        let visibility = match data
+            .visibility(usize::from(costume))
+            .map_err(damaged(&data_name))?
+        {
+            Some(v) => Some(v),
+            None => data.visibility(0).map_err(damaged(&data_name))?,
+        };
+        // the starting parts are given for costume 0; other costumes have the same groups
+        let mut hidden = visibility
+            .map(|v| v.hidden_from(starting_parts(code)))
+            .unwrap_or_default();
+        if code == GAME_WATCH {
+            hidden.extend(data.outline_meshes().map_err(damaged(&data_name))?);
+        }
+        let scale = data.model_scale().unwrap_or(1.0);
+        let shield_size = data.shield_size().unwrap_or(DEFAULT_SHIELD_SIZE);
+        let aj = files.read(&aj_name).map_err(|e| LoadError::read(&aj_name, e))?;
+        let mut anims = AnimationFile::parse(&aj);
+        let own = anims.animations.len();
+        let mut tables = vec![ActionTable::parse(&data.archive, data.root()).unwrap_or_default()];
+        if code == NANA {
+            // Nana's own file has only her special moves; the rest are Popo's
+            let popo = "PlPpAJ.dat";
+            let more = files.read(popo).map_err(|e| LoadError::read(popo, e))?;
+            let more = AnimationFile::parse(&more);
+            anims.animations.extend(more.animations);
+            anims.damaged += more.damaged;
+            if let Ok(pp) = FighterData::load(files, "PlPp.dat") {
+                tables.push(ActionTable::parse(&pp.archive, pp.root()).unwrap_or_default());
+            }
+        }
+        let sources: Vec<Source> = tables
+            .iter()
+            .enumerate()
+            .map(|(i, table)| Source {
+                table,
+                first: if i == 0 { 0 } else { own },
+                count: if i == 0 { own } else { anims.animations.len() - own },
+            })
+            .collect();
+        let actions = motion.map_or_else(ActionMap::default, |m| {
+            ActionMap::build(code, m, &anims.animations, &sources)
+        });
+        let parts = crate::thrown::PartMap::load(files, code).ok().flatten();
+        let throws = match motion {
+            Some(m) => crate::thrown::Throws::build(code, parts, m, &anims.animations, &sources),
+            None => crate::thrown::Throws {
+                parts,
+                victim: Vec::new(),
+            },
+        };
+        if anims.animations.is_empty() {
+            return Err(LoadError::Damaged {
+                file: aj_name,
+                source: HsdError::NotAnArchive("no animations in it".into()),
+            });
+        }
+        let mut textures = Textures::default();
+        let mut prepared = model
+            .prepare(&hidden, &mut textures)
+            .map_err(damaged(&model_name))?;
+        if code == GAME_WATCH
+            && let Some(colour) = data.flat_colour(costume)
+        {
+            for m in &mut prepared.meshes {
+                m.material.diffuse = colour;
+            }
+        }
+        Ok(FighterAssets {
+            code: code.to_owned(),
+            model,
+            prepared,
+            textures,
+            anims,
+            actions,
+            scale,
+            costume,
+            shield_size,
+            throws,
+        })
+    }
+
+    /// The fighter in action state `state`, `frame` frames into it (the replay's state age, which
+    /// is the animation frame: the game scales it by the animation's rate and restarts it when a
+    /// looping animation loops), placed by `place`. Past the end the last frame is held
+    /// (melee-3d-viewer `animtime.ts`). A state without an animation takes a stand-in
+    /// ([`crate::actions::stand_in`] while thrown or held), else the Fall state's in the air and
+    /// the Wait state's on the ground (looping), else the bind pose.
+    pub fn pose(&self, state: u16, frame: f32, airborne: bool, place: Mat4) -> Posed {
+        let matched = self.actions.animation(&self.anims, state);
+        let anim = matched.or_else(|| {
+            let held = crate::actions::stand_in(state).and_then(|s| self.actions.animation(&self.anims, s));
+            if held.is_some() {
+                return held;
+            }
+            let air = airborne
+                .then(|| self.actions.animation(&self.anims, 29))
+                .flatten();
+            air.or_else(|| self.actions.animation(&self.anims, 14))
+        });
+        let place = place * Mat4::from_scale(glam::Vec3::splat(self.scale));
+        match anim {
+            Some((a, flags)) => {
+                let len = a.tree.frame_count;
+                let f = if frame.is_finite() { frame.max(0.0) } else { 0.0 };
+                let f = if len > 0.0 && f > len {
+                    // a stand-in keeps looping; the state's own animation holds its last frame
+                    if matched.is_some() { len } else { f % len }
+                } else {
+                    f
+                };
+                let mut srt = a.tree.pose(&self.model.tree, f);
+                if flags & ROOT_MOTION != 0
+                    && let Some(j) = srt.get_mut(trans_n(&self.code))
+                {
+                    j.trans = [0.0; 3];
+                }
+                let joints = pose(&self.model.tree, &srt, place);
+                Posed {
+                    meshes: self.prepared.pose(&self.model.tree, &joints),
+                    animation: Some((a.name.clone(), f)),
+                    matched: matched.is_some(),
+                    joints,
+                }
+            }
+            None => {
+                let joints = bind_pose(&self.model.tree, place);
+                Posed {
+                    meshes: self.prepared.pose(&self.model.tree, &joints),
+                    animation: None,
+                    matched: false,
+                    joints,
+                }
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::hsd::archive::tests::{Builder, fuzz};
+
+    #[test]
+    fn finds_the_model_root() {
+        let mut b = Builder::default();
+        let j = b.alloc(0x40);
+        b.public("PlyTest5K_Share_matanim_joint", j);
+        assert!(FighterModel::parse(&b.build()).is_err());
+        b.public("PlyTest5K_Share_joint", j);
+        let m = FighterModel::parse(&b.build()).unwrap();
+        assert_eq!(m.root_name, "PlyTest5K_Share_joint");
+        assert_eq!(m.tree.joints.len(), 1);
+    }
+
+    /// A data file whose costume 0 has two high-detail groups (two options each, the second
+    /// group's second option naming DObj 1 again) and one low-detail group.
+    fn data_file() -> Builder {
+        let mut b = Builder::default();
+        let root = b.alloc(0x60);
+        b.public("ftDataTest", root);
+        let tables = b.alloc(0x18);
+        b.put_ptr(root + 0x08, tables);
+        b.put_u32(tables, 2);
+        let costumes = b.alloc(0x10);
+        b.put_ptr(tables + 4, costumes);
+        let high = b.alloc(16);
+        let low = b.alloc(8);
+        b.put_ptr(costumes, high);
+        b.put_ptr(costumes + 4, low);
+        let options = |b: &mut Builder, table: u32, lists: &[&[u8]]| {
+            let at = b.alloc(8 * lists.len());
+            b.put_u32(table, lists.len() as u32);
+            b.put_ptr(table + 4, at);
+            for (i, l) in lists.iter().enumerate() {
+                let bytes = b.alloc(l.len().max(1));
+                b.put_bytes(bytes, l);
+                b.put_u32(at + i as u32 * 8, l.len() as u32);
+                b.put_ptr(at + i as u32 * 8 + 4, bytes);
+            }
+        };
+        options(&mut b, high, &[&[0, 1], &[2]]);
+        options(&mut b, high + 8, &[&[3], &[4, 1]]);
+        options(&mut b, low, &[&[5], &[6]]);
+        // something else pointed at right after the low-detail array, so it is one table long
+        let after = b.alloc(4);
+        b.put_ptr(root + 0x0c, after);
+        // common attributes: model scale 0.9, shield size 13.5; shield bone 7
+        let attrs = b.alloc(0x100);
+        b.put_ptr(root, attrs);
+        b.put_f32(attrs + 0x8c, 0.9);
+        b.put_f32(attrs + 0x90, 13.5);
+        b.put_bytes(tables + 0x11, &[7]);
+        b
+    }
+
+    #[test]
+    fn reads_shield_fields_as_hsdlib_names_them() {
+        let d = FighterData::parse(&data_file().build()).unwrap();
+        assert_eq!(d.model_scale(), Some(0.9));
+        assert_eq!(d.shield_size(), Some(13.5));
+        assert_eq!(d.shield_joint(), Some(7));
+    }
+
+    #[test]
+    fn a_costume_without_tables_takes_the_first_costumes() {
+        let mut b = Builder::default();
+        let root = b.alloc(0x60);
+        b.public("ftDataTest", root);
+        let tables = b.alloc(0x18);
+        b.put_ptr(root + 0x08, tables);
+        b.put_u32(tables, 1);
+        // two costumes: the second has no tables
+        let costumes = b.alloc(0x20);
+        b.put_ptr(tables + 4, costumes);
+        let high = b.alloc(8);
+        b.put_ptr(costumes, high);
+        let options = b.alloc(16);
+        b.put_u32(high, 2);
+        b.put_ptr(high + 4, options);
+        for (i, d) in [3u8, 4].iter().enumerate() {
+            let bytes = b.alloc(1);
+            b.put_bytes(bytes, &[*d]);
+            b.put_u32(options + i as u32 * 8, 1);
+            b.put_ptr(options + i as u32 * 8 + 4, bytes);
+        }
+        let d = FighterData::parse(&b.build()).unwrap();
+        let first = d.visibility(0).unwrap().unwrap();
+        assert_eq!(first.high, vec![vec![vec![3], vec![4]]]);
+        assert_eq!(d.visibility(1).unwrap(), Some(first));
+    }
+
+    #[test]
+    fn reads_visibility_tables_as_hsdlib_describes_them() {
+        let d = FighterData::parse(&data_file().build()).unwrap();
+        assert_eq!(d.root_name, "ftDataTest");
+        let v = d.visibility(0).unwrap().unwrap();
+        assert_eq!(v.high, vec![vec![vec![0, 1], vec![2]], vec![vec![3], vec![4, 1]]]);
+        assert_eq!(v.low, vec![vec![vec![5], vec![6]]]);
+        // first options shown, the rest hidden, the later group winning for DObj 1; low hidden
+        let mut hidden: Vec<usize> = v.hidden().into_iter().collect();
+        hidden.sort_unstable();
+        assert_eq!(hidden, vec![1, 2, 4, 5, 6]);
+        // starting parts: group 0 shows its second option, group 1 none
+        let mut hidden: Vec<usize> = v.hidden_from(&[1, -1]).into_iter().collect();
+        hidden.sort_unstable();
+        assert_eq!(hidden, vec![0, 1, 3, 4, 5, 6]);
+        assert_eq!(starting_parts("Gn"), &[0, -1]);
+        // costume 1 isn't in the file
+        assert_eq!(d.visibility(1).unwrap(), None);
+        assert_eq!(d.visibility(usize::MAX).unwrap(), None);
+        assert!(FighterData::parse(&Builder::default().build()).is_err());
+    }
+
+    #[test]
+    fn damaged_data_files_never_panic() {
+        fuzz(&data_file(), |a| {
+            if let Some(root) = a.publics.first().map(|p| p.1)
+                && a.bytes(root, 0x60).is_ok()
+            {
+                let d = FighterData {
+                    archive: a.clone(),
+                    root_name: String::new(),
+                    root,
+                };
+                for c in 0..3 {
+                    if let Ok(Some(v)) = d.visibility(c) {
+                        v.hidden();
+                    }
+                }
+                d.model_scale();
+                d.shield_size();
+                d.shield_joint();
+            }
+        });
+    }
+
+    /// Real fighter models from `SVR_MELEE_ISO`; skipped (passes) without it.
+    #[test]
+    fn real_fighters_when_available() {
+        let Some(mut files) = GameFiles::from_env() else {
+            eprintln!("SVR_MELEE_ISO not set: skipped");
+            return;
+        };
+        for (name, data) in [
+            ("PlFxNr.dat", "PlFx.dat"),
+            ("PlMrNr.dat", "PlMr.dat"),
+            ("PlPpNr.dat", "PlPp.dat"),
+            ("PlKbNr.dat", "PlKb.dat"),
+        ] {
+            let m = FighterModel::load(&mut files, name).unwrap();
+            let d = FighterData::load(&mut files, data).unwrap();
+            let v = d.visibility(0).unwrap().unwrap_or_default();
+            let hidden = v.hidden();
+            eprintln!(
+                "{data}: {} high groups {:?}, {} low groups, {} of {} DObjs hidden",
+                v.high.len(),
+                v.high.iter().map(Vec::len).collect::<Vec<_>>(),
+                v.low.len(),
+                hidden.len(),
+                m.tree.dobjs.len()
+            );
+            assert!(hidden.iter().all(|&i| i < m.tree.dobjs.len()));
+            let (meshes, tex) = m.bind_meshes(Mat4::IDENTITY, &hidden).unwrap();
+            let skinned = m
+                .tree
+                .dobjs
+                .iter()
+                .flat_map(|d| &d.pobjs)
+                .filter(|p| !p.envelopes.is_empty())
+                .count();
+            assert!(meshes.iter().all(|w| w.pos.iter().all(|v| v.is_finite())));
+            eprintln!(
+                "{name}: {} joints, {} meshes ({skinned} skinned PObjs), {} textures",
+                m.tree.joints.len(),
+                meshes.len(),
+                tex.images.len()
+            );
+            assert!(m.tree.joints.len() > 20 && !meshes.is_empty());
+        }
+        for code in ["Fx", "Pr", "Pp", NANA, "Kb", "Sk"] {
+            let f = FighterAssets::load(&mut files, code).unwrap();
+            let p = f.pose(20, 5.0, false, Mat4::IDENTITY);
+            assert!(p.meshes.iter().all(|w| w.pos.iter().all(|v| v.is_finite())));
+            eprintln!(
+                "{code}: scale {}, Dash -> {:?}, matched {}",
+                f.scale, p.animation, p.matched
+            );
+            let p = f.pose(1000, 5.0, true, Mat4::IDENTITY);
+            assert!(!p.matched);
+        }
+    }
+
+    /// Every character loads in every costume; skipped (passes)
+    /// without `SVR_MELEE_ISO`.
+    #[test]
+    fn every_costume_loads_when_available() {
+        let Some(mut files) = GameFiles::from_env() else {
+            eprintln!("SVR_MELEE_ISO not set: skipped");
+            return;
+        };
+        let codes = (0..26).filter_map(character_code).chain([NANA]);
+        for code in codes {
+            let n = crate::costume::costumes(code).len();
+            for c in 0..n as u8 {
+                let f = FighterAssets::load_costume(&mut files, code, c).unwrap();
+                assert_eq!(f.costume, c);
+                let p = f.pose(14, 0.0, false, Mat4::IDENTITY);
+                assert_eq!(p.joints.len(), f.model.tree.joints.len());
+                if c == 0 {
+                    eprintln!(
+                        "{code}: {n} costumes, scale {}, shield size {}",
+                        f.scale, f.shield_size
+                    );
+                }
+            }
+        }
+    }
+}

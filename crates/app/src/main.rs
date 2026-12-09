@@ -1,6 +1,6 @@
 //! slippi-vod-review: a desktop app for reviewing Slippi replays with students.
 //!
-//! Usage: `slippi-vod-review [--video <file>] [--smoke-test] [--session <file.svrsession>] [--replay <file.slp>... [--frame <n>] [--screenshot <out.ppm>]]`
+//! Usage: `slippi-vod-review [--video <file>] [--smoke-test] [--session <file.svrsession>] [--replay <file.slp>... [--frame <n>] [--3d] [--screenshot <out.ppm>]]`
 //!
 //! The Library tab lists the replays; opening one shows it in a viewer tab of its own. The open
 //! tabs can be saved as a session and opened again (`--session` opens one at start). `--video` plays
@@ -60,9 +60,11 @@ struct Args {
     session: Option<PathBuf>,
     frame: Option<Frame>,
     screenshot: Option<PathBuf>,
+    /// Show the replay in the 3D view (6.6).
+    three_d: bool,
 }
 
-const USAGE: &str = "usage: slippi-vod-review [--video <file>] [--smoke-test] [--session <file.svrsession>] [--replay <file.slp>... [--frame <n>] [--screenshot <out.ppm>]]";
+const USAGE: &str = "usage: slippi-vod-review [--video <file>] [--smoke-test] [--session <file.svrsession>] [--replay <file.slp>... [--frame <n>] [--3d] [--screenshot <out.ppm>]]";
 
 fn parse_args() -> Result<Args, String> {
     let mut args = Args {
@@ -72,12 +74,14 @@ fn parse_args() -> Result<Args, String> {
         session: None,
         frame: None,
         screenshot: None,
+        three_d: false,
     };
     let mut it = std::env::args_os().skip(1);
     while let Some(a) = it.next() {
         match a.to_str() {
             Some("--video") => args.video = Some(it.next().ok_or("--video needs a path")?.into()),
             Some("--smoke-test") => args.smoke_test = true,
+            Some("--3d") => args.three_d = true,
             Some("--session") => args.session = Some(it.next().ok_or("--session needs a path")?.into()),
             Some("--replay") => args
                 .replays
@@ -281,7 +285,14 @@ impl SvrApp {
             return;
         }
         let shown = viewer.and_then(ViewerTab::shown_frame);
-        let ready = shown.is_some() && (job.frame.is_none() || shown == job.frame);
+        // playback clamps a frame past either end of the replay to that end
+        let want = job.frame.map(|f| match viewer.and_then(ViewerTab::frame_range) {
+            Some((first, last)) => f.clamp(first, last.max(first)),
+            None => f,
+        });
+        let ready = shown.is_some()
+            && (want.is_none() || shown == want)
+            && !viewer.is_some_and(ViewerTab::is_3d_loading);
         // Give the window a moment to settle (layout, fonts) before capturing.
         if ready && job.started.elapsed() > Duration::from_millis(500) {
             job.requested = true;
@@ -541,6 +552,7 @@ impl eframe::App for SvrApp {
             }
         }
         if let Some(v) = self.tabs.active_tab_mut() {
+            v.iso = self.settings.as_ref().and_then(|s| s.iso_path.clone());
             v.show(ui, &self.keymap, &viewer_commands);
         } else {
             egui::CentralPanel::default().show(ui, |ui| {
@@ -600,6 +612,8 @@ fn main() -> std::process::ExitCode {
     let options = eframe::NativeOptions {
         // libmpv's render API needs OpenGL, so always use the glow renderer.
         renderer: eframe::Renderer::Glow,
+        // the 3D view (6.6) needs a depth buffer
+        depth_buffer: 24,
         viewport: egui::ViewportBuilder::default()
             .with_title(APP_NAME)
             .with_app_id(APP_NAME)
@@ -628,6 +642,11 @@ fn main() -> std::process::ExitCode {
             let last = args.replays.len().saturating_sub(1);
             for (i, path) in args.replays.into_iter().enumerate() {
                 tabs.open(&cc.egui_ctx, path, (i == last).then_some(args.frame).flatten());
+                if args.three_d
+                    && let Some(t) = tabs.active_tab_mut()
+                {
+                    t.set_show_3d(true);
+                }
             }
             // The dev screenshot never shows (or touches) the real recovery file.
             let session_paths = if wants_screenshot {

@@ -1,0 +1,20 @@
+[package]
+name = "svr-render3d-gl"
+description = "Live 3D view: drawing svr-render3d's models with OpenGL (glow). The only 3D package with unsafe code (glow's API is unsafe)."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+svr-render3d.workspace = true
+glow.workspace = true
+glam.workspace = true
+
+[dev-dependencies]
+eframe.workspace = true
+svr-replay.workspace = true
+
+[lints]
+workspace = true
