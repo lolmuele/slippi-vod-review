@@ -71,7 +71,8 @@ It is written so that independent agents can each pick up one step, finish it, a
 | 6.3 | Video playback source with frame sync | 6.2, 2.3 | todo |
 | 6.4 | Source switching (2D ⇄ video) | 6.3 | todo |
 | 6.5 | HQ 3D render backend (melee-3d-viewer in a headless browser → video) | R2, 6.2 | todo |
-| 6.6 | Live 3D view (Rust port of melee-3d-viewer's renderer) | R2, 2.3 | in progress |
+| 6.6 | Live 3D view (Rust port of melee-3d-viewer's renderer) | R2, 2.3 | done (first version; open work in 6.7) |
+| 6.7 | 3D view polish and missing pieces (follow-ups to 6.6) | 6.6 | todo |
 | 7.1 | Take-over stage A (simplest working approach from R3) | R3, 6.1 | todo |
 | 7.2 | Take-over UX in the viewer | 7.1, 2.3 | todo |
 | 7.3 | Take-over stage B: patched playback Dolphin (optional) | 7.2 | todo |
@@ -796,7 +797,8 @@ Goal: at frame N of a replay, hand control of port X to a real controller with t
   - [x] Textures: I4, I8, IA4, IA8, RGB565, RGB5A3, RGBA8, CMPR, C4/C8/C14X2 with palettes.
   - [x] Fighter model in bind pose (envelope / single-bind skinning at rest).
   - [x] Joint animation (figatree tracks) posed by action state + frame from a replay read through `crates/replay`.
-  - [ ] Materials / TEV, more stages, effects, HUD (melee-3d-viewer's feature list).
+  - [x] Materials / TEV-like stage shader, lighting, fog, stage animation and events (FoD, Whispy, Pokémon Stadium
+        transformations), HUD. Effects: blast-zone explosion only; the rest moved to 6.7.
   - [x] Items and projectiles from the replay's item frames, models from `ItCo.dat` / the fighters' article lists,
         animated by state where the article has animations (first version: see "6.6 items" in the notes).
   - [x] Fighter extras: replay costumes (and team costumes), shield bubbles, hit flash / invulnerability blinking /
@@ -807,6 +809,47 @@ Goal: at frame N of a replay, hand control of port X to a real controller with t
 - **Rules:** no game data (ISO, `.dat`, anything derived: meshes, textures, tables, screenshots) in the repo; tests needing game files
   read `SVR_MELEE_ISO` and skip when it is unset. Parsers never panic on malformed files (fuzz-style tests).
 - **Done when:** a replay plays and scrubs in a live 3D view in the app, frame-exact with the playback controller, on Linux and Windows.
+  Done on Linux; the Windows check and everything still missing or off is listed in 6.7.
+
+### 6.7 3D view polish and missing pieces (follow-ups to 6.6)
+- **Touches:** `crates/render3d/`, `crates/render3d/gl/`, `crates/app/src/viewer/sources/threed/`, `crates/replay/` (only for
+  the replay-reading bug below).
+- **Read first:** step 6.6, its decision-log rows and the "6.6 …" implementer notes at the bottom (each lists its own open items in
+  more detail). Same rules as 6.6: no game data in the repo, never the Melee decompilation or tables generated from it, never TM-CE
+  source. Game behaviour must match the real game exactly; colours must be close to it. Check every change against the playback
+  Dolphin showing the same replay frame (frame-dump the replay and compare; keep reference images local, never commit them).
+- **Do (no owner decision needed; work them out by observation in Dolphin, the replay data, HSDLib or public facts):**
+  - [ ] Status tints: match the game. Some of ours are invented (e.g. Puff tinted pale blue in Rest and other intangible frames, where
+        the game shows no tint). Add the white glow on both fighters during the match entry (`EntryStart`/`EntryEnd`).
+  - [ ] Camera: during a KO ours zooms into the blast zone while the game stays wide on the stage; FoD's angle differs. The game's
+        camera code isn't ported (melee-3d-viewer's `camera.ts` is excluded); fit the behaviour by observation.
+  - [ ] Stage backgrounds: FD's galaxy and grid backgrounds are dark in ours; Battlefield's background is a bright swirl where the game
+        is dark. What decides FD's galaxy → grid switch (around frames 1900–2100 in some replays, not in others) is unknown.
+  - [ ] FoD leaves; FoD's pond (the game uses a reflection; a flat colour would be invented); Pokémon Stadium's big screen (what it shows
+        when is unknown; its layers and `OV*` images are in the file). Rock field (`GrPs4.dat`) is by elimination only: check it once a
+        replay with a rock transformation is at hand.
+  - [ ] Particle effects: hit sparks, dust, landing/dash smoke, launch smoke, shield hit and shield break, the port-coloured KO column
+        and star after the blast explosion. HSDLib (MIT) has a portable particle system (`ParticleSystem.cs`, `ParticleGenerator.cs`,
+        `Particle.cs`, `ParticleEncoding.cs`). Which effect the game spawns when, where and turned how must come from observation, not
+        from melee-3d-viewer's `fx/` (decompilation-derived). The blast dome is a bit brighter than the game's.
+  - [ ] Items: item 0x38 is unidentified (6 frames under the stage in `lras-fod-fox-puff-v3.19.0.slp` from frame 1092); items are drawn
+        after see-through shields (draw order).
+  - [ ] Replay reading: `stadiumTransformations.slp` (slippi-js test replay, v3.17) fails with "failed to fill whole buffer"; a v0.1.0
+        replay screenshots at frame -123 instead of the asked frame.
+  - [ ] Not yet checked for lack of a replay on the dev machine: the charge shot's size per charge (misc byte 4 is the charge power),
+        turnip faces and item material animations, Kirby's copy items (0x82–0x99), capes, Disable, Toad's spores, Pokémon and stage
+        items, whether inhaled (`CaptureWaitKirby`) or barrelled (`BarrelWait`) fighters are hidden.
+  - [ ] Windows: build and run the app with the 3D view on Windows (so far only the render3d crates were checked with `cargo check`).
+- **Needs the owner's decision first** (the only written source is melee-3d-viewer code that its own headers say came from the
+  decompilation; options per item: re-derive by observation, accept that source, or leave it out):
+  - [ ] Sword trails (Marth, Roy, Link): `fx/swordtrail.ts`.
+  - [ ] Jigglypuff/Kirby Rollout spin: `rollout.ts`.
+  - [ ] The `0x04000000` second model root: `fighter.ts applyAnim`.
+  - [ ] Items held in the hand (hold pose, attachment): `itemhold.ts`, `parts.ts`. Items are drawn at the replay's item position for now.
+  - [ ] Puff's costume accessory (`PlyPurin<Col>Hat_TopN_joint`, e.g. the red flower): which joint it follows. Could be fitted by
+        observation.
+  - [ ] Kirby's copy-ability hats.
+- **Done when:** each item above is matched against the game in Dolphin or listed with the owner's decision.
 
 ### 7.1 Take-over stage A
 - **Touches:** `crates/takeover/`
