@@ -27,6 +27,7 @@ pub mod stage_scene;
 pub mod status;
 
 pub mod animjoint;
+pub mod effects;
 pub mod item;
 
 use std::fmt;

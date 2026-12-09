@@ -9,6 +9,7 @@
 //! `svr_render3d::actions` for how action states find their animations.
 
 mod cleanup;
+mod effects;
 mod fighters;
 mod items;
 
@@ -38,6 +39,8 @@ pub struct Scene {
     fighters: Vec<fighters::Fighter>,
     /// The models of the replay's items and projectiles (see `items`).
     items: svr_render3d::item::ItemLibrary,
+    /// The effect models (see `effects`).
+    effects: effects::EffectLibrary,
 }
 
 use fighters::Cast;
@@ -64,6 +67,7 @@ pub fn load(iso: &Path, stage: u16, cast: &Cast) -> Result<Scene, String> {
         limits,
         fighters,
         items: Default::default(),
+        effects: Default::default(),
     })
 }
 
@@ -79,6 +83,7 @@ struct Gpu {
     stage: Option<StageRenderer>,
     fighters: Option<fighters::FighterGpu>,
     items: items::ItemGpu,
+    effects: effects::EffectGpu,
     failed: Option<String>,
 }
 
@@ -97,6 +102,8 @@ pub struct ThreeDSource {
     pending: Pending,
     shown: Option<Frame>,
     item_pending: items::Pending,
+    effect_pending: effects::Pending,
+    effects_shown: Option<Frame>,
     /// The side panel's "Items and projectiles" switch, and the frame and switch the items were
     /// last posed for.
     show_items: bool,
@@ -120,11 +127,12 @@ impl Drop for ThreeDSource {
                 },
             );
             let items = old.items.take_renderers();
+            let effects = old.effects.take_renderers();
             let fighters = old
                 .fighters
                 .into_iter()
                 .flat_map(fighters::FighterGpu::into_renderers);
-            cleanup::bury(old.stage.into_iter().chain(fighters).chain(items));
+            cleanup::bury(old.stage.into_iter().chain(fighters).chain(items).chain(effects));
         }
     }
 }
@@ -143,6 +151,7 @@ impl ThreeDSource {
             .spawn(move || {
                 let scene = load(&path, stage, &cast).map(|mut s| {
                     s.items = items::load(&path, &kinds);
+                    s.effects = effects::load(&path);
                     s
                 });
                 let _ = tx.send(scene);
@@ -159,6 +168,8 @@ impl ThreeDSource {
             pending: Arc::default(),
             shown: None,
             item_pending: Arc::default(),
+            effect_pending: Arc::default(),
+            effects_shown: None,
             show_items: true,
             items_shown: None,
             yaw: 0.0,
@@ -254,6 +265,13 @@ impl ThreeDSource {
                 *p = Some(posed);
             }
         }
+        if self.effects_shown != Some(frame) {
+            self.effects_shown = Some(frame);
+            let posed = effects::pose(&scene.effects, game, frame);
+            if let Ok(mut p) = self.effect_pending.lock() {
+                *p = Some(posed);
+            }
+        }
         // the fighters' last few positions, kept inside the stage's camera limits (a fighter far
         // off-stage doesn't pull the camera away), else the camera limits themselves
         let window: Vec<Vec<[f32; 2]>> = (i.saturating_sub(19)..=i)
@@ -280,6 +298,7 @@ impl ThreeDSource {
 
         let (gpu, pending) = (self.gpu.clone(), self.pending.clone());
         let item_pending = self.item_pending.clone();
+        let effect_pending = self.effect_pending.clone();
         let cb = egui_glow::CallbackFn::new(move |_info, painter| {
             let gl = painter.gl();
             cleanup::free(gl);
@@ -314,6 +333,8 @@ impl ThreeDSource {
             let new = item_pending.lock().ok().and_then(|mut p| p.take());
             let g = &mut *g;
             g.items.paint(gl, &scene.items, new, &f);
+            let new = effect_pending.lock().ok().and_then(|mut p| p.take());
+            g.effects.paint(gl, &scene.effects, new, &f);
         });
         ui.painter().add(egui::PaintCallback {
             rect,

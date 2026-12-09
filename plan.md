@@ -183,6 +183,9 @@ but they aren't tested), live spectating of games in progress.
 | 2026-12-09 | 3D **Whispy**: while a replay's latest non-zero Whispy event (`0x40`) is recent, Dream Land's face and flower parts play their set of 321 frames (direction 1, left) or 319 frames (direction 2, right) once from the event's frame; the flower part rests between blows; replays without Whispy events play set 0 | The file's face part has sets of 35, 319, 33, 33, 35 and 321 frames and the flower part 319 and 321; a blow event is followed by a stop 274 frames later, close to those lengths. Which length is which direction: from screenshots (the 319 set bends the right-hand flowers and turns the mouth right on a direction-2 event) |
 | 2026-12-09 | 3D **camera limits and follow box**: the stage's camera limits and blast zones come from its general points (`map_head` +0x00, HSDLib `SBM_GeneralPoints`, point types 149–152); the follow box clamps fighters into the camera limits, ignores dead/respawning fighters (states 0–10, as the 2D follow camera) and is at least the 2D view's smallest follow view (140 × 80) | Fighters far off-stage pulled the camera to the backdrop (FoD) or far out (Pokémon Stadium); the camera itself stays our own |
 | 2026-12-09 | 3D **GL objects of a closed tab** are queued in a process-wide list on `Drop` and deleted by the next 3D paint callback (`threed/cleanup.rs`) | GL calls need the context, which only a paint callback has; anything still queued at exit goes with the context |
+| 2026-12-09 | 3D **effects: melee-3d-viewer's effect code is not ported** | Every one of its effect files (`effects3d.ts`, `hitlag.ts`, `shadow.ts`, `illusion.ts`, and in `fx/`: `appsrt`, `bgflash`, `charges`, `colanim`, `contact`, `dispatch`, `drawn`, `draw`, `gamemath`, `invincible`, `launchsmoke`, `native-callbacks`, `particles`, `script`, `swordtrail`, `world`) says in its header that it was written from the decompilation or names game functions as its source; `bank.ts` and `checkpoints.ts` don't, but they only serve those. Effect files are read from HSDLib's layouts (`SBM_EffectTable`, `SBM_EffectModel`) |
+| 2026-12-09 | 3D **blast-zone explosion** = `EfCoData.dat` effect model 25, from the first frame of `DeadDown`/`DeadLeft`/`DeadRight`/`DeadUp` (states 0-3), for its table's 50.1 frames, at the fighter's position on that frame, its +y turned towards the stage (down 0, right +90°, up 180°, left −90° about z). Star and screen KOs (states 4-10) have none | Watched in Dolphin on the FD fixture's three blast deaths (2055 right, 3296 bottom, 5260 bottom): the model's dome, column and green flames are there from the death's first frame, where the replay puts the fighter, and match the model's own animation over ages 0-7. The game's red/blue port-coloured column, star, sparkles and smoke after it are particles, not drawn (see the 6.6 effects notes) |
+| 2026-12-09 | 3D **effect blending**: an effect mesh without a PE description of its own is blended additively (`SRCALPHA`, `ONE`, depth-tested, no depth write) | The blast's materials have no PE; drawn with ordinary alpha blending, its dark texels grey out the stage behind it, which the game never does (Dolphin, FD frame 3300). Done in `svr_render3d::effects` by giving those materials a PE, so the GL crate is unchanged |
 
 ---
 
@@ -1678,3 +1681,33 @@ _(Append here: gotchas, deviations from the plan, things the next agent must kno
     WM_DELETE_WINDOW close with unsaved changes is held back with the prompt and "Don't save" quits and leaves no
     recovery file. The file dialogs (Save As, Open, Save tab as session) weren't tried: Xvfb has no portal; the
     tests save and open without them.
+- **2026-12-09 · 6.6 effects** — The game's effects in the 3D view (branch `step/6.6-3d-effects`, from
+  `step/6.6-3d-port` at a3a74fe).
+  - `svr_render3d::effects`: `EffectFile` reads an effect file (`EfCoData.dat`, the fighters' `Ef*Data.dat`) as
+    HSDLib's `SBM_EffectTable` (particle bank, texture bank, models); `PreparedEffect::pose(age, place)` poses a model
+    with its AnimJoint, MatAnimJoint and joint visibility tracks and gives meshes without a PE of their own the
+    additive `ADDITIVE` PE. `effects::events`: `DeathKind` (by death state), `last_death`, `blast_place`,
+    `DEATH_BLAST_MODEL`. Fuzz-style tests for the reader.
+  - App: `threed/effects.rs` (`load` on the loader thread, `pose(lib, game, frame)`, `EffectGpu` pool of renderers
+    per model, like the items); `threed/mod.rs` has a small hook (scene field, pending slot, paint after items).
+  - Dev tools: `svr-render3d-gl --example effect_view [file] [--from i] [--count n] [--age a] [--materials] [--ages]`
+    (contact sheet of an effect file's models; `--ages` prints each mesh's visibility and size per age without a
+    window); `svr-replay --example fighter_events <slp> [from] [to]` (deaths, damage, hitlag, stock changes).
+  - Effect models in `EfCoData.dat` by look (contact sheet, not yet tied to an occasion except 25): 1-3, 16-24
+    dust/impact sprays, 7 crossed orange arcs, 11-14 shield-like spheres, 15 red/white swirl, 25/26 the blast (26 a
+    half-size copy with frame count 0), 27-31 rock/shell debris, 33 green ring, 34 a yellow ring, 35 an electric
+    bar, 36 a blue glow, 37 an ice block, 38 a white V spray, 43 a bubble, 44 a fire column, 45 a blue electric
+    ring, 46 white streaks.
+  - Checked against Dolphin (`dolphin_ref.sh`, FD fixture frames 2055-2085, 3297-3306, 5260-5267; side by side in
+    the scratchpad, not in git): the blast's model, start frame, place and direction match; its dome is somewhat
+    brighter than the game's. The camera differs (not this area).
+  - **Not done, needs the owner's decision:** almost everything else the game shows as an effect is a particle
+    generator (hit sparks, smoke and dust, the blast's port-coloured column, star, sparkles and smoke, launch smoke,
+    shield hit sparks). HSDLib (MIT) has a particle system (`HSDRawViewer/Rendering/Renderers/ParticleSystem.cs`,
+    `ParticleGenerator.cs`, `Particle.cs`, `HSDRaw/Tools/ParticleEncoding.cs`) that could be ported to run
+    `EfCoData`'s generators. What no allowed source gives is which generator or model the game starts on which
+    occasion (hit element and size, dash, landing, shield hit and break), where and turned how: that is the game's
+    effect dispatch, which only melee-3d-viewer's decompilation-derived `fx/dispatch.ts`, `fx/contact.ts` and
+    `fx/script.ts` contain. Options: identify each one by eye in Dolphin (slow, and the choice by element/size
+    stays guesswork), accept those tables, or leave particles out. Sword trails (Marth, Roy, Link) likewise: their
+    shape and colours are game code (melee-3d-viewer `fx/swordtrail.ts`, decompilation-derived).
