@@ -3,6 +3,7 @@
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
+use std::path::Path;
 use svr_core::types::{AnnotationLayer, Marker, SourceKind, ViewerTabState};
 use uuid::Uuid;
 
@@ -99,6 +100,8 @@ impl Baseline {
 
 /// The parts of an open tab that count as its content, borrowed (checked every frame).
 pub struct TabContent<'a> {
+    /// The replay shown (a replay found somewhere else (4.2) is a change to save).
+    pub replay: &'a Path,
     /// The name the user gave the tab, if any.
     pub custom_title: Option<&'a str>,
     pub markers: &'a [Marker],
@@ -123,6 +126,7 @@ pub fn unsaved(now: &TabContent, saved: Option<&Baseline>) -> bool {
         None => b.state.custom_title,
     };
     title_changed
+        || now.replay != b.state.replay.path
         || now.markers != b.state.markers.as_slice()
         || now.layers != b.state.layers.as_slice()
         || now.display != b.display
@@ -166,6 +170,7 @@ mod tests {
 
     fn content(s: &ViewerTabState) -> TabContent<'_> {
         TabContent {
+            replay: &s.replay.path,
             custom_title: s.custom_title.then_some(s.title.as_str()),
             markers: &s.markers,
             layers: &s.layers,
@@ -230,9 +235,11 @@ mod tests {
         played.view.frame = 4000;
         played.view.speed = 0.25;
         played.title = "another automatic title".into();
+        played.replay.sha256 = "ab".repeat(32); // filled in when saving
         assert!(!unsaved(&content(&played), Some(&b)));
 
-        let changes: [fn(&mut ViewerTabState); 7] = [
+        let changes: [fn(&mut ViewerTabState); 8] = [
+            |s| s.replay.path = "moved/a.slp".into(),
             |s| s.markers[0].frame = 101,
             |s| s.markers.clear(),
             |s| {

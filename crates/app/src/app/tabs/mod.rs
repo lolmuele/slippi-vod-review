@@ -22,7 +22,7 @@ use eframe::egui::{self, Ui};
 use std::path::PathBuf;
 use svr_core::Frame;
 use svr_core::session::SessionFile;
-use svr_core::types::ViewerTabState;
+use svr_core::types::{ReplayRef, ViewerTabState};
 use uuid::Uuid;
 
 #[derive(Default)]
@@ -132,6 +132,21 @@ impl OpenTabs {
             if let Some(t) = self.tabs.iter_mut().find(|t| t.uuid() == state.id) {
                 t.mark_saved(state);
             }
+        }
+    }
+
+    /// Show `replay` in the tab with this session id (it was found somewhere else, 4.2). The
+    /// tab is reopened in its place, with everything else kept.
+    pub fn relink(&mut self, ctx: &egui::Context, uuid: Uuid, replay: ReplayRef) {
+        if let Some(t) = self.tabs.iter_mut().find(|t| t.uuid() == uuid) {
+            *t = t.relinked(replay, ctx);
+        }
+    }
+
+    /// The session file had `replay` for this tab, which was opened with where it was found.
+    pub fn saved_with_replay(&mut self, uuid: Uuid, replay: ReplayRef) {
+        if let Some(t) = self.tabs.iter_mut().find(|t| t.uuid() == uuid) {
+            t.saved_with_replay(replay);
         }
     }
 

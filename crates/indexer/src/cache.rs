@@ -163,6 +163,26 @@ impl Cache {
             .map_err(sql_err)
     }
 
+    /// Indexed replays of exactly `size` bytes (candidates for a moved replay, plan 4.2).
+    pub fn paths_with_size(&self, size: u64) -> Vec<PathBuf> {
+        self.paths("SELECT path FROM replays WHERE size = ?1", params![size as i64])
+    }
+
+    /// Files that had this SHA-256 when they were hashed (they may have changed since).
+    pub fn paths_with_sha256(&self, sha256: &str) -> Vec<PathBuf> {
+        self.paths("SELECT path FROM hashes WHERE sha256 = ?1", params![sha256])
+    }
+
+    fn paths(&self, sql: &str, args: impl rusqlite::Params) -> Vec<PathBuf> {
+        let Ok(mut stmt) = self.conn.prepare_cached(sql) else {
+            return Vec::new();
+        };
+        let Ok(rows) = stmt.query_map(args, |r| r.get::<_, String>(0)) else {
+            return Vec::new();
+        };
+        rows.flatten().map(PathBuf::from).collect()
+    }
+
     pub fn remove(&mut self, paths: &[PathBuf]) -> Result<(), String> {
         let tx = self.conn.transaction().map_err(sql_err)?;
         {
@@ -203,6 +223,20 @@ mod tests {
         let all = Cache::open(&path).unwrap().load_all().unwrap();
         assert_eq!(all.len(), 1);
         assert_eq!(all[Path::new("/a.slp")].size, 10);
+    }
+
+    #[test]
+    fn finds_paths_by_size_and_hash() {
+        let mut c = Cache::in_memory().unwrap();
+        c.upsert(&[entry("/a.slp", 5), entry("/b.slp", 7), entry("/c.slp", 5)])
+            .unwrap();
+        let mut five = c.paths_with_size(5);
+        five.sort();
+        assert_eq!(five, [PathBuf::from("/a.slp"), PathBuf::from("/c.slp")]);
+        assert!(c.paths_with_size(6).is_empty());
+        c.set_sha256(Path::new("/d.slp"), 5, 1, "ff").unwrap();
+        assert_eq!(c.paths_with_sha256("ff"), [PathBuf::from("/d.slp")]);
+        assert!(c.paths_with_sha256("ee").is_empty());
     }
 
     #[test]

@@ -36,7 +36,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 use svr_core::Frame;
-use svr_core::msg::{Command, Event, SettingsCommand, SettingsEvent};
+use svr_core::msg::{Command, Event, IndexEvent, SettingsCommand, SettingsEvent};
 use svr_core::settings::Settings;
 use viewer::sources::video::{GetProcAddress, VideoPlayer};
 use viewer::tab::ViewerTab;
@@ -185,6 +185,9 @@ impl SvrApp {
                     self.replay_dirs.on_checked(dir, status);
                 }
                 Event::Index(e) => {
+                    if let IndexEvent::Upserted(es) | IndexEvent::Reset(es) = &e {
+                        self.sessions.library_found(es);
+                    }
                     if let Some(w) = self.library.apply(e) {
                         self.service_warning = Some(w);
                     }
