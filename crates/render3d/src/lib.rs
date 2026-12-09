@@ -12,6 +12,7 @@ pub mod actions;
 pub mod anim;
 pub mod camera;
 pub mod iso;
+pub mod motion;
 
 pub mod fighter;
 pub mod gx;
