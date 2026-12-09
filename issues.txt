@@ -13,8 +13,14 @@ For agents: don't reword or delete the owner's text. To take an issue, add
 "[taken: step/I.1-<name>]" at the end of its first line in your claim commit; once it's merged,
 change that to "[fixed in #<PR>]". A question for the owner goes on an indented line under the
 issue starting with "?"; leave the issue open until they answer.
+You are allowed to answer the issues presented here in text form, just add an indented line in the same manner as the question, preceded by "!".
 
 
 Open issues
 -----------
+
+- The timelines under the viewer are nice and i like this layout for some things, but i feel like sometimes it'd be better to have them sorted by P1 and P2 and have everything in the respective line (like dying, neutral win, hitting a punish) so you can see which player won/lost or did something good/bad without hovering over it. the option to switch would be cool.
+
+- Scrolling through the timeline should be possible with middle mouse click, currently middle mouse, left and right mouse all just move the scrubber. (Linux)
+
 
