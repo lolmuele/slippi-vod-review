@@ -1573,3 +1573,30 @@ _(Append here: gotchas, deviations from the plan, things the next agent must kno
     items (0x82–0x99, in `PlKbCp*.dat`), Fox/Falco's illusion shadows, the capes, Disable, Toad's spores and
     the stage / Pokémon items have no model mapping and are logged as not drawn. Each new item instance compiles
     a `StageRenderer` (its own shader program); fine for a handful, could share one program later.
+- **2026-12-09 · 6.6 stages** — Stage materials, lighting, animation, camera framing (branch `step/6.6-3d-stage`, has
+  `step/6.6-3d-port` with the anim and items work merged in).
+  - `svr_render3d::hsd::{aobj, light}`: AnimJoint / MatAnimJoint / TexAnim sets (`load_anim_joint`,
+    `load_mat_anim_joint`, `AObj::clock/values`), lights and fog; `stage.rs` reads each part's anim sets (GOBJ +0x04),
+    mat anim sets (+0x08), lights (+0x18), fog (+0x1c) and the general points (`camera_limits()`, `blast_zones()`).
+    `examples/dump_dat.rs --materials` prints every DObj's material, TObjs and TEV.
+  - `model.rs` `Material` carries everything the shader needs (colours, render mode, joint flags, PE, up to four
+    `TexUse` with transform and TEV); `material.rs` applies MatAnims and builds a part's `Lighting`; the GL crate's
+    `shader.rs` is HSDLib's viewer shaders in one program (`update_materials`, `set_groups`, `set_lighting`,
+    `set_visible` on `StageRenderer`; a renderer without lighting uses `Frame::light`).
+  - `stage_scene.rs`: `StageScene::new(file)` / `pose(frame, &StageEvents) -> StagePose` (meshes, visibility, lighting
+    group per mesh). Joint tracks incl. PATH (our own spline formulas), NODE / BRANCH; FoD platform heights and Whispy
+    blows from the replay (`svr_replay::stage_events`: events 0x3F–0x41 with `fod_height`, `whispy_at`,
+    `stadium_at`); FD's magenta placeholder trims drawn pale violet. Decisions in the log (2026-12-09 rows).
+  - App: `threed/mod.rs` poses the stage each shown frame on the UI thread (cheap) and hands it to the paint callback;
+    `threed/cleanup.rs` frees a closed tab's GL objects at the next paint. `stage_view --frame <n>` shows a stage as
+    `StageScene` poses it (used for Battlefield and Yoshi's Story, which have no fixture replay).
+  - Checked in screenshots (not in git): all six stages in `stage_view --frame 600`; FD, FoD, Pokémon Stadium and
+    Dream Land (incl. Whispy blowing both ways) in the app with the fixtures. FD's magenta is gone, FoD and Stadium
+    frame the playable area.
+  - Open: Pokémon Stadium's transformations aren't drawn (the events are read; the transformation models and which
+    parts each shows are stage code, and no fixture reaches one); Stadium's big screen and FoD's pond reflection are
+    images the game renders at run time and show as plain surfaces; FD's white corner triangles (GrNLa part 3,
+    DObj 12, constant white, coplanar with the floor) are probably also coloured or hidden by stage code; FoD's
+    foreground leaves still cover part of the view at some angles; Randall moves along its PATH spline, but its
+    position wasn't compared with the game (no Yoshi's Story replay); every part plays its first animation set,
+    so phases the game switches between (FD's and Dream Land's backgrounds) don't change.
