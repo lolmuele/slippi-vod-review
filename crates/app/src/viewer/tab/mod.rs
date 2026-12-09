@@ -205,6 +205,11 @@ impl ViewerTab {
         self.playback.as_ref().map(|_| self.source.frame())
     }
 
+    /// The replay's first and last frame, once it's read.
+    pub fn frame_range(&self) -> Option<(Frame, Frame)> {
+        self.source.frame_range()
+    }
+
     pub fn error(&self) -> Option<&str> {
         self.source.error()
     }

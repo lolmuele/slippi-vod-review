@@ -282,8 +282,13 @@ impl SvrApp {
             return;
         }
         let shown = viewer.and_then(ViewerTab::shown_frame);
+        // playback clamps a frame past either end of the replay to that end
+        let want = job.frame.map(|f| match viewer.and_then(ViewerTab::frame_range) {
+            Some((first, last)) => f.clamp(first, last.max(first)),
+            None => f,
+        });
         let ready = shown.is_some()
-            && (job.frame.is_none() || shown == job.frame)
+            && (want.is_none() || shown == want)
             && !viewer.is_some_and(ViewerTab::is_3d_loading);
         // Give the window a moment to settle (layout, fonts) before capturing.
         if ready && job.started.elapsed() > Duration::from_millis(500) {
