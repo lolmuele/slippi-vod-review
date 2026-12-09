@@ -1682,3 +1682,24 @@ _(Append here: gotchas, deviations from the plan, things the next agent must kno
     WM_DELETE_WINDOW close with unsaved changes is held back with the prompt and "Don't save" quits and leaves no
     recovery file. The file dialogs (Save As, Open, Save tab as session) weren't tried: Xvfb has no portal; the
     tests save and open without them.
+- **2026-12-09 · 6.6 stage polish** — branch `step/6.6-3d-stage2` (from `step/6.6-3d-port`).
+  - Checked against the playback Dolphin (`dolphin_ref.sh`) at the same replay frames: FD, FoD, PS, DL (fixtures),
+    Yoshi's Story and Battlefield (slippi-js test replays, used in place). Screenshots stay local.
+  - FD's trims: the game shows them pure magenta in every background phase, so the file's colour is drawn as is
+    (the pale-violet placeholder is gone). FD's white corner triangles are white in the game too.
+  - `gl/src/shader.rs`: a GX colour channel's lit colour is clamped to 1 before it's multiplied in, and a
+    vertex-coloured material takes the vertex colour as its material colour (Yoshi's Story no longer washed out).
+  - `svr_render3d::stadium`: Pokémon Stadium's transformation fields (`GrPs1-4.dat`, loaded by
+    `StageScene::stadium`, the app does it for stage 3) shown and moved from the replay's `0x41` events
+    (`fields_at`; motion measured from recorded fighter heights, see the decision log). `stage_view --stadium
+    <type>[:<scale>]` shows a field.
+  - Follow camera's smallest box is 112 × 64 (close fighters about as big as in the game).
+  - `--screenshot` waits for the clamped frame when `--frame` is past the replay's end (the doubles fixture ends
+    at frame 53, so `--frame 600` timed out).
+  - Open / needs the owner: FD's (and Battlefield's) background phases: FD switches from the galaxy to the grid
+    around frame 1900–2100 in two replays but not by 2400 in a third (`finalizedFrame.slp`), so the switch isn't
+    tied to the frame; what decides it can't be read from the replay. Stadium's big screen (what it shows is game
+    code) and FoD's pond (a reflection the game renders at run time) are unchanged. Our app can't open slippi-js'
+    `stadiumTransformations.slp` (v3.17; peppi: "failed to fill whole buffer"), so the transformations were
+    checked in `stage_view` and by the recorded heights, not in the app. Rock (type 6) is `GrPs4.dat` by
+    elimination (no replay here has one). The game's camera isn't ported: framing is close, not the same.
