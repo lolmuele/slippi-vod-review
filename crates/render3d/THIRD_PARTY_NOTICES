@@ -51,6 +51,11 @@ loadAObj, loadAnimJoint) and how a PATH track places a joint and how material tr
 (skeleton.ts). Splines are evaluated with the standard linear, Bezier, B-spline and cardinal
 formulas, not melee-3d-viewer's spline code. melee-3d-viewer's stage logic (gr/*.ts, the STAGES
 table) and texp.ts are not used.
+Thrown fighters (src/thrown.rs): PlCo.dat's per-fighter named-part tables and the parts a model
+leaves out are read as HSDLib describes them (SBM_BoneLookupTable, BoneTables,
+SBM_PlCoFighterBoneExt) and laid on the victim as HSDLib's ScriptRenderer does for its throw
+dummy (ThrowDummyLookup). melee-3d-viewer's parts.ts is not used. States without an animation
+(src/still.rs): hidden or holding the last pose, as observed in the playback Dolphin.
 Those projects' notices follow. The rest of this
 repository is GPL-3.0-or-later; the ported code is used under the MIT licences below.
 

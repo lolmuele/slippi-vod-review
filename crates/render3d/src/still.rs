@@ -16,6 +16,16 @@ pub fn hidden(state: u16) -> bool {
     HIDDEN.contains(&state)
 }
 
+/// `FallF` and `FallB`: no animation index either, but the fighter is falling and leaning by the
+/// stick; they keep the Fall animation ([`crate::fighter::FighterAssets::pose`]'s fallback), not a
+/// held pose.
+pub const FALLING: [u16; 2] = [30, 31];
+
+/// Whether a fighter in `state`, for which it has no animation, keeps its earlier pose.
+pub fn keeps_pose(state: u16) -> bool {
+    !hidden(state) && !FALLING.contains(&state)
+}
+
 /// How far back [`held_from`] looks for a pose to keep (10 s; our own bound).
 pub const LOOK_BACK: usize = 600;
 
@@ -38,6 +48,15 @@ mod tests {
         for s in [12, 13, 14, 323, 324] {
             assert!(!hidden(s), "{s}");
         }
+    }
+
+    #[test]
+    fn falling_keeps_the_fall_animation() {
+        assert!(!keeps_pose(30));
+        assert!(!keeps_pose(31));
+        assert!(!keeps_pose(0));
+        assert!(keeps_pose(324));
+        assert!(keeps_pose(294));
     }
 
     #[test]

@@ -196,7 +196,8 @@ pub fn pose(fighters: &[Fighter], game: &GameFrames, i: usize, frame: Frame) -> 
                 if still::hidden(s.state) {
                     return Look::default();
                 }
-                if let Some(t) = track
+                if still::keeps_pose(s.state)
+                    && let Some(t) = track
                     && let Some(j) = still::held_from(i, |j| t.at(j).is_some_and(animated))
                     && let Some(p) = t.at(j)
                 {

@@ -183,6 +183,9 @@ but they aren't tested), live spectating of games in progress.
 | 2026-12-09 | 3D **Whispy**: while a replay's latest non-zero Whispy event (`0x40`) is recent, Dream Land's face and flower parts play their set of 321 frames (direction 1, left) or 319 frames (direction 2, right) once from the event's frame; the flower part rests between blows; replays without Whispy events play set 0 | The file's face part has sets of 35, 319, 33, 33, 35 and 321 frames and the flower part 319 and 321; a blow event is followed by a stop 274 frames later, close to those lengths. Which length is which direction: from screenshots (the 319 set bends the right-hand flowers and turns the mouth right on a direction-2 event) |
 | 2026-12-09 | 3D **camera limits and follow box**: the stage's camera limits and blast zones come from its general points (`map_head` +0x00, HSDLib `SBM_GeneralPoints`, point types 149–152); the follow box clamps fighters into the camera limits, ignores dead/respawning fighters (states 0–10, as the 2D follow camera) and is at least the 2D view's smallest follow view (140 × 80) | Fighters far off-stage pulled the camera to the backdrop (FoD) or far out (Pokémon Stadium); the camera itself stays our own |
 | 2026-12-09 | 3D **GL objects of a closed tab** are queued in a process-wide list on `Drop` and deleted by the next 3D paint callback (`threed/cleanup.rs`) | GL calls need the context, which only a paint callback has; anything still queued at exit goes with the context |
+| 2026-12-09 | 3D **thrown fighters** play the thrower's victim animation (`PlyTaro_Share_ACTION_T<Thrower>Throw…`, one node per named part) laid on the victim's joints through `PlCo.dat`'s per-fighter part tables, minus the parts a model leaves out (`svr_render3d::thrown`). The replay doesn't name the thrower: of the other shown fighters with an animation for that state, one in a grab/throw state (212–222) first, then the nearest (our own rule; only matters with more than two fighters) | HSDLib (MIT) `SBM_BoneLookupTable`, `BoneTables`, `SBM_PlCoFighterBoneExt`, `ScriptRenderer`'s throw dummy. melee-3d-viewer's `parts.ts` says it comes from the decompilation and isn't used. Checked against Dolphin (Falcon's down throw on Puff) |
+| 2026-12-09 | 3D **states without an animation** (motion index `-1`): `DeadDown/Left/Right/Up`, `Sleep` and `Entry` hide the fighter; any other (e.g. `EntryEnd`) keeps the pose of the latest earlier frame that had an animation, up to 600 frames back (`svr_render3d::still`) | Observed in the playback Dolphin (`ko-fd-puff-falcon-v3.20.slp` frames -120, -70, 2080). Replaces the Wait/Fall fallback for those states |
+| 2026-12-09 | 3D **not ported, decompilation-derived in melee-3d-viewer**: Rollout's spin (`rollout.ts`), the `0x04000000` second root (`fighter.ts applyAnim`, cites game functions), the hand's hold pose and item attachment (`itemhold.ts`, `parts.ts`) | Provenance rules; left for the owner (see the 6.6 anim gaps notes) |
 
 ---
 
@@ -1678,3 +1681,26 @@ _(Append here: gotchas, deviations from the plan, things the next agent must kno
     WM_DELETE_WINDOW close with unsaved changes is held back with the prompt and "Don't save" quits and leaves no
     recovery file. The file dialogs (Save As, Open, Save tab as session) weren't tried: Xvfb has no portal; the
     tests save and open without them.
+- **2026-12-09 · 6.6 anim and item gaps** — branch `step/6.6-3d-anim2` (from `step/6.6-3d-port`).
+  - `svr_render3d::thrown`: `PartMap` (PlCo.dat's named-part → joint table per internal character id, minus the
+    parts a model leaves out), `Throws` (per state, the animation this fighter's throw plays on a victim) and
+    `FighterAssets::pose_thrown(state, age, place, &thrower)`. App `threed/fighters.rs` `thrower()` picks the thrower
+    (decision log). Checked against Dolphin: Falcon's down throw on Puff (`ko-fd-puff-falcon-v3.20.slp` 1432, 1440).
+  - `svr_render3d::still`: states without an animation hide the fighter (`DeadDown/Left/Right/Up`, `Sleep`, `Entry`)
+    or keep the pose of the latest animated frame (`EntryEnd`, `Bury`, the boss/Koopa captures, …); `FallF`/`FallB`
+    keep the Fall fallback. Checked in Dolphin at frames -120, -70, 2080.
+  - Compared with Dolphin (`ko-fd-puff-falcon-v3.20.slp` 702, 752, 808, 1055, 1110, 1620, 2500, 3940, 4540; pictures
+    not in git): poses match. Differences outside animation: Puff's costume hat (her `Re`/`Bu`/`Gr`/`Ye` files have a
+    second root, `PlyPurin<Col>Hat_TopN_joint`, the flower/bow/…, which we don't draw; the joint it follows is only
+    known from a decompilation-citing melee-3d-viewer comment, so it needs the owner or an observation-based fit);
+    the status tints (`status.rs`) tint Puff pale blue in Rest and other intangible frames, where the game shows no
+    tint.
+  - `CaptureWaitKirby` (inhaled) and `BarrelWait` keep the held pose; the game likely hides the fighter there, not
+    checked (no replay).
+  - Not done, needs the owner: Rollout's spin, the `0x04000000` second root and the held item's hand pose are only
+    known from melee-3d-viewer files that cite the decompilation (`rollout.ts`, `fighter.ts applyAnim`,
+    `itemhold.ts`, `parts.ts`). The charge shot's size per charge (replay misc byte 4 is the power; the scale rule
+    isn't public), the turnip face and item MatAnims, Kirby's copy items and hats and item 0x38 (6 frames under FoD
+    in `lras-fod-fox-puff-v3.19.0.slp`, off camera in Dolphin) have no replay on this machine to check against.
+  - Entry: the game draws both fighters as a white glow while `EntryStart`/`EntryEnd` play; ours draws them plain
+    (an effect, not an animation).
