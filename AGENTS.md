@@ -3,7 +3,10 @@
 This repo is built step by step from [plan.md](plan.md). Before doing anything:
 
 1. Read `plan.md` §0 ("How to work on this plan") and the status table.
-2. Work on **one** step. Claim it by setting its status to `in progress`.
+2. Work on **one** step. Other agents work on this repo at the same time: before picking, fetch and check
+   `origin/main`'s status table, open PRs and unmerged `step/*` branches (plan.md §0 step 2). Claim it by
+   setting its status to `in progress` in your branch's first commit, then **push and open a draft PR
+   at once**, before writing code. Delete your branch after it is merged.
 3. Branch name: `step/<id>-<short-name>`. Open a PR to `main` when done.
 4. Stay inside the step's `Touches` paths. Changes to `crates/core/` must be minimal and backwards compatible.
 5. Tests are required for pure logic (`crates/analysis`, `crates/core`, `crates/replay`, playback controller, session schema).
