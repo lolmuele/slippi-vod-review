@@ -1,7 +1,7 @@
 //! Sessions end to end (4.1): the real tabs, the real worker and files in a temporary folder,
 //! driven through headless egui frames like the app's.
 
-use super::manager::{Sessions, ask_id, recovery_id};
+use super::manager::{Sessions, ask_id, missing_id, recovery_id};
 use super::state::TabDisplay;
 use super::worker::SessionPaths;
 use crate::app::keybinds::{CommandId, Keymap};
@@ -482,4 +482,126 @@ fn unsaved_tabs_are_autosaved_and_offered_back_after_a_crash() {
     h.sessions.on_exit(&h.tabs);
     drop(h);
     assert!(!t.path().join("data/recovery.json").exists());
+}
+
+fn copy(from: &Path, to: &Path) {
+    std::fs::create_dir_all(to.parent().unwrap()).unwrap();
+    std::fs::copy(from, to).unwrap();
+}
+
+fn rename(from: &Path, to: &Path) {
+    std::fs::create_dir_all(to.parent().unwrap()).unwrap();
+    std::fs::rename(from, to).unwrap();
+}
+
+#[test]
+fn moved_replays_and_session_folders_dont_break_a_session() {
+    let t = tempfile::tempdir().unwrap();
+    let lessons = t.path().join("lessons");
+    let file = lessons.join("lesson.svrsession");
+    let a = t.path().join("old library/a.slp");
+    let b = lessons.join("replays/b.slp");
+    copy(&fixture("ko-ps-roy-puff-v3.19.1.slp"), &a);
+    copy(&fixture("timeout-dl-puff-ditto-v3.19.1.slp"), &b);
+    let mut prepared = prepared();
+    prepared.tabs[0].replay = reference(a.clone());
+    prepared.tabs[1].replay = reference(b.clone());
+    session::write(&file, &prepared).unwrap();
+    let ids: Vec<Uuid> = prepared.tabs.iter().map(|t| t.id).collect();
+
+    // Saving writes the replay under the session's folder relative to it.
+    let mut h = Harness::new(t.path());
+    h.sessions.open(&h.ctx.clone(), &mut h.tabs, file.clone());
+    h.loaded(2);
+    h.sessions.save_as(&h.tabs, file.clone());
+    h.saved();
+    let json: serde_json::Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+    assert_eq!(json["tabs"][1]["replay"]["path"], json!("replays/b.slp"));
+    assert_eq!(json["tabs"][0]["replay"]["path"], json!(a.to_str().unwrap()));
+    h.sessions.on_exit(&h.tabs);
+    drop(h);
+
+    // Move one replay into another library folder (indexed), and the session's folder with
+    // its replays somewhere else.
+    let a2 = t.path().join("new library/2026-12/a.slp");
+    rename(&a, &a2);
+    let mut cache = svr_indexer::cache::Cache::open(&t.path().join("cache/library.sqlite3")).unwrap();
+    let meta = std::fs::metadata(&a2).unwrap();
+    let found = svr_indexer::walk::FoundReplay {
+        path: a2.clone(),
+        size: meta.len(),
+        mtime_ms: svr_indexer::walk::mtime_ms(&meta),
+    };
+    cache.upsert(&[svr_indexer::read_entry(&found)]).unwrap();
+    drop(cache);
+    let moved = t.path().join("moved lessons");
+    rename(&lessons, &moved);
+    let file = moved.join("lesson.svrsession");
+
+    let mut h = Harness::new(t.path());
+    h.sessions.open(&h.ctx.clone(), &mut h.tabs, file.clone());
+    h.loaded(2);
+    assert!(h.sessions.unfound().is_empty());
+    let (tabs, _) = h.states();
+    assert_eq!(tabs[0].replay.path, a2, "found in the library");
+    assert_eq!(tabs[1].replay.path, moved.join("replays").join("b.slp"));
+    assert_eq!(
+        without_hashes(tabs.clone())[0].markers,
+        prepared.tabs[0].markers,
+        "the tab is all there"
+    );
+    // The file still has the old place: the relinked tab has unsaved changes, the other not.
+    assert!(h.tabs.get(0).unwrap().is_unsaved());
+    assert!(!h.tabs.get(1).unwrap().is_unsaved());
+    h.command(CommandId::SaveSession);
+    h.saved();
+    assert!(!h.sessions.unsaved(&h.tabs));
+    let on_disk = session::read(&file).unwrap();
+    assert_eq!(on_disk.tabs[0].replay.path, a2);
+    assert_eq!(on_disk.tabs[1].replay.path, PathBuf::from("replays/b.slp"));
+    h.sessions.on_exit(&h.tabs);
+    drop(h);
+
+    // Both moved where nothing knows about them: they're listed as missing.
+    let elsewhere = t.path().join("usb stick");
+    rename(&a2, &elsewhere.join("a.slp"));
+    rename(&moved.join("replays/b.slp"), &elsewhere.join("b.slp"));
+    let mut h = Harness::new(t.path());
+    h.sessions.open(&h.ctx.clone(), &mut h.tabs, file.clone());
+    h.until("checked", |h| h.tabs.len() == 2);
+    let missing: Vec<Uuid> = h.sessions.unfound().iter().map(|u| u.tab).collect();
+    assert_eq!(missing, ids);
+    // The window lists them; searching the library again doesn't find them.
+    h.click_stored(missing_id().with("search"));
+    h.saved();
+    assert_eq!(h.sessions.unfound().len(), 2);
+    // The library indexes one of them (a folder added meanwhile): found without asking.
+    let a3 = elsewhere.join("a.slp");
+    let meta = std::fs::metadata(&a3).unwrap();
+    h.sessions.library_found(&[svr_core::types::LibraryEntry {
+        path: a3.clone(),
+        size: meta.len(),
+        mtime_ms: 0,
+        replay: Err("not read in this test".into()),
+    }]);
+    h.until("found by the library", |h| h.sessions.unfound().len() == 1);
+    // The other is located by the user.
+    h.sessions.locate(ids[1], elsewhere.join("b.slp"));
+    h.until("located", |h| h.sessions.unfound().is_empty());
+    h.loaded(2);
+    let (tabs, active) = h.states();
+    assert_eq!(tabs[0].replay.path, elsewhere.join("a.slp"));
+    assert_eq!(tabs[1].replay.path, elsewhere.join("b.slp"));
+    assert_eq!(active, Some(1), "the shown tab stays shown");
+    assert_eq!(
+        without_hashes(tabs.clone())
+            .iter()
+            .map(|t| (&t.markers, &t.layers))
+            .collect::<Vec<_>>(),
+        without_hashes(prepared.tabs.clone())
+            .iter()
+            .map(|t| (&t.markers, &t.layers))
+            .collect::<Vec<_>>()
+    );
+    assert!(h.sessions.unsaved(&h.tabs), "until saved");
 }

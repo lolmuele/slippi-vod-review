@@ -61,7 +61,7 @@ It is written so that independent agents can each pick up one step, finish it, a
 | 3.4 | Marker actions & bindings (pause, show/hide layers, …) | 3.2, 3.3 | done |
 | 3.5 | Presentation mode | 3.4 | done |
 | 4.1 | Session file format + save/load/autosave | 3.4, 2.6 | done |
-| 4.2 | Missing-replay relinking + portability hooks | 4.1 | in progress |
+| 4.2 | Missing-replay relinking + portability hooks | 4.1 | done |
 | 5.0 | Stats library (port of slippi-js stats: conversions, combos, actions, overall) | 0.4 | done |
 | 5.1 | Game event detection library | 5.0 | todo |
 | 5.2 | Event tracks in the timeline + toggles | 5.1, 2.5 | todo |
@@ -142,6 +142,9 @@ but they aren't tested), live spectating of games in progress.
 | 2026-12-08 | **Opening a session replaces the open tabs** (asking first if anything is unsaved); "Save tab as session…" writes a copy and leaves the open session as it is | One session = one set of tabs and one file, so Save always knows where to write |
 | 2026-12-08 | A tab's display options and switches (2D camera, HUD, side panel, marker actions, binding, captions) are saved in **`ViewState.display`, a JSON map the core doesn't interpret**; unknown keys are kept on save | The app's options change more often than the core model; a file from a newer version keeps its extra keys when an older one saves it |
 | 2026-12-08 | **One recovery file** (`recovery.json` in the app's data folder): written every 30 s while something is unsaved and when the window is asked to close, deleted once nothing is unsaved or the user chose "Don't save". Finding it at start offers the tabs back | A plain "did we exit cleanly" check: the file only exists while there is unsaved work |
+| 2026-12-09 | Session files store a replay **relative to the session's folder (with `/`) only when it is in that folder or under it**; anything else stays absolute. Relative paths are resolved when the file is read, so the app always works with full paths | A lesson folder with its replays can be moved or copied to another computer (or OS) as a whole; no `../` paths that break when only the session file is moved. F.1 bundles by copying replays under the session's folder |
+| 2026-12-09 | **Relinking order**: the saved path if its hash matches → the same file name next to the session file → the library's replays of the same size and files once hashed with that hash (first whose SHA-256 matches). A reference without a hash is only matched by name next to the session. A relinked tab **counts as unsaved** (the file isn't rewritten until the user saves) | Only same-size files are hashed, so the search costs a few reads, not the library; a hash match can't pick the wrong game. Writing the user's file behind their back would surprise them; the dot and the message say a save keeps the new place |
+| 2026-12-09 | Replays still missing are listed in a **non-modal "Missing replays" window** (Locate… / Search the library again; "Keep this file" when another replay is at the path). Locating one also finds the others in the picked folder, and replays the library indexes later are checked by themselves | The tabs stay usable (markers, drawings) while the user looks. A whole folder moved is one pick, and a session opened at start, before the library's first scan has finished, still finds its replays |
 | 2026-12-07 | Step backwards with an **exact seek to frame N−1**, never mpv's `frame-back-step` | `frame-back-step` stalled on 6/30 back-steps in R0b; exact seeks were 100 % exact and fast |
 | 2026-12-08 | Take-over stage A = **TM-CE Lab savestate from `tm_replay`** (MIT; what rwing uses); stage B = **spike a Gecko code + `shouldResync: false`** in our playback user folder before any fork (see [R3](docs/research/R3-takeover.md)) | The exporter exists and works on our fixtures; Dolphin savestates can't move between playback and TM-CE. Playback's overwrites are inputs, plus position/RNG only when resync is on, which the comm file can turn off |
 | 2026-12-07 | **Take-over is staged**: research first, then the simplest working approach (savestate / TM CE), then optionally a patched playback Dolphin | Smooth take-over probably needs C++/ASM changes to Slippi; it shouldn't block the rest of the app |
@@ -635,10 +638,10 @@ Goal: at frame N of a replay, hand control of port X to a real controller with t
 ### 4.2 Missing-replay relinking + portability hooks
 - **Touches:** `crates/core/src/session/`, `crates/app/src/session/`
 - **Do:**
-  - [ ] When opening a session, check each `ReplayRef`: path exists and hash matches → OK; otherwise
+  - [x] When opening a session, check each `ReplayRef`: path exists and hash matches → OK; otherwise
         search the indexed library by hash and relink automatically; otherwise ask the user to locate it.
-  - [ ] Store paths relative to the session file when the replay is next to or under it.
-  - [ ] Keep the hooks for F.1 (bundling replays into a session archive) in mind; no UI needed yet.
+  - [x] Store paths relative to the session file when the replay is next to or under it.
+  - [x] Keep the hooks for F.1 (bundling replays into a session archive) in mind; no UI needed yet.
 - **Done when:** moving a replay to another indexed directory doesn't break a session.
 
 ### 5.0 Stats library (port of slippi-js stats)
@@ -1384,3 +1387,37 @@ _(Append here: gotchas, deviations from the plan, things the next agent must kno
     WM_DELETE_WINDOW close with unsaved changes is held back with the prompt and "Don't save" quits and leaves no
     recovery file. The file dialogs (Save As, Open, Save tab as session) weren't tried: Xvfb has no portal; the
     tests save and open without them.
+- **2026-12-09 · 4.2** — Missing-replay relinking and relative paths.
+  - `crates/core/src/session/` (additive): `base_dir`, `portable_path` / `portable` (replays in or under the session's
+    folder written relative, `/` on every OS), `resolve_path` / `resolve` (relative paths, either separator, against the
+    file's folder). Tests for both directions and for moving a folder with its replays.
+  - `crates/app/src/session/relink.rs` (new, worker thread): `check` (each tab of an opened or recovered session; relinks
+    in place, returns `Check { relinked, unfound }`), `search` (again, plus replays the library just found), `locate`
+    (the user's pick, and the other missing replays in its folder: same name first, then same-size files). Unfound
+    replays say why: `Missing` or `Changed` (another file at the path).
+  - Worker: `Save` writes `session::portable(file, path)` but replies with full paths; `Load` makes the path absolute,
+    resolves, checks, and replies `Loaded { path, file, check }`; the recovery file is checked too
+    (`Reply::Recovery { recovery, check }`). New `Request::Locate` / `Request::Search` → `Reply::Located` /
+    `Reply::Searched`. Recovery files keep absolute paths.
+  - `Sessions`: relinked tabs keep the file's replay as their saved state (`OpenTabs::saved_with_replay`), so they show
+    the dot until saved; the "Missing replays" window (`missing_id()`, also under Session ▸ "Missing replays (N)…");
+    `library_found(entries)` is called from `main.rs` for every `IndexEvent::Upserted` / `Reset` and searches quietly
+    when an entry has the size of a missing replay.
+  - The unsaved rule (`state::unsaved`) now also compares the replay's path (`TabContent::replay`).
+  - Outside `Touches`, all small: `svr_indexer` `Cache::paths_with_size` / `paths_with_sha256` and
+    `Hasher::candidates`; `ViewerTab::relinked` / `saved_with_replay` (`viewer/tab/saved.rs`); `OpenTabs::relink` /
+    `saved_with_replay`; the `library_found` call in `main.rs`.
+  - **For F.1:** an archive is the session file plus its replays under the same folder: copy them there and
+    `session::portable` writes them relative; after extracting, `session::resolve` (done by `Request::Load`) finds them.
+    No archive format or UI yet.
+  - Known limits: a replay that is changed in place (same path, other contents) is only relinked if the original is
+    found elsewhere; otherwise the user chooses "Keep this file" or Locate…. Files in folders the library doesn't index
+    are only found next to the session file or with Locate….
+  - Checked in the real app (Xvfb, debug build, a hand-written session of three replays with hashes): one replay
+    renamed into the library folder, the session folder moved with a replay under it (relative path), one replay moved
+    to a folder nothing knows. On start with `--session`: the relative one opened, the library one was relinked (when
+    the session opened before the library's first scan had finished, "Search the library again" found it; the
+    `library_found` hook now does that by itself), the third was listed in "Missing replays"; Ctrl+S wrote the new
+    absolute path, `replays/b.slp` and kept the missing one's hash. Moving the missing replay into the library folder
+    while the app ran relinked it within seconds (message, dot). The Locate… file dialog wasn't tried (no portal on
+    Xvfb); `locate` is tested end to end without it.

@@ -13,7 +13,13 @@
 //! every [`AUTOSAVE_EVERY`] (and when the window is asked to close). The file is deleted once
 //! everything is saved or thrown away, so finding one at start means the app stopped with
 //! unsaved work, and the user is offered to get it back.
+//!
+//! Moved replays (4.2): the worker relinks what it can find when a session is opened or
+//! recovered. A relinked tab counts as unsaved (the file still has the old place) until the
+//! session is saved. The rest are listed in the "Missing replays" window, where the user can
+//! locate each one (which also finds the others in the folder picked) or search again.
 
+use super::relink::{Check, Located, Trouble, Unfound};
 use super::state::tabs_closed;
 use super::worker::{RecentSession, Recovery, Reply, Request, SessionPaths, SessionWorker};
 use crate::app::keybinds::{CommandId, Keymap};
@@ -24,7 +30,7 @@ use eframe::egui::{self, Ui};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 use svr_core::session::{self, SCHEMA_VERSION, SessionFile};
-use svr_core::types::ViewerTabState;
+use svr_core::types::{LibraryEntry, ViewerTabState};
 use uuid::Uuid;
 
 pub const AUTOSAVE_EVERY: Duration = Duration::from_secs(30);
@@ -43,9 +49,13 @@ enum After {
 /// What a file dialog is open for.
 #[derive(Clone, Debug)]
 enum Pick {
-    SaveAs { after: Option<After> },
+    SaveAs {
+        after: Option<After>,
+    },
     SaveTab(Uuid),
     Open,
+    /// The replay of this tab, which wasn't found.
+    Locate(Uuid),
 }
 
 /// A save the worker hasn't answered yet.
@@ -73,6 +83,14 @@ pub fn recovery_id() -> egui::Id {
     egui::Id::unique("sessions.recovery")
 }
 
+pub fn missing_id() -> egui::Id {
+    egui::Id::unique("sessions.missing")
+}
+
+fn plural(n: usize, one: &str, many: &str) -> String {
+    format!("{n} {}", if n == 1 { one } else { many })
+}
+
 pub struct Sessions {
     worker: Option<SessionWorker>,
     /// The file the open tabs were opened from or last saved to.
@@ -87,8 +105,14 @@ pub struct Sessions {
     /// The unsaved-changes prompt is open; what to do after it.
     ask: Option<After>,
     /// A recovery file found at start, waiting for the user's answer. It isn't overwritten
-    /// (or deleted) until then.
-    recovery: Option<Recovery>,
+    /// (or deleted) until then. With what checking its replays found.
+    recovery: Option<(Recovery, Check)>,
+    /// Open tabs whose replay wasn't found (4.2).
+    unfound: Vec<Unfound>,
+    /// The "Missing replays" window is open.
+    show_missing: bool,
+    /// A search for the missing replays is running.
+    searching: bool,
     autosave_every: Duration,
     /// When the open tabs got unsaved changes (`None` while there are none).
     unsaved_since: Option<Instant>,
@@ -129,6 +153,9 @@ impl Sessions {
             picker: None,
             ask: None,
             recovery: None,
+            unfound: Vec::new(),
+            show_missing: false,
+            searching: false,
             autosave_every: AUTOSAVE_EVERY,
             unsaved_since: None,
             last_autosave: None,
@@ -171,7 +198,19 @@ impl Sessions {
 
     #[cfg(test)]
     pub fn busy(&self) -> bool {
-        !self.saving.is_empty()
+        !self.saving.is_empty() || self.searching
+    }
+
+    /// Open tabs whose replay wasn't found.
+    #[cfg(test)]
+    pub fn unfound(&self) -> &[Unfound] {
+        &self.unfound
+    }
+
+    /// The user picked `path` for the replay of tab `uuid` (Locate… without the dialog).
+    #[cfg(test)]
+    pub fn locate(&mut self, uuid: Uuid, path: PathBuf) {
+        self.locate_as(uuid, path);
     }
 
     /// Whether leaving the open tabs would lose something.
@@ -201,6 +240,10 @@ impl Sessions {
             self.on_reply(ctx, tabs, reply);
         }
         self.poll_picker(ctx, tabs);
+        if !self.unfound.is_empty() {
+            let open = tabs.uuids();
+            self.unfound.retain(|u| open.contains(&u.tab));
+        }
 
         if ctx.input(|i| i.viewport().close_requested()) && !self.allow_close && self.unsaved(tabs) {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
@@ -246,29 +289,62 @@ impl Sessions {
                 self.saving.retain(|(s, _)| *s != id);
                 self.say(format!("Couldn't save {}: {error}", path.display()), true);
             }
-            Reply::Loaded { path, file } => {
+            Reply::Loaded { path, file, check } => {
                 tabs.replace(ctx, &file, true);
+                for r in &check.relinked {
+                    tabs.saved_with_replay(r.tab, r.from.clone());
+                }
                 self.path = Some(path);
                 self.created_at = Some(file.created_at.clone());
                 self.saved_ids = file.tabs.iter().map(|t| t.id).collect();
-                let n = file.tabs.len();
-                self.say(
-                    format!(
-                        "Opened \u{201c}{}\u{201d} ({n} tab{})",
-                        self.name(),
-                        if n == 1 { "" } else { "s" }
-                    ),
-                    false,
+                let mut text = format!(
+                    "Opened \u{201c}{}\u{201d} ({})",
+                    self.name(),
+                    plural(file.tabs.len(), "tab", "tabs")
                 );
+                if !check.relinked.is_empty() {
+                    text += &format!(
+                        "; found {} in another place (save to remember where)",
+                        plural(check.relinked.len(), "moved replay", "moved replays")
+                    );
+                }
+                self.say(text, false);
+                self.set_unfound(check.unfound);
             }
             Reply::LoadFailed { path, error } => {
                 self.say(format!("Couldn't open {}: {error}", path.display()), true);
             }
-            Reply::Recovery(r) => {
-                if r.session.tabs.is_empty() {
+            Reply::Recovery { recovery, check } => {
+                if recovery.session.tabs.is_empty() {
                     self.send(Request::ClearRecovery);
                 } else {
-                    self.recovery = Some(r);
+                    self.recovery = Some((recovery, check));
+                }
+            }
+            Reply::Located(l) => self.on_located(ctx, tabs, l),
+            Reply::Searched { check, by_user } => {
+                if by_user {
+                    self.searching = false;
+                }
+                let n = check.relinked.len();
+                for r in check.relinked {
+                    self.unfound.retain(|u| u.tab != r.tab);
+                    tabs.relink(ctx, r.tab, r.to);
+                }
+                let left = self.unfound.len();
+                if n > 0 {
+                    self.say(
+                        format!(
+                            "Found {} in the library; save the session to remember where.",
+                            plural(n, "missing replay", "missing replays")
+                        ),
+                        false,
+                    );
+                } else if by_user && left > 0 {
+                    self.say(
+                        format!("{} still not found.", plural(left, "replay", "replays")),
+                        false,
+                    );
                 }
             }
             Reply::Recent(list) => self.recent = list,
@@ -290,6 +366,85 @@ impl Sessions {
             Pick::SaveAs { after } => self.save_to(tabs, session::with_extension(path), after),
             Pick::SaveTab(uuid) => self.save_tab_to(tabs, uuid, session::with_extension(path)),
             Pick::Open => self.request(ctx, tabs, After::Open(path)),
+            Pick::Locate(uuid) => self.locate_as(uuid, path),
+        }
+    }
+
+    /// The library found (or loaded) these replays: look among them for the missing ones of
+    /// the same size, so a session opened while the library was still being indexed finds them.
+    pub fn library_found(&mut self, entries: &[LibraryEntry]) {
+        let sizes: Vec<u64> = self
+            .unfound
+            .iter()
+            .filter(|u| !u.wanted.sha256.is_empty())
+            .map(|u| u.wanted.size)
+            .collect();
+        let (more, found_sizes): (Vec<PathBuf>, Vec<u64>) = entries
+            .iter()
+            .filter(|e| sizes.contains(&e.size))
+            .map(|e| (e.path.clone(), e.size))
+            .unzip();
+        if more.is_empty() {
+            return;
+        }
+        let unfound = self
+            .unfound
+            .iter()
+            .filter(|u| found_sizes.contains(&u.wanted.size))
+            .cloned()
+            .collect();
+        self.send(Request::Search {
+            unfound,
+            near: self.path.as_deref().map(session::base_dir),
+            more,
+            by_user: false,
+        });
+    }
+
+    /// Tabs whose replays weren't found: listed in the "Missing replays" window, shown now.
+    fn set_unfound(&mut self, unfound: Vec<Unfound>) {
+        self.show_missing = !unfound.is_empty();
+        self.unfound = unfound;
+        self.searching = false;
+    }
+
+    /// Ask the worker whether `picked` is the replay of tab `uuid` (and look for the other
+    /// missing ones next to it).
+    fn locate_as(&mut self, uuid: Uuid, picked: PathBuf) {
+        let Some(first) = self.unfound.iter().find(|u| u.tab == uuid) else {
+            return; // the tab was closed meanwhile
+        };
+        let mut missing = vec![(first.tab, first.wanted.clone())];
+        missing.extend(
+            self.unfound
+                .iter()
+                .filter(|u| u.tab != uuid && u.trouble == Trouble::Missing)
+                .map(|u| (u.tab, u.wanted.clone())),
+        );
+        self.send(Request::Locate { picked, missing });
+    }
+
+    fn on_located(&mut self, ctx: &egui::Context, tabs: &mut OpenTabs, l: Located) {
+        let n = l.found.len();
+        for (uuid, replay) in l.found {
+            self.unfound.retain(|u| u.tab != uuid);
+            tabs.relink(ctx, uuid, replay);
+        }
+        if let Some((uuid, replay)) = l.different
+            && let Some(u) = self.unfound.iter_mut().find(|u| u.tab == uuid)
+        {
+            u.offered = Some(replay);
+        }
+        if let Some(e) = l.error {
+            self.say(e, true);
+        } else if n > 0 {
+            self.say(
+                format!(
+                    "Found {}; save the session to remember where.",
+                    plural(n, "replay", "replays")
+                ),
+                false,
+            );
         }
     }
 
@@ -311,6 +466,7 @@ impl Sessions {
             After::Open(path) => self.send(Request::Load(path)),
             After::New => {
                 tabs.clear(ctx);
+                self.set_unfound(Vec::new());
                 self.path = None;
                 self.created_at = None;
                 self.saved_ids.clear();
@@ -427,11 +583,26 @@ impl Sessions {
             .or_else(|| directories::UserDirs::new().and_then(|u| u.document_dir().map(Path::to_path_buf)))
     }
 
+    /// Where "Locate…" starts: the closest folder of the replay's old place that's still
+    /// there, else the session's folder.
+    fn locate_dir(&self, uuid: Uuid) -> Option<PathBuf> {
+        let wanted = &self.unfound.iter().find(|u| u.tab == uuid)?.wanted.path;
+        wanted
+            .ancestors()
+            .skip(1)
+            .find(|d| !d.as_os_str().is_empty() && d.is_dir())
+            .map(Path::to_path_buf)
+            .or_else(|| self.dialog_dir())
+    }
+
     fn pick(&mut self, ctx: &egui::Context, pick: Pick) {
         if self.picker.is_some() {
             return; // one dialog at a time
         }
-        let dir = self.dialog_dir();
+        let dir = match &pick {
+            Pick::Locate(uuid) => self.locate_dir(*uuid),
+            _ => self.dialog_dir(),
+        };
         let file_name = match &pick {
             Pick::SaveAs { .. } => Some(format!("{}.{}", self.name(), session::EXTENSION)),
             _ => None,
@@ -440,11 +611,16 @@ impl Sessions {
             Pick::SaveAs { .. } => ("Save session", true),
             Pick::SaveTab(_) => ("Save tab as session", true),
             Pick::Open => ("Open session", false),
+            Pick::Locate(_) => ("Locate replay", false),
+        };
+        let filter = match &pick {
+            Pick::Locate(_) => ("Slippi replay", "slp"),
+            _ => ("Review session", session::EXTENSION),
         };
         let job = move || {
             let mut d = rfd::FileDialog::new()
                 .set_title(title)
-                .add_filter("Review session", &[session::EXTENSION]);
+                .add_filter(filter.0, &[filter.1]);
             if let Some(dir) = dir {
                 d = d.set_directory(dir);
             }
@@ -574,6 +750,17 @@ impl Sessions {
                 self.pick(&ctx, Pick::SaveAs { after: None });
                 ui.close();
             }
+            if !self.unfound.is_empty() {
+                ui.separator();
+                if ui
+                    .button(format!("Missing replays ({})…", self.unfound.len()))
+                    .on_hover_text("Replays of this session that weren't found: locate them")
+                    .clicked()
+                {
+                    self.show_missing = true;
+                    ui.close();
+                }
+            }
             let shown = tabs.active_tab().map(|t| t.uuid());
             if ui
                 .add_enabled(shown.is_some(), egui::Button::new("Save this tab as session…"))
@@ -593,7 +780,7 @@ impl Sessions {
             hover += "\nUnsaved changes";
         }
         menu.response.on_hover_text(hover);
-        if self.picker.is_some() || !self.saving.is_empty() {
+        if self.picker.is_some() || !self.saving.is_empty() || self.searching {
             ui.spinner();
         }
         if let Some(m) = &self.message {
@@ -672,6 +859,115 @@ impl Sessions {
     pub fn windows(&mut self, ctx: &egui::Context, tabs: &mut OpenTabs) {
         self.ask_window(ctx, tabs);
         self.recovery_window(ctx, tabs);
+        self.missing_window(ctx, tabs);
+    }
+
+    fn missing_window(&mut self, ctx: &egui::Context, tabs: &mut OpenTabs) {
+        if self.unfound.is_empty() {
+            self.show_missing = false;
+        }
+        if !self.show_missing {
+            return;
+        }
+        let mut open = true;
+        let mut locate = None;
+        let mut keep = None;
+        let mut use_offered = None;
+        let mut search = false;
+        let mut close = false;
+        egui::Window::new("Missing replays")
+            .id(missing_id())
+            .open(&mut open)
+            .collapsible(false)
+            .resizable(false)
+            .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
+            .show(ctx, |ui| {
+                ui.set_max_width(460.0);
+                let n = self.unfound.len();
+                ui.label(format!(
+                    "{} of this session {} found where {} saved, nor in the library. The tabs \
+                     keep their markers and drawings; locate a replay to see it again (the \
+                     others in the same folder are found with it).",
+                    plural(n, "replay", "replays"),
+                    if n == 1 { "wasn't" } else { "weren't" },
+                    if n == 1 { "it was" } else { "they were" },
+                ));
+                ui.add_space(6.0);
+                egui::ScrollArea::vertical().max_height(320.0).show(ui, |ui| {
+                    for u in &self.unfound {
+                        ui.separator();
+                        ui.strong(&u.title);
+                        ui.weak(u.wanted.path.display().to_string());
+                        ui.label(match u.trouble {
+                            Trouble::Missing => "Not found.",
+                            Trouble::Changed => "A different replay is at this place now.",
+                        });
+                        if let Some(o) = &u.offered {
+                            ui.colored_label(
+                                ui.visuals().warn_fg_color,
+                                format!("{} isn't the replay this tab was saved with.", o.path.display()),
+                            );
+                        }
+                        ui.horizontal(|ui| {
+                            let b = ui.button("Locate…").on_hover_text("Pick the replay file");
+                            ctx.data_mut(|d| d.insert_temp(missing_id().with(("locate", u.tab)), b.rect));
+                            if b.clicked() {
+                                locate = Some(u.tab);
+                            }
+                            if let Some(o) = &u.offered
+                                && ui
+                                    .button("Use it anyway")
+                                    .on_hover_text("Show that file in this tab")
+                                    .clicked()
+                            {
+                                use_offered = Some((u.tab, o.clone()));
+                            }
+                            if u.trouble == Trouble::Changed
+                                && ui
+                                    .button("Keep this file")
+                                    .on_hover_text("Keep showing the file that is at this place now")
+                                    .clicked()
+                            {
+                                keep = Some(u.tab);
+                            }
+                        });
+                    }
+                });
+                ui.separator();
+                ui.horizontal(|ui| {
+                    let b = ui
+                        .add_enabled(!self.searching, egui::Button::new("Search the library again"))
+                        .on_hover_text("For replays added to the library since the session was opened");
+                    ctx.data_mut(|d| d.insert_temp(missing_id().with("search"), b.rect));
+                    search = b.clicked();
+                    if self.searching {
+                        ui.spinner();
+                    }
+                    close = ui.button("Close").clicked();
+                });
+            });
+        if !open || close {
+            self.show_missing = false;
+        }
+        if let Some(uuid) = locate {
+            self.pick(ctx, Pick::Locate(uuid));
+        }
+        if let Some(uuid) = keep {
+            self.unfound.retain(|u| u.tab != uuid);
+        }
+        if let Some((uuid, replay)) = use_offered {
+            self.unfound.retain(|u| u.tab != uuid);
+            tabs.relink(ctx, uuid, replay);
+        }
+        if search {
+            self.searching = true;
+            self.send(Request::Search {
+                unfound: self.unfound.clone(),
+                near: self.path.as_deref().map(session::base_dir),
+                more: Vec::new(),
+                by_user: true,
+            });
+        }
     }
 
     fn ask_window(&mut self, ctx: &egui::Context, tabs: &mut OpenTabs) {
@@ -720,7 +1016,7 @@ impl Sessions {
     }
 
     fn recovery_window(&mut self, ctx: &egui::Context, tabs: &mut OpenTabs) {
-        let Some(r) = &self.recovery else { return };
+        let Some((r, _)) = &self.recovery else { return };
         let when = r
             .saved_at
             .parse::<jiff::Timestamp>()
@@ -763,13 +1059,16 @@ impl Sessions {
         });
         match answer {
             Some(true) => {
-                let Some(r) = self.recovery.take() else { return };
+                let Some((r, check)) = self.recovery.take() else {
+                    return;
+                };
                 tabs.replace(ctx, &r.session, false);
                 self.path = r.session_path;
                 self.created_at = Some(r.session.created_at);
                 self.saved_ids.clear();
                 self.recovery_on_disk = true;
                 self.say("Recovered the unsaved tabs; save them to keep them.", false);
+                self.set_unfound(check.unfound);
             }
             Some(false) => {
                 self.recovery = None;

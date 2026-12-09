@@ -55,6 +55,20 @@ impl Hasher {
         self.reads
     }
 
+    /// Where a replay with this hash and size may be now (plan 4.2): indexed replays of the
+    /// same size, and files that had this hash when they were hashed. Only the library cache
+    /// knows them; check each with [`Hasher::replay_ref`].
+    pub fn candidates(&self, wanted: &ReplayRef) -> Vec<PathBuf> {
+        let Some(c) = &self.cache else { return Vec::new() };
+        let mut out = c.paths_with_sha256(&wanted.sha256);
+        for p in c.paths_with_size(wanted.size) {
+            if !out.contains(&p) {
+                out.push(p);
+            }
+        }
+        out
+    }
+
     /// Path, size and hash of the replay as it is on disk now.
     pub fn replay_ref(&mut self, path: &Path) -> io::Result<ReplayRef> {
         let meta = std::fs::metadata(path)?;

@@ -5,6 +5,9 @@
 //! file up to [`SCHEMA_VERSION`] on a `serde_json::Value` before it is parsed, so later versions
 //! can rename or reshape fields without breaking old sessions. A file from a newer version is
 //! refused rather than half-read (and so never overwritten by accident).
+//!
+//! Replay paths (4.2): a replay in the session file's folder or under it is written relative to
+//! it ([`portable`]), and resolved again after reading ([`resolve`]).
 
 pub use crate::types::SessionFile;
 use std::io::Write;
@@ -136,6 +139,73 @@ pub fn with_extension(path: PathBuf) -> PathBuf {
         s.push(".");
         s.push(EXTENSION);
         PathBuf::from(s)
+    }
+}
+
+/// The folder a session's relative replay paths are relative to: the one the file is in.
+pub fn base_dir(session_path: &Path) -> PathBuf {
+    match session_path.parent() {
+        Some(d) if !d.as_os_str().is_empty() => d.to_path_buf(),
+        _ => PathBuf::from("."),
+    }
+}
+
+/// How `replay` is written in a session file kept in `dir` (plan 4.2): relative, with `/`
+/// between the parts on every platform, when the replay is in that folder or under it, so the
+/// folder can be moved, or copied to another computer, with its replays. `None`: it isn't
+/// (it's kept as it is).
+pub fn portable_path(replay: &Path, dir: &Path) -> Option<PathBuf> {
+    use std::path::Component;
+    if !replay.is_absolute() {
+        return None;
+    }
+    let rest = replay.strip_prefix(dir).ok()?;
+    let mut parts = Vec::new();
+    for c in rest.components() {
+        match c {
+            Component::Normal(s) => parts.push(s.to_str()?),
+            _ => return None,
+        }
+    }
+    (!parts.is_empty()).then(|| PathBuf::from(parts.join("/")))
+}
+
+/// Where a replay path read from a session file in `dir` points: relative paths (written by
+/// [`portable_path`], or by hand with either separator) are relative to `dir`.
+pub fn resolve_path(replay: &Path, dir: &Path) -> PathBuf {
+    if replay.is_absolute() || replay.has_root() || replay.as_os_str().is_empty() {
+        return replay.to_path_buf();
+    }
+    let Some(text) = replay.to_str() else {
+        return dir.join(replay);
+    };
+    let mut out = dir.to_path_buf();
+    for part in text.split(['/', '\\']).filter(|p| !p.is_empty() && *p != ".") {
+        out.push(part);
+    }
+    out
+}
+
+/// The session as written to `session_path`: replays in its folder (or under it) by relative
+/// path (see [`portable_path`]). This is also the hook for bundling replays with a session
+/// (F.1): copy them under the session's folder and they are written relative to it.
+pub fn portable(file: &SessionFile, session_path: &Path) -> SessionFile {
+    let dir = base_dir(session_path);
+    let mut out = file.clone();
+    for tab in &mut out.tabs {
+        if let Some(p) = portable_path(&tab.replay.path, &dir) {
+            tab.replay.path = p;
+        }
+    }
+    out
+}
+
+/// The session read from `session_path` with every replay path made usable: relative ones
+/// resolved against the file's folder (see [`resolve_path`]).
+pub fn resolve(file: &mut SessionFile, session_path: &Path) {
+    let dir = base_dir(session_path);
+    for tab in &mut file.tabs {
+        tab.replay.path = resolve_path(&tab.replay.path, &dir);
     }
 }
 
@@ -278,5 +348,75 @@ mod tests {
         );
         assert_eq!(name_from_path(Path::new("x/lesson 3.svrsession")), "lesson 3");
         assert_eq!(name_from_path(Path::new("")), "Session");
+    }
+
+    /// An absolute path on this platform.
+    fn abs(parts: &[&str]) -> PathBuf {
+        let mut p = std::env::temp_dir();
+        p.push("svr-abs");
+        for part in parts {
+            p.push(part);
+        }
+        p
+    }
+
+    #[test]
+    fn replays_under_the_session_folder_are_written_relative() {
+        let dir = abs(&["lessons"]);
+        assert_eq!(
+            portable_path(&abs(&["lessons", "game.slp"]), &dir),
+            Some(PathBuf::from("game.slp"))
+        );
+        // `/` on every platform, so the file reads the same on Linux and Windows.
+        let deep = portable_path(&abs(&["lessons", "replays", "set 1", "g.slp"]), &dir).unwrap();
+        assert_eq!(deep.to_str(), Some("replays/set 1/g.slp"));
+        // Elsewhere: kept absolute.
+        assert_eq!(portable_path(&abs(&["other", "g.slp"]), &dir), None);
+        assert_eq!(portable_path(&abs(&["lessons2", "g.slp"]), &dir), None);
+        assert_eq!(portable_path(&dir, &dir), None);
+        assert_eq!(portable_path(Path::new("already/relative.slp"), &dir), None);
+    }
+
+    #[test]
+    fn relative_paths_resolve_against_the_session_folder() {
+        let dir = abs(&["moved", "lessons"]);
+        assert_eq!(
+            resolve_path(Path::new("replays/set 1/g.slp"), &dir),
+            abs(&["moved", "lessons", "replays", "set 1", "g.slp"])
+        );
+        // Written by hand on Windows.
+        assert_eq!(
+            resolve_path(Path::new("replays\\g.slp"), &dir),
+            abs(&["moved", "lessons", "replays", "g.slp"])
+        );
+        assert_eq!(
+            resolve_path(Path::new("./g.slp"), &dir),
+            abs(&["moved", "lessons", "g.slp"])
+        );
+        let elsewhere = abs(&["other", "g.slp"]);
+        assert_eq!(resolve_path(&elsewhere, &dir), elsewhere);
+        assert_eq!(base_dir(Path::new("x.svrsession")), PathBuf::from("."));
+    }
+
+    #[test]
+    fn a_session_folder_can_be_moved_with_its_replays() {
+        let mut s = sample();
+        let old = abs(&["old", "lesson.svrsession"]);
+        let outside = abs(&["library", "x.slp"]);
+        s.tabs[0].replay.path = abs(&["old", "replays", "a.slp"]);
+        s.tabs[1].replay.path = outside.clone();
+        let written = portable(&s, &old);
+        assert_eq!(written.tabs[0].replay.path, PathBuf::from("replays/a.slp"));
+        assert_eq!(written.tabs[1].replay.path, outside);
+        assert_eq!(
+            s.tabs[0].replay.path,
+            abs(&["old", "replays", "a.slp"]),
+            "unchanged"
+        );
+
+        let mut read = from_json(&to_json(&written)).unwrap();
+        resolve(&mut read, &abs(&["new", "lesson.svrsession"]));
+        assert_eq!(read.tabs[0].replay.path, abs(&["new", "replays", "a.slp"]));
+        assert_eq!(read.tabs[1].replay.path, outside);
     }
 }
