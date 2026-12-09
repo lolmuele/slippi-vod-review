@@ -462,6 +462,7 @@ impl ViewerTab {
         if t.error().is_some() {
             return false;
         }
+        t.set_show_items(self.source.options.show_items);
         t.paint(ui, view, &l.game, self.source.frame());
         true
     }
