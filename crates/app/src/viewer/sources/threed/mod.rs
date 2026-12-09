@@ -8,6 +8,8 @@
 //! Each character is posed from its position, facing, action state and state age; see
 //! `svr_render3d::actions` for how action states find their animations.
 
+mod items;
+
 use super::twod::frames::GameFrames;
 use crossbeam_channel::{Receiver, TryRecvError};
 use eframe::egui::{self, Align2, Color32, FontId, Painter, Rect, Sense, Ui};
@@ -35,6 +37,8 @@ pub struct Scene {
     limits: Option<Rect2>,
     /// Index into [`GameFrames::players`] and that character's assets.
     fighters: Vec<(usize, FighterAssets)>,
+    /// The models of the replay's items and projectiles (see `items`).
+    items: svr_render3d::item::ItemLibrary,
 }
 
 /// Which characters to load: `(index into players, external character id, follower)`.
@@ -71,6 +75,7 @@ pub fn load(iso: &Path, stage: u16, cast: &Cast) -> Result<Scene, String> {
         bounds,
         limits,
         fighters,
+        items: Default::default(),
     })
 }
 
@@ -85,6 +90,7 @@ enum Load {
 struct Gpu {
     stage: Option<StageRenderer>,
     fighters: Vec<StageRenderer>,
+    items: items::ItemGpu,
     failed: Option<String>,
 }
 
@@ -103,6 +109,11 @@ pub struct ThreeDSource {
     gpu: Arc<Mutex<Gpu>>,
     pending: Pending,
     shown: Option<Frame>,
+    item_pending: items::Pending,
+    /// The side panel's "Items and projectiles" switch, and the frame and switch the items were
+    /// last posed for.
+    show_items: bool,
+    items_shown: Option<(Frame, bool)>,
     /// The user's turn, tilt and zoom on top of the follow camera.
     yaw: f32,
     pitch: f32,
@@ -120,12 +131,17 @@ impl ThreeDSource {
             .filter_map(|(i, t)| t.first_state().map(|s| (i, s.character, t.follower)))
             .collect();
         let stage = game.stage;
+        let kinds = items::kinds(game);
         let (tx, rx) = crossbeam_channel::bounded(1);
         let path = iso.clone();
         let spawned = std::thread::Builder::new()
             .name("threed-load".into())
             .spawn(move || {
-                let _ = tx.send(load(&path, stage, &cast));
+                let scene = load(&path, stage, &cast).map(|mut s| {
+                    s.items = items::load(&path, &kinds);
+                    s
+                });
+                let _ = tx.send(scene);
                 wake();
             });
         let load = match spawned {
@@ -138,6 +154,9 @@ impl ThreeDSource {
             gpu: Arc::default(),
             pending: Arc::default(),
             shown: None,
+            item_pending: Arc::default(),
+            show_items: true,
+            items_shown: None,
             yaw: 0.0,
             pitch: 0.0,
             zoom: 1.0,
@@ -147,6 +166,11 @@ impl ThreeDSource {
     /// The disc image this view reads.
     pub fn iso(&self) -> &Path {
         &self.iso
+    }
+
+    /// Follow the side panel's "Items and projectiles" switch.
+    pub fn set_show_items(&mut self, on: bool) {
+        self.show_items = on;
     }
 
     pub fn is_loading(&self) -> bool {
@@ -214,7 +238,7 @@ impl ThreeDSource {
                     Some(s.map_or_else(Vec::new, |s| {
                         let place = Mat4::from_translation(Vec3::new(s.x, s.y, 0.0))
                             * Mat4::from_rotation_y(s.facing * std::f32::consts::FRAC_PI_2);
-                        assets.pose(s.state, s.state_age - 1.0, s.airborne, place).meshes
+                        assets.pose(s.state, s.state_age, s.airborne, place).meshes
                     }))
                 })
                 .collect();
@@ -224,6 +248,17 @@ impl ThreeDSource {
                     fighters: posed,
                     stage: Some(stage),
                 };
+            }
+        }
+        if self.items_shown != Some((frame, self.show_items)) {
+            self.items_shown = Some((frame, self.show_items));
+            let posed = if self.show_items {
+                items::pose(&scene.items, game, frame)
+            } else {
+                Vec::new()
+            };
+            if let Ok(mut p) = self.item_pending.lock() {
+                *p = Some(posed);
             }
         }
         // the fighters' last few positions, kept inside the stage's camera limits (a fighter far
@@ -248,6 +283,7 @@ impl ThreeDSource {
         let view_proj = camera.view_projection(aspect);
 
         let (gpu, pending) = (self.gpu.clone(), self.pending.clone());
+        let item_pending = self.item_pending.clone();
         let cb = egui_glow::CallbackFn::new(move |_info, painter| {
             let gl = painter.gl();
             let Ok(mut g) = gpu.lock() else { return };
@@ -286,6 +322,9 @@ impl ThreeDSource {
                 f.clear = None;
                 f.clear_depth = false;
             }
+            let new = item_pending.lock().ok().and_then(|mut p| p.take());
+            let g = &mut *g;
+            g.items.paint(gl, &scene.items, new, &f);
         });
         ui.painter().add(egui::PaintCallback {
             rect,

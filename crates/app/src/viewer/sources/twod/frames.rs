@@ -76,6 +76,18 @@ pub struct ItemState {
     pub y: f32,
     /// Port of the owner (Slippi ≥ 3.6).
     pub owner: Option<u8>,
+    /// The item's own state (its meaning differs per type).
+    pub state: u8,
+    /// Frames the item has been in `state` (0 on the frame it entered it). The replay doesn't
+    /// record this; it is counted by spawn id from the previous frame.
+    pub state_age: u32,
+    /// −1 left, +1 right, 0 for some items.
+    pub facing: f32,
+    pub vel: [f32; 2],
+    pub spawn_id: u32,
+    /// The spec's four misc bytes (Slippi ≥ 3.2): missile type, turnip face, charge shot launched,
+    /// charge power.
+    pub misc: Option<[u8; 4]>,
 }
 
 /// The whole replay as the 2D renderer reads it.
@@ -151,19 +163,28 @@ fn range(offsets: Option<&[i32]>, row: usize) -> std::ops::Range<usize> {
     }
 }
 
-fn read_items(cols: &Columns, row: usize, out: &mut Vec<ItemState>) {
-    let Some(item) = &cols.item else { return };
-    for i in range(cols.item_offset.as_ref().map(|o| &o.buffer()[..]), row) {
-        let (Some(kind), Some(x), Some(y)) = (
-            at!(item.r#type, i),
-            at!(item.position.x, i),
-            at!(item.position.y, i),
-        ) else {
-            continue;
-        };
-        let owner = opt_at!(item.owner, i).and_then(|o| u8::try_from(o).ok());
-        out.push(ItemState { kind, x, y, owner });
-    }
+/// Append row `row`'s items; `prev` are the previous frame's, to count each item's state age.
+fn read_items(cols: &Columns, row: usize, prev: &[ItemState], out: &mut Vec<ItemState>) {
+    let mut raw = Vec::new();
+    svr_replay::items::items_in_row(cols, row, &mut raw);
+    out.extend(raw.into_iter().map(|it| {
+        let state_age = prev
+            .iter()
+            .find(|p| p.spawn_id == it.spawn_id && p.kind == it.kind && p.state == it.state)
+            .map_or(0, |p| p.state_age.saturating_add(1));
+        ItemState {
+            kind: it.kind,
+            x: it.position[0],
+            y: it.position[1],
+            owner: it.owner,
+            state: it.state,
+            state_age,
+            facing: it.facing,
+            vel: it.velocity,
+            spawn_id: it.spawn_id,
+            misc: it.misc,
+        }
+    }));
 }
 
 impl GameFrames {
@@ -212,6 +233,8 @@ impl GameFrames {
 
         let mut items = Vec::new();
         let mut item_start = Vec::with_capacity(len + 1);
+        // where the previous frame's items start in `items`
+        let mut prev_start = 0usize;
         // Replays ≥ 3.18 carry an (empty) FoD platform column on every stage.
         let is_fod = start.stage == 2;
         let mut fod_now = [fod_surface(FOD_START_LEFT), fod_surface(FOD_START_RIGHT)];
@@ -236,7 +259,10 @@ impl GameFrames {
                 track.states.push(state);
             }
             if let Some(row) = row {
-                read_items(cols, row, &mut items);
+                let at = items.len();
+                let prev = items[prev_start.min(at)..].to_vec();
+                read_items(cols, row, &prev, &mut items);
+                prev_start = at;
                 if let Some(ev) = &cols.fod_platform {
                     for i in range(cols.fod_platform_offset.as_ref().map(|o| &o.buffer()[..]), row) {
                         let (Some(p), Some(h)) = (at!(ev.platform, i), at!(ev.height, i)) else {
@@ -380,5 +406,24 @@ mod tests {
         let total: usize = (g.first..=g.last).map(|f| g.items(f).len()).sum();
         assert_eq!(total, 236);
         assert!(g.items(g.first).is_empty());
+    }
+
+    #[test]
+    fn item_state_age_counts_by_spawn_id() {
+        let g = fixture("broken-truncated.slp");
+        let mut checked = 0;
+        for f in g.first + 1..=g.last {
+            for it in g.items(f) {
+                let before = g.items(f - 1).iter().find(|p| p.spawn_id == it.spawn_id);
+                match before {
+                    Some(p) if p.state == it.state && p.kind == it.kind => {
+                        assert_eq!(it.state_age, p.state_age + 1);
+                        checked += 1;
+                    }
+                    _ => assert_eq!(it.state_age, 0),
+                }
+            }
+        }
+        assert!(checked > 0);
     }
 }

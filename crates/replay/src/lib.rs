@@ -13,6 +13,7 @@
 
 #![forbid(unsafe_code)]
 
+pub mod items;
 mod scan;
 pub mod stage_events;
 

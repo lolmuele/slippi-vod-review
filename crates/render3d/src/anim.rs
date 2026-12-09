@@ -380,6 +380,9 @@ pub struct Animation {
     /// The name between `_ACTION_` and `_figatree` (`Wait1`, `Dash`, ...).
     pub name: String,
     pub tree: FigaTree,
+    /// Where its archive starts in the animation file (what the fighter's action table names it
+    /// by: [`crate::actions::ActionEntry::offset`]).
+    pub offset: u32,
 }
 
 /// Every animation in a fighter's animation file (`PlFxAJ.dat`): HSD archives one after the
@@ -407,7 +410,10 @@ impl AnimationFile {
             }
             let end = at.saturating_add(size).min(file.len());
             match Self::one(&file[at..end]) {
-                Some(a) => out.animations.push(a),
+                Some(mut a) => {
+                    a.offset = u32::try_from(at).unwrap_or(u32::MAX);
+                    out.animations.push(a);
+                }
                 None => out.damaged += 1,
             }
             at = at.saturating_add(size).saturating_add(0x1f) & !0x1f;
@@ -423,11 +429,18 @@ impl AnimationFile {
         Some(Animation {
             name: short.to_owned(),
             tree: FigaTree::parse(&a, *root).ok()?,
+            offset: 0,
         })
     }
 
     pub fn get(&self, name: &str) -> Option<&Animation> {
         self.animations.iter().find(|a| a.name == name)
+    }
+
+    /// The index in [`AnimationFile::animations`] of the animation whose archive starts at
+    /// `offset` in the file.
+    pub fn index_at(&self, offset: u32) -> Option<usize> {
+        self.animations.iter().position(|a| a.offset == offset)
     }
 }
 
