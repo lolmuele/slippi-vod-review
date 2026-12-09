@@ -14,8 +14,17 @@ It is written so that independent agents can each pick up one step, finish it, a
 
 1. **Pick a step** from the [status table](#1-status-table) whose `Depends on` steps are all `done`
    and whose status is `todo`. Prefer the lowest milestone number.
-2. **Claim it**: change its status to `in progress` in a tiny commit/PR of its own (or in the first
-   commit of your branch). One agent per step.
+2. **Check nobody else has it, then claim it where others can see it.** Several agents work on this
+   repo at the same time, and a claim that only exists on your machine protects nothing.
+   - Before picking, `git fetch origin --prune` and read the status table on **`origin/main`** (not
+     your local copy). A step is taken if it is `in progress` there, **or** an open PR names it
+     (`gh pr list`), **or** a `step/<id>-*` branch is not yet merged into main
+     (`git branch -r --no-merged origin/main`).
+   - Claim it: on your branch, make a first commit that sets its status to `in progress`, **push it
+     and open a draft PR right away**, before writing any code. The draft PR is the claim; mark it
+     ready when the step is done. One agent per step.
+   - If two draft PRs claim the same step, the newer one closes its PR and picks another step.
+   - After your PR is merged, delete its branch so unmerged branches keep meaning "in progress".
 3. **Branch** `step/<id>-<short-name>` (e.g. `step/2.1-playback-clock`).
 4. **Stay inside the step's `Touches` paths.** If you must change something outside them —
    especially `crates/core/` — keep the change minimal and backwards compatible, and say so in the PR.
@@ -198,6 +207,7 @@ but they aren't tested), live spectating of games in progress.
 | 2026-12-09 | 3D **Pokémon Stadium transformations**: the fields are `GrPs1.dat` fire (type 3), `GrPs2.dat` grass (4), `GrPs3.dat` water (9), `GrPs4.dat` rock (6, by elimination: no replay here has one); the normal field is `GrPs.dat` part 2 joint 2 + part 5. A field moves as a whole: height `h` drawn at `scale × h + lift`; lowering (event 4) scale 1 → 0.05 over 120 frames; rising (event 5) scale 0.05 → 1 over 120 frames and lift -10 → 0 over the first 60; the lowered old field shows until event 6 | Fields by looking at the files and the game in Dolphin (slippi-js' `stadiumTransformations.slp`, used in place). Motion measured from that replay: fighters standing still ride the fields' ground, and their recorded heights fit this to 1e-3 for every transformation in it (grass, fire, water, back to normal). When the game drops the old field can't be seen (it's under the new ground by then) |
 | 2026-12-09 | 3D **follow camera's smallest box 112 × 64** (was 140 × 80) | Our own camera (not ported); with fighters close together the game in Dolphin shows them about 1.25× bigger (FD, Yoshi's Story, Battlefield, FoD compared at the same frames) |
 | 2026-12-09 | 3D **merged into main with five decompilation-cited facts kept**: DOL offsets (`dol.ts`), starting parts + root motion, item article indices/drawing, G&W offsets, Kirby hats groundwork | The owner chose to keep them for the merge rather than drop the features; they are facts restated in our own code, no decompilation code or game data in the repo. Step 6.7 tracks re-deriving them by observation |
+| 2026-12-09 | **Claims are made on GitHub, not locally**: a step is taken if `origin/main` marks it `in progress`, an open PR names it, or a `step/<id>-*` branch is unmerged; the claim is a pushed branch with a draft PR opened before any code; merged branches are deleted | Several agents work in parallel. A claim commit kept on one machine until the PR (as 4.2 and 6.6 did on the same day) is invisible to the others, so two of them could build the same step |
 
 ---
 
