@@ -28,6 +28,7 @@ pub mod status;
 
 pub mod animjoint;
 pub mod item;
+pub mod still;
 pub mod thrown;
 
 use std::fmt;

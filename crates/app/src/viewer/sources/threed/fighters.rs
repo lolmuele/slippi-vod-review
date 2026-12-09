@@ -7,12 +7,14 @@ use super::super::twod::frames::{GameFrames, Hurtbox, PlayerState};
 use eframe::glow;
 use glam::{Mat4, Vec3};
 use svr_core::Frame;
+use svr_render3d::actions::stand_in;
 use svr_render3d::fighter::{FighterAssets, NANA, character_code};
 use svr_render3d::iso::GameFiles;
 use svr_render3d::material::Lighting;
 use svr_render3d::model::WorldMesh;
 use svr_render3d::shapes::{placed, platform, sphere};
 use svr_render3d::status::{Status, port_rgb, shade_tint};
+use svr_render3d::still;
 use svr_render3d_gl::{Frame as GlFrame, StageRenderer};
 
 /// External character ids of Zelda and Sheik (each can become the other mid-game).
@@ -184,14 +186,30 @@ pub fn pose(fighters: &[Fighter], game: &GameFrames, i: usize, frame: Frame) -> 
             if !shown(&models, k, s.character) {
                 return Look::default();
             }
+            // a state without an animation: hidden, or the pose the fighter had (`still`)
+            let a = &f.assets;
+            let animated = |s: &PlayerState| {
+                a.actions.animation(&a.anims, s.state).is_some() || stand_in(s.state).is_some()
+            };
+            let mut held = s;
+            if !animated(s) && thrower(fighters, &models, game, i, k).is_none() {
+                if still::hidden(s.state) {
+                    return Look::default();
+                }
+                if let Some(t) = track
+                    && let Some(j) = still::held_from(i, |j| t.at(j).is_some_and(animated))
+                    && let Some(p) = t.at(j)
+                {
+                    held = p;
+                }
+            }
             let st = status(s, frame);
             let place = Mat4::from_translation(Vec3::new(s.x + st.shake(), s.y, 0.0))
                 * Mat4::from_rotation_y(s.facing * std::f32::consts::FRAC_PI_2);
-            let a = &f.assets;
             // a throw's victim plays the thrower's animation for it (`svr_render3d::thrown`)
             let posed = thrower(fighters, &models, game, i, k)
                 .and_then(|t| a.pose_thrown(s.state, s.state_age, place, &t.assets))
-                .unwrap_or_else(|| a.pose(s.state, s.state_age, s.airborne, place));
+                .unwrap_or_else(|| a.pose(held.state, held.state_age, held.airborne, place));
             let [r, g, b] = port_rgb(track.map_or(0, |t| t.port));
             let shield = st.shielding().then(|| {
                 let at = centre(&posed.meshes).unwrap_or(Vec3::new(s.x, s.y + a.shield_size / 2.0, 0.0));
