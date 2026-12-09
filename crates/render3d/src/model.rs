@@ -3,48 +3,244 @@
 //! world matrices (see [`crate::pose`]).
 //!
 //! The matrix rules are ported from melee-3d-viewer's `Skeleton` (`skeleton.ts`: `matrices`,
-//! `setupNode`; MIT) in plain `f32`.
+//! `setupNode`; MIT) in plain `f32`. The material a mesh is drawn with follows HSDLib's viewer
+//! (`RenderJObj.SetupMObj`, `LiveTObj.MakeMatrix`; MIT): up to four textures, each with its
+//! lightmap pass, colour and alpha operation, texture coordinate transform and own TEV stage.
 
 use crate::gx::dlist::{Mesh, decode_pobj};
 use crate::gx::texture::{Rgba, decode_image};
 use crate::hsd::archive::{Archive, Result};
-use crate::hsd::scene::{JointTree, MObj, PObj, PObjKind, TObj, jflag};
+use crate::hsd::scene::{Image, JointTree, MObj, PObj, PObjKind, PeDesc, TObj, TevDesc, Tlut, jflag};
 use crate::pose::mtx34;
-use glam::{Mat3, Mat4, Vec3};
+use glam::{Mat3, Mat4, Vec2, Vec3};
 use std::collections::HashMap;
 
-/// HSD render-mode bit: the material is drawn see-through (after the opaque ones).
-pub const RENDER_XLU: u32 = 1 << 30;
+/// HSD render-mode bits (`RENDER_MODE`, as HSDLib names them).
+pub mod rmode {
+    pub const CONSTANT: u32 = 1 << 0;
+    pub const VERTEX: u32 = 1 << 1;
+    pub const DIFFUSE: u32 = 1 << 2;
+    pub const SPECULAR: u32 = 1 << 3;
+    /// TEX0; TEX1..TEX3 follow.
+    pub const TEX0: u32 = 1 << 4;
+    pub const DF_ALL: u32 = 1 << 28;
+    pub const NO_ZUPDATE: u32 = 1 << 29;
+    pub const XLU: u32 = 1 << 30;
+}
 
-/// The material colours a mesh is drawn with until textures and TEV come in.
+/// HSD render-mode bit: the material is drawn see-through (after the opaque ones).
+pub const RENDER_XLU: u32 = rmode::XLU;
+
+/// Joint flags a material looks at.
+pub mod jlight {
+    pub const LIGHTING: u32 = 1 << 7;
+    pub const SPECULAR: u32 = 1 << 16;
+}
+
+/// Textures a material can use at once.
+pub const MAX_TEX: usize = 4;
+
+/// What a mesh is drawn with: the MObj's colours, pixel processing and textures, and the flags
+/// of the joint it hangs off. Material animation changes these from frame to frame.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Material {
     pub diffuse: [f32; 4],
     pub ambient: [f32; 4],
+    pub specular: [f32; 4],
     pub alpha: f32,
+    pub shininess: f32,
     pub render_mode: u32,
-    pub translucent: bool,
+    pub joint_flags: u32,
+    pub pe: Option<PeDesc>,
+    /// The PE alpha test references, 0..1 (animated).
+    pub alpha_ref: [f32; 2],
+    /// The MObj's first four TObjs, by position (a TObj that isn't drawn is `None`).
+    pub textures: [Option<TexUse>; MAX_TEX],
 }
 
 impl Material {
-    fn of(m: Option<&MObj>) -> Material {
+    fn of(m: Option<&MObj>, joint_flags: u32, textures: [Option<TexUse>; MAX_TEX]) -> Material {
         match m {
             Some(m) => Material {
                 diffuse: m.diffuse,
                 ambient: m.ambient,
+                specular: m.specular,
                 alpha: m.alpha,
+                shininess: m.shininess,
                 render_mode: m.render_mode,
-                translucent: m.render_mode & RENDER_XLU != 0 || m.alpha < 1.0,
+                joint_flags,
+                pe: m.pe,
+                alpha_ref: m.pe.map_or([0.0; 2], |p| {
+                    [f32::from(p.ref0) / 255.0, f32::from(p.ref1) / 255.0]
+                }),
+                textures,
             },
-            None => Material {
-                diffuse: [1.0; 4],
-                ambient: [0.5, 0.5, 0.5, 1.0],
-                alpha: 1.0,
-                render_mode: 0,
-                translucent: false,
-            },
+            None => Material::plain(),
         }
     }
+
+    /// A lit white material without textures.
+    pub fn plain() -> Material {
+        Material {
+            diffuse: [1.0; 4],
+            ambient: [0.5, 0.5, 0.5, 1.0],
+            specular: [0.0, 0.0, 0.0, 1.0],
+            alpha: 1.0,
+            shininess: 1.0,
+            render_mode: rmode::DIFFUSE,
+            joint_flags: jlight::LIGHTING,
+            pe: None,
+            alpha_ref: [0.0; 2],
+            textures: [None; MAX_TEX],
+        }
+    }
+
+    /// Drawn after the opaque meshes, blended, without depth writes.
+    pub fn translucent(&self) -> bool {
+        self.render_mode & rmode::XLU != 0 || self.alpha < 1.0
+    }
+
+    /// Whether texture `i` takes part (HSDLib: its render-mode TEX bit, or DF_ALL).
+    pub fn texture_enabled(&self, i: usize) -> bool {
+        i < MAX_TEX && self.render_mode & (rmode::DF_ALL | (rmode::TEX0 << i)) != 0
+    }
+}
+
+/// How a mesh uses one texture (one TObj).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct TexUse {
+    /// Index into [`Textures::images`] (texture animation can swap it).
+    pub image: usize,
+    /// The TObj's texture map id (texture animations find their TObj by it).
+    pub id: u32,
+    /// The TObj's flags: coordinate type (bits 0-3), lightmap passes (4-7), colour map
+    /// (16-19), alpha map (20-23).
+    pub flags: u32,
+    /// GX texture coordinate source (4: TEX0, 5: TEX1, ...).
+    pub src: u32,
+    /// GX wrap modes, S and T: 0 clamp, 1 repeat, 2 mirror.
+    pub wrap: [u32; 2],
+    /// Linear magnification (else nearest).
+    pub linear: bool,
+    /// The blending factor (for the blend maps).
+    pub blending: f32,
+    pub repeat: [u8; 2],
+    pub scale: [f32; 2],
+    pub rotate: [f32; 3],
+    pub translate: [f32; 2],
+    pub tev: Option<TevDesc>,
+}
+
+impl TexUse {
+    fn of(t: &TObj, image: usize) -> TexUse {
+        TexUse {
+            image,
+            id: t.id,
+            flags: t.flags,
+            src: t.src,
+            wrap: [t.wrap_s, t.wrap_t],
+            linear: t.mag_filt == 1,
+            blending: t.blending,
+            repeat: [t.repeat_s, t.repeat_t],
+            scale: [t.scale[0], t.scale[1]],
+            rotate: t.rotate,
+            translate: [t.translate[0], t.translate[1]],
+            tev: t.tev,
+        }
+    }
+
+    pub fn color_map(&self) -> u32 {
+        tflag::color_map(self.flags)
+    }
+
+    pub fn alpha_map(&self) -> u32 {
+        tflag::alpha_map(self.flags)
+    }
+
+    /// The texture coordinate transform, as HSDLib's `LiveTObj.MakeMatrix` (MIT) builds it:
+    /// minus the translation (and, for a mirrored T, one more repeat), turned by minus the Z
+    /// rotation, then times repeat / scale. (X and Y rotations turn the plane out of itself;
+    /// they are left out.)
+    pub fn matrix(&self) -> Mat3 {
+        let k = |rep: u8, s: f32| {
+            if s.abs() < f32::EPSILON {
+                0.0
+            } else {
+                f32::from(rep) / s
+            }
+        };
+        let (ks, kt) = (k(self.repeat[0], self.scale[0]), k(self.repeat[1], self.scale[1]));
+        let mirror = if self.wrap[1] == 2 && kt != 0.0 {
+            1.0 / kt
+        } else {
+            0.0
+        };
+        let t = Mat3::from_translation(Vec2::new(-self.translate[0], -(self.translate[1] + mirror)));
+        let r = Mat3::from_angle(-self.rotate[2]);
+        let s = Mat3::from_scale(Vec2::new(ks, kt));
+        let m = s * r * t;
+        if m.is_finite() { m } else { Mat3::IDENTITY }
+    }
+
+    /// `uv` through [`TexUse::matrix`].
+    pub fn coord(&self, uv: [f32; 2]) -> [f32; 2] {
+        self.matrix().transform_point2(Vec2::from(uv)).to_array()
+    }
+}
+
+/// HSD TObj flag fields.
+pub mod tflag {
+    pub const COORD_MASK: u32 = 0xf;
+    pub const COORD_UV: u32 = 0;
+    pub const COORD_REFLECTION: u32 = 1;
+    pub const LIGHTMAP_DIFFUSE: u32 = 1 << 4;
+    pub const LIGHTMAP_SPECULAR: u32 = 1 << 5;
+    pub const LIGHTMAP_AMBIENT: u32 = 1 << 6;
+    pub const LIGHTMAP_EXT: u32 = 1 << 7;
+    pub fn color_map(flags: u32) -> u32 {
+        (flags >> 16) & 0xf
+    }
+    pub fn alpha_map(flags: u32) -> u32 {
+        (flags >> 20) & 0xf
+    }
+}
+
+/// Decoded textures, each image and palette once.
+#[derive(Clone, Debug, Default)]
+pub struct Textures {
+    pub images: Vec<Rgba>,
+    by_key: HashMap<(u32, Option<u32>), usize>,
+}
+
+impl Textures {
+    /// The index of `img` (with its palette) in [`Textures::images`], decoding it the first time.
+    pub fn image(&mut self, a: &Archive, img: &Image, tlut: Option<&Tlut>) -> Result<usize> {
+        let key = (img.offset, tlut.map(|p| p.offset));
+        if let Some(&i) = self.by_key.get(&key) {
+            return Ok(i);
+        }
+        let rgba = decode_image(a, img, tlut)?;
+        self.images.push(rgba);
+        let i = self.images.len() - 1;
+        self.by_key.insert(key, i);
+        Ok(i)
+    }
+
+    fn get(&mut self, a: &Archive, t: &TObj) -> Result<usize> {
+        self.image(a, &t.image, t.tlut.as_ref())
+    }
+}
+
+/// A material's textures: its first four TObjs (an image that doesn't decode leaves its slot
+/// empty).
+fn tex_uses(a: &Archive, m: Option<&MObj>, textures: &mut Textures) -> [Option<TexUse>; MAX_TEX] {
+    let mut out = [None; MAX_TEX];
+    if let Some(m) = m {
+        for (slot, t) in out.iter_mut().zip(&m.tobjs) {
+            *slot = textures.get(a, t).ok().map(|i| TexUse::of(t, i));
+        }
+    }
+    out
 }
 
 /// One PObj in world space.
@@ -59,98 +255,16 @@ pub struct WorldMesh {
     pub nrm: Vec<f32>,
     /// 4 per vertex.
     pub clr: Vec<f32>,
-    /// 2 per vertex: the texture coordinates of [`WorldMesh::texture`], already through its
-    /// TObj's transform (zeros without a texture).
+    /// 2 per vertex: the mesh's TEX0 coordinates as stored (each texture's own transform is
+    /// applied when drawing; zeros where the mesh has none).
     pub uv: Vec<f32>,
-    /// The texture it is drawn with (its first colour-map TObj), if any.
-    pub texture: Option<TexUse>,
+    /// 2 per vertex: TEX1, likewise.
+    pub uv1: Vec<f32>,
     pub indices: Vec<u32>,
     pub points: bool,
     /// Which faces GX culls: [`Cull`] from the PObj's flags. GX's front faces wind clockwise.
     pub cull: Cull,
     pub material: Material,
-}
-
-/// How a mesh uses a texture (one TObj; multi-texturing and TEV come later).
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct TexUse {
-    /// Index into [`Textures::images`].
-    pub image: usize,
-    /// GX wrap modes, S and T: 0 clamp, 1 repeat, 2 mirror.
-    pub wrap: [u32; 2],
-    /// Linear magnification (else nearest).
-    pub linear: bool,
-    /// HSD colour map: 3 blend, 4 modulate, 5 replace (others are drawn as modulate).
-    pub color_map: u32,
-    /// HSD alpha map (0: the texture's alpha is not used).
-    pub alpha_map: u32,
-    /// The TObj's blending factor (for the blend maps).
-    pub blending: f32,
-}
-
-/// HSD TObj flag fields.
-pub mod tflag {
-    pub const COORD_MASK: u32 = 0xf;
-    pub const COORD_UV: u32 = 0;
-    pub fn color_map(flags: u32) -> u32 {
-        (flags >> 16) & 0xf
-    }
-    pub fn alpha_map(flags: u32) -> u32 {
-        (flags >> 20) & 0xf
-    }
-}
-
-/// GX texture coordinate sources a TObj names: TEX0 and TEX1.
-const GX_TG_TEX0: u32 = 4;
-const GX_TG_TEX1: u32 = 5;
-
-/// Decoded textures, each image and palette once.
-#[derive(Clone, Debug, Default)]
-pub struct Textures {
-    pub images: Vec<Rgba>,
-    by_key: HashMap<(u32, Option<u32>), usize>,
-}
-
-impl Textures {
-    fn get(&mut self, a: &Archive, t: &TObj) -> Result<usize> {
-        let key = (t.image.offset, t.tlut.map(|p| p.offset));
-        if let Some(&i) = self.by_key.get(&key) {
-            return Ok(i);
-        }
-        let img = decode_image(a, &t.image, t.tlut.as_ref())?;
-        self.images.push(img);
-        let i = self.images.len() - 1;
-        self.by_key.insert(key, i);
-        Ok(i)
-    }
-}
-
-/// A TObj's texture coordinate transform, as HSDLib's `LiveTObj.MakeMatrix` (MIT) builds it:
-/// minus the translation (and, for a mirrored T, one more repeat), then times repeat / scale.
-/// (The rotation is left out: no stage TObj has one.)
-pub fn tex_coord(t: &TObj, uv: [f32; 2]) -> [f32; 2] {
-    let k = |rep: u8, s: f32| {
-        if s.abs() < f32::EPSILON {
-            0.0
-        } else {
-            f32::from(rep) / s
-        }
-    };
-    let (ks, kt) = (k(t.repeat_s, t.scale[0]), k(t.repeat_t, t.scale[1]));
-    let mirror = if t.wrap_t == 2 && kt != 0.0 { 1.0 / kt } else { 0.0 };
-    [
-        (uv[0] - t.translate[0]) * ks,
-        (uv[1] - (t.translate[1] + mirror)) * kt,
-    ]
-}
-
-/// The TObj a mesh is drawn with for now: the first colour map on TEX0 or TEX1 coordinates.
-fn first_color_map(m: Option<&MObj>) -> Option<&TObj> {
-    m?.tobjs.iter().find(|t| {
-        t.flags & tflag::COORD_MASK == tflag::COORD_UV
-            && tflag::color_map(t.flags) != 0
-            && (t.src == GX_TG_TEX0 || t.src == GX_TG_TEX1)
-    })
 }
 
 /// Face culling from a PObj's flags (bits 14 and 15).
@@ -188,8 +302,8 @@ pub fn world_meshes(
     Ok(prepared.pose(tree, world))
 }
 
-/// One PObj decoded once (display list, texture coordinates, material), to be posed again for
-/// every frame of an animation.
+/// One PObj decoded once (display list, material), to be posed again for every frame of an
+/// animation.
 #[derive(Clone, Debug)]
 pub struct PreparedMesh {
     pub dobj: usize,
@@ -197,9 +311,6 @@ pub struct PreparedMesh {
     pub pobj: usize,
     pub joint: usize,
     pub mesh: Mesh,
-    /// Texture coordinates through the TObj's transform (empty without a texture).
-    pub uv: Vec<f32>,
-    pub texture: Option<TexUse>,
     pub cull: Cull,
     pub material: Material,
 }
@@ -227,19 +338,8 @@ impl PreparedModel {
             if j.flags & jflag::HIDDEN != 0 || !show(d.index) {
                 continue;
             }
-            let material = Material::of(d.mobj.as_ref());
-            let tobj = first_color_map(d.mobj.as_ref());
-            let texture = match tobj {
-                Some(t) => Some(TexUse {
-                    image: textures.get(a, t)?,
-                    wrap: [t.wrap_s, t.wrap_t],
-                    linear: t.mag_filt == 1,
-                    color_map: tflag::color_map(t.flags),
-                    alpha_map: tflag::alpha_map(t.flags),
-                    blending: t.blending,
-                }),
-                None => None,
-            };
+            let tex = tex_uses(a, d.mobj.as_ref(), textures);
+            let material = Material::of(d.mobj.as_ref(), j.flags, tex);
             for (pi, p) in d.pobjs.iter().enumerate() {
                 if p.kind == PObjKind::Shape {
                     continue;
@@ -248,25 +348,11 @@ impl PreparedModel {
                 if mesh.indices.is_empty() {
                     continue;
                 }
-                let uv: Vec<f32> = match tobj {
-                    Some(t) => {
-                        let src = if t.src == GX_TG_TEX1 { &mesh.uv1 } else { &mesh.uv };
-                        src.as_chunks::<2>()
-                            .0
-                            .iter()
-                            .flat_map(|&c| tex_coord(t, c))
-                            .collect()
-                    }
-                    None => Vec::new(),
-                };
-                let textured = tobj.is_some() && uv.len() == mesh.vertex_count() * 2;
                 out.push(PreparedMesh {
                     dobj: d.index,
                     pobj: pi,
                     joint: d.joint,
                     mesh,
-                    uv: if textured { uv } else { Vec::new() },
-                    texture: if textured { texture } else { None },
                     cull: Cull::of_pobj_flags(p.flags),
                     material,
                 });
@@ -287,10 +373,6 @@ impl PreparedModel {
                 let mats = slot_matrices(tree, world, &self.by_offset, m.joint, p);
                 let mut w = transform(&m.mesh, &mats, m.dobj, m.joint, m.material);
                 w.cull = m.cull;
-                if m.texture.is_some() {
-                    w.uv.clone_from(&m.uv);
-                    w.texture = m.texture;
-                }
                 Some(w)
             })
             .collect()
@@ -414,14 +496,21 @@ fn transform(mesh: &Mesh, mats: &[Mat4], dobj: usize, joint: usize, material: Ma
         let nn = (nm * q).normalize_or(Vec3::Z);
         nrm.extend_from_slice(&nn.to_array());
     }
+    let coords = |c: &Vec<f32>| {
+        if c.len() == n * 2 {
+            c.clone()
+        } else {
+            vec![0.0; n * 2]
+        }
+    };
     WorldMesh {
         dobj,
         joint,
         pos,
         nrm,
         clr: mesh.clr.clone(),
-        uv: vec![0.0; n * 2],
-        texture: None,
+        uv: coords(&mesh.uv),
+        uv1: coords(&mesh.uv1),
         indices: mesh.indices.clone(),
         points: mesh.points,
         cull: Cull::None,
@@ -520,7 +609,7 @@ mod tests {
             Mat4::from_translation(Vec3::new(0.0, 0.0, 5.0)),
             Mat4::from_scale(Vec3::new(1.0, 1.0, -3.0)),
         ];
-        let w = transform(&mesh, &mats, 0, 0, Material::of(None));
+        let w = transform(&mesh, &mats, 0, 0, Material::plain());
         assert_eq!(&w.pos, &[0.0, 0.0, 5.0, 1.0, 0.0, 0.0]);
         assert_eq!(&w.nrm, &[0.0, 0.0, 1.0, 0.0, 0.0, -1.0]);
     }
@@ -529,7 +618,7 @@ mod tests {
     fn tex_coord_transform() {
         let mut t = TObj {
             id: 0,
-            src: GX_TG_TEX0,
+            src: 4,
             flags: 4 << 16,
             rotate: [0.0; 3],
             scale: [0.5, 2.0, 1.0],
@@ -555,11 +644,11 @@ mod tests {
             tev: None,
         };
         // u: (0.75 - 0.25) * 2 / 0.5 = 2; v: 1 * 1 / 2
-        assert_eq!(tex_coord(&t, [0.75, 1.0]), [2.0, 0.5]);
+        assert_eq!(TexUse::of(&t, 0).coord([0.75, 1.0]), [2.0, 0.5]);
         t.wrap_t = 2; // mirrored: one repeat (1 / 0.5 = 2) further
-        assert_eq!(tex_coord(&t, [0.75, 1.0]), [2.0, -0.5]);
+        assert_eq!(TexUse::of(&t, 0).coord([0.75, 1.0]), [2.0, -0.5]);
         t.scale = [0.0, 0.0, 1.0];
-        assert_eq!(tex_coord(&t, [0.75, 1.0]), [0.0, 0.0]);
+        assert_eq!(TexUse::of(&t, 0).coord([0.75, 1.0]), [0.0, 0.0]);
     }
 
     #[test]

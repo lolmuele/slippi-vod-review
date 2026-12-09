@@ -6,66 +6,27 @@
 //! blocks only call glow with objects this module created on the same context; no file data is
 //! parsed here (that stays in `svr-render3d`, which forbids unsafe code).
 //!
-//! Milestone 4: one texture a mesh (its first colour map), lit by one directional light; TEV,
-//! multi-texturing and the game's lights come later.
+//! Materials are drawn as HSDLib's viewer draws them (see [`shader`]): up to four textures with
+//! their passes, operations and TEV stages, per-pixel lights and fog per mesh group (a stage's
+//! parts each have their own), the PE's blending, depth and alpha tests, and opaque meshes
+//! before see-through ones.
 
 #![deny(unsafe_op_in_unsafe_fn)]
 
-use glam::{Mat4, Vec3};
+mod shader;
+
+use glam::{Mat3, Mat4, Vec3, Vec4};
 use glow::HasContext;
+use std::collections::HashMap;
 use svr_render3d::gx::texture::Rgba;
-use svr_render3d::model::{Cull, TexUse, WorldMesh};
+use svr_render3d::material::{Lighting, MAX_LIGHTS};
+use svr_render3d::model::{Cull, MAX_TEX, Material, WorldMesh, rmode, tflag};
 
-/// Floats a vertex: position 3, normal 3, colour 4, texture coordinates 2.
-const STRIDE: usize = 12;
+/// Floats a vertex: position 3, normal 3, colour 4, TEX0 2, TEX1 2.
+const STRIDE: usize = 14;
 
-const VERTEX: &str = r#"
-layout(location = 0) in vec3 a_pos;
-layout(location = 1) in vec3 a_nrm;
-layout(location = 2) in vec4 a_clr;
-layout(location = 3) in vec2 a_uv;
-uniform mat4 u_view_proj;
-uniform vec4 u_color;
-uniform float u_point_size;
-out vec3 v_nrm;
-out vec4 v_clr;
-out vec2 v_uv;
-void main() {
-    gl_Position = u_view_proj * vec4(a_pos, 1.0);
-    gl_PointSize = u_point_size;
-    v_nrm = a_nrm;
-    v_clr = a_clr * u_color;
-    v_uv = a_uv;
-}
-"#;
-
-const FRAGMENT: &str = r#"
-in vec3 v_nrm;
-in vec4 v_clr;
-in vec2 v_uv;
-uniform vec3 u_light;
-uniform sampler2D u_tex;
-// x: colour map (0 none, 3 blend, 5 replace, else modulate), y: alpha map (0 none),
-// z: the blending factor, w: the alpha below which a fragment is dropped
-uniform vec4 u_tex_mode;
-out vec4 o_color;
-void main() {
-    vec3 n = normalize(v_nrm);
-    // two-sided: stages draw many planes from both sides
-    float d = abs(dot(n, u_light));
-    float shade = 0.45 + 0.55 * d;
-    vec4 c = vec4(v_clr.rgb * shade, v_clr.a);
-    if (u_tex_mode.x > 0.5) {
-        vec4 t = texture(u_tex, v_uv);
-        if (abs(u_tex_mode.x - 5.0) < 0.5) c.rgb = t.rgb;
-        else if (abs(u_tex_mode.x - 3.0) < 0.5) c.rgb = mix(c.rgb, t.rgb, u_tex_mode.z);
-        else c.rgb *= t.rgb;
-        if (u_tex_mode.y > 0.5) c.a *= t.a;
-    }
-    if (c.a < u_tex_mode.w) discard;
-    o_color = c;
-}
-"#;
+/// PE flag: depth writes (HSDLib's `ZUPDATE`).
+const PE_ZUPDATE: u8 = 1 << 5;
 
 struct GpuMesh {
     /// Its index in the meshes `StageRenderer::new` was given, and its vertex count.
@@ -77,16 +38,17 @@ struct GpuMesh {
     count: i32,
     points: bool,
     cull: Cull,
-    color: [f32; 4],
-    translucent: bool,
-    texture: Option<(glow::Texture, TexUse)>,
+    material: Material,
+    /// Which [`StageRenderer::set_lighting`] group lights it.
+    group: usize,
+    visible: bool,
 }
 
 /// What a frame is drawn with.
 #[derive(Clone, Copy, Debug)]
 pub struct Frame {
     pub view_proj: Mat4,
-    /// Towards the light, world space.
+    /// Towards the default light (for groups without lighting of their own), world space.
     pub light: Vec3,
     /// Clear the viewport to this colour first.
     pub clear: Option<[f32; 4]>,
@@ -94,23 +56,70 @@ pub struct Frame {
     pub clear_depth: bool,
 }
 
+macro_rules! uniforms {
+    ($($name:ident),* $(,)?) => {
+        #[derive(Default)]
+        struct Uniforms { $($name: Option<glow::UniformLocation>,)* }
+        impl Uniforms {
+            fn find(gl: &glow::Context, program: glow::Program) -> Uniforms {
+                // SAFETY: `program` was linked on `gl`.
+                unsafe { Uniforms { $($name: gl.get_uniform_location(program, stringify!($name)),)* } }
+            }
+        }
+    };
+}
+
+uniforms!(
+    u_view_proj,
+    u_point_size,
+    u_eye,
+    u_view_rot,
+    u_amb_color,
+    u_dif_color,
+    u_spec_color,
+    u_alpha,
+    u_shininess,
+    u_mode,
+    u_ambient,
+    u_light_pos,
+    u_light_color,
+    u_light_atten,
+    u_fog,
+    u_fog_color,
+    u_tex,
+    u_tex_blend,
+    u_tex_mtx,
+    u_s0,
+    u_s1,
+    u_s2,
+    u_s3,
+    u_tev,
+    u_tev_cin,
+    u_tev_ain,
+    u_tev_k,
+    u_tev_0,
+    u_tev_1,
+    u_alpha_test,
+    u_alpha_ref,
+    u_alpha_cut,
+);
+
 /// Meshes uploaded to one GL context. Call [`StageRenderer::destroy`] on that context when done.
 pub struct StageRenderer {
     program: glow::Program,
-    u_view_proj: Option<glow::UniformLocation>,
-    u_color: Option<glow::UniformLocation>,
-    u_light: Option<glow::UniformLocation>,
-    u_point_size: Option<glow::UniformLocation>,
-    u_tex: Option<glow::UniformLocation>,
-    u_tex_mode: Option<glow::UniformLocation>,
+    u: Uniforms,
     meshes: Vec<GpuMesh>,
-    /// One texture per (image, wrap S, wrap T, linear) the meshes use.
-    textures: Vec<glow::Texture>,
+    /// One texture per image (`None`: it didn't upload).
+    textures: Vec<Option<glow::Texture>>,
+    /// One sampler per (wrap S, wrap T, linear).
+    samplers: HashMap<([u32; 2], bool), glow::Sampler>,
+    /// Lighting per group (a group without: the default, towards `Frame::light`).
+    lighting: Vec<Option<Lighting>>,
 }
 
 fn shader_header(gl: &glow::Context) -> &'static str {
     if gl.version().is_embedded {
-        "#version 300 es\nprecision highp float;\n"
+        "#version 300 es\nprecision highp float;\nprecision highp int;\n"
     } else {
         "#version 330 core\n"
     }
@@ -124,59 +133,48 @@ impl StageRenderer {
         images: &[Rgba],
     ) -> Result<StageRenderer, String> {
         let program = compile(gl)?;
-        // SAFETY: `program` was just linked on `gl`.
-        let loc = |name: &str| unsafe { gl.get_uniform_location(program, name) };
         let mut r = StageRenderer {
             program,
-            u_view_proj: loc("u_view_proj"),
-            u_color: loc("u_color"),
-            u_light: loc("u_light"),
-            u_point_size: loc("u_point_size"),
-            u_tex: loc("u_tex"),
-            u_tex_mode: loc("u_tex_mode"),
+            u: Uniforms::find(gl, program),
             meshes: Vec::new(),
             textures: Vec::new(),
+            samplers: HashMap::new(),
+            lighting: Vec::new(),
         };
-        let mut made = std::collections::HashMap::new();
-        for (source, m) in meshes.into_iter().enumerate() {
-            let tex = match m.texture {
-                Some(t) => match images.get(t.image) {
-                    Some(img) => {
-                        let key = (t.image, t.wrap, t.linear);
-                        let tex = match made.get(&key) {
-                            Some(&tx) => Ok(tx),
-                            None => upload_texture(gl, img, &t).inspect(|&tx| {
-                                made.insert(key, tx);
-                                r.textures.push(tx);
-                            }),
-                        };
-                        match tex {
-                            Ok(tx) => Some((tx, t)),
-                            Err(e) => {
-                                r.destroy(gl);
-                                return Err(e);
-                            }
-                        }
+        let made = (|| -> Result<(), String> {
+            for img in images {
+                // (an image that doesn't upload is drawn untextured, not an error for the scene)
+                r.textures.push(upload_texture(gl, img).ok());
+            }
+            for wrap_s in 0..3 {
+                for wrap_t in 0..3 {
+                    for linear in [false, true] {
+                        r.samplers.insert(
+                            ([wrap_s, wrap_t], linear),
+                            make_sampler(gl, [wrap_s, wrap_t], linear)?,
+                        );
                     }
-                    None => None,
-                },
-                None => None,
-            };
-            match upload(gl, m, tex) {
-                Ok(Some(g)) => r.meshes.push(GpuMesh { source, ..g }),
-                Ok(None) => {}
-                Err(e) => {
-                    r.destroy(gl);
-                    return Err(e);
                 }
             }
+            for (source, m) in meshes.into_iter().enumerate() {
+                if let Some(g) = upload(gl, m)? {
+                    r.meshes.push(GpuMesh { source, ..g });
+                }
+            }
+            Ok(())
+        })();
+        match made {
+            Ok(()) => Ok(r),
+            Err(e) => {
+                r.destroy(gl);
+                Err(e)
+            }
         }
-        Ok(r)
     }
 
     /// Replace the vertices of the meshes with new ones in the same order as given to
     /// [`StageRenderer::new`] (the same model in another pose). A mesh whose vertex count changed
-    /// keeps its old vertices.
+    /// keeps its old vertices. (Materials: [`StageRenderer::update_materials`].)
     pub fn update_vertices(&self, gl: &glow::Context, meshes: &[WorldMesh]) {
         for g in &self.meshes {
             let Some(m) = meshes.get(g.source) else { continue };
@@ -195,18 +193,73 @@ impl StageRenderer {
         unsafe { gl.bind_buffer(glow::ARRAY_BUFFER, None) };
     }
 
+    /// New materials (material animation), by the meshes' order in [`StageRenderer::new`].
+    pub fn update_materials(&mut self, materials: &[Material]) {
+        for g in &mut self.meshes {
+            if let Some(m) = materials.get(g.source) {
+                g.material = *m;
+            }
+        }
+    }
+
+    /// Show or hide meshes (joint visibility animation), by their order in
+    /// [`StageRenderer::new`]; meshes past the end of `visible` are shown.
+    pub fn set_visible(&mut self, visible: &[bool]) {
+        for g in &mut self.meshes {
+            g.visible = visible.get(g.source).copied().unwrap_or(true);
+        }
+    }
+
+    /// Which lighting group each mesh is lit by (by their order in [`StageRenderer::new`]).
+    pub fn set_groups(&mut self, group_of: &[usize]) {
+        for g in &mut self.meshes {
+            g.group = group_of.get(g.source).copied().unwrap_or(0);
+        }
+    }
+
+    /// The lights and fog of a group (see [`StageRenderer::set_groups`]).
+    pub fn set_lighting(&mut self, group: usize, lighting: Lighting) {
+        if self.lighting.len() <= group {
+            self.lighting.resize(group + 1, None);
+        }
+        if let Some(slot) = self.lighting.get_mut(group) {
+            *slot = Some(lighting);
+        }
+    }
+
     pub fn texture_count(&self) -> usize {
-        self.textures.len()
+        self.textures.iter().flatten().count()
     }
 
     pub fn mesh_count(&self) -> usize {
         self.meshes.len()
     }
 
-    /// Draw into the current viewport: opaque meshes first, then see-through ones without
-    /// depth writes. Leaves depth testing and blending off and depth writes on.
+    /// Draw into the current viewport: opaque meshes first, then see-through ones. Leaves depth
+    /// testing and blending off and depth writes on.
     pub fn paint(&self, gl: &glow::Context, frame: &Frame) {
-        let light = frame.light.normalize_or(Vec3::Y);
+        let inv = frame.view_proj.inverse();
+        let e = inv * Vec4::new(0.0, 0.0, 1.0, 0.0);
+        let eye = if e.w.abs() > 1e-9 {
+            e.truncate() / e.w
+        } else {
+            Vec3::ZERO
+        };
+        let far = inv * Vec4::new(0.0, 0.0, 1.0, 1.0);
+        let far = if far.w.abs() > 1e-9 {
+            far.truncate() / far.w
+        } else {
+            eye - Vec3::Z
+        };
+        let forward = (far - eye).normalize_or(-Vec3::Z);
+        let view_rot = Mat3::from_mat4(svr_render3d::camera::look_at(eye, eye + forward, Vec3::Y));
+        let default_lighting = {
+            let mut l = Lighting::default();
+            if let Some(first) = l.lights.first_mut() {
+                first.position = frame.light.normalize_or(Vec3::Y).to_array();
+            }
+            l
+        };
         // SAFETY: every object used was created on `gl` by `new` and is still alive (`destroy`
         // takes `self`); the uniform data are plain arrays of the right length.
         unsafe {
@@ -220,65 +273,219 @@ impl StageRenderer {
                 gl.clear(glow::DEPTH_BUFFER_BIT);
             }
             gl.enable(glow::DEPTH_TEST);
-            gl.depth_func(glow::LEQUAL);
             // GX winds front faces clockwise
             gl.front_face(glow::CW);
             if !gl.version().is_embedded {
                 gl.enable(glow::PROGRAM_POINT_SIZE);
             }
             gl.use_program(Some(self.program));
-            gl.uniform_matrix_4_f32_slice(self.u_view_proj.as_ref(), false, &frame.view_proj.to_cols_array());
-            gl.uniform_3_f32(self.u_light.as_ref(), light.x, light.y, light.z);
-            gl.uniform_1_f32(self.u_point_size.as_ref(), 3.0);
-            gl.uniform_1_i32(self.u_tex.as_ref(), 0);
-            gl.active_texture(glow::TEXTURE0);
-            gl.disable(glow::BLEND);
-            for m in self.meshes.iter().filter(|m| !m.translucent) {
-                self.draw(gl, m, 0.5);
+            let u = &self.u;
+            gl.uniform_matrix_4_f32_slice(u.u_view_proj.as_ref(), false, &frame.view_proj.to_cols_array());
+            gl.uniform_1_f32(u.u_point_size.as_ref(), 3.0);
+            gl.uniform_3_f32(u.u_eye.as_ref(), eye.x, eye.y, eye.z);
+            gl.uniform_matrix_3_f32_slice(u.u_view_rot.as_ref(), false, &view_rot.to_cols_array());
+            for (i, s) in [&u.u_s0, &u.u_s1, &u.u_s2, &u.u_s3].into_iter().enumerate() {
+                gl.uniform_1_i32(s.as_ref(), i as i32);
             }
-            gl.enable(glow::BLEND);
-            gl.blend_func_separate(
-                glow::SRC_ALPHA,
-                glow::ONE_MINUS_SRC_ALPHA,
-                glow::ONE,
-                glow::ONE_MINUS_SRC_ALPHA,
-            );
-            gl.depth_mask(false);
-            for m in self.meshes.iter().filter(|m| m.translucent) {
-                self.draw(gl, m, 1.0 / 255.0);
+            let mut current = None;
+            for translucent in [false, true] {
+                for m in self
+                    .meshes
+                    .iter()
+                    .filter(|m| m.visible && m.material.translucent() == translucent)
+                {
+                    if current != Some(m.group) {
+                        current = Some(m.group);
+                        let l = self
+                            .lighting
+                            .get(m.group)
+                            .and_then(Option::as_ref)
+                            .unwrap_or(&default_lighting);
+                        self.set_lights(gl, l);
+                    }
+                    self.draw(gl, m);
+                }
             }
             gl.depth_mask(true);
+            gl.depth_func(glow::LESS);
+            gl.blend_equation(glow::FUNC_ADD);
             gl.disable(glow::BLEND);
             gl.disable(glow::DEPTH_TEST);
             gl.disable(glow::CULL_FACE);
             gl.front_face(glow::CCW);
             gl.bind_vertex_array(None);
-            gl.bind_texture(glow::TEXTURE_2D, None);
+            for i in 0..MAX_TEX as u32 {
+                gl.active_texture(glow::TEXTURE0 + i);
+                gl.bind_texture(glow::TEXTURE_2D, None);
+                gl.bind_sampler(i, None);
+            }
+            gl.active_texture(glow::TEXTURE0);
             gl.use_program(None);
         }
     }
 
     /// # Safety
-    /// `m` belongs to this renderer and `gl` is the context it was made on, with the program bound.
-    unsafe fn draw(&self, gl: &glow::Context, m: &GpuMesh, alpha_cut: f32) {
-        let [r, g, b, a] = m.color;
-        // SAFETY: as the function's contract says.
+    /// `gl` is the context this renderer was made on, with its program bound.
+    unsafe fn set_lights(&self, gl: &glow::Context, l: &Lighting) {
+        let (mut pos, mut color, mut atten) = ([0f32; 16], [0f32; 16], [0f32; 12]);
+        for (i, lu) in l.lights.iter().take(MAX_LIGHTS).enumerate() {
+            pos[i * 4..i * 4 + 3].copy_from_slice(&lu.position);
+            pos[i * 4 + 3] = if lu.infinite { 1.0 } else { 2.0 };
+            color[i * 4..i * 4 + 3].copy_from_slice(&lu.color);
+            color[i * 4 + 3] = f32::from(u8::from(lu.diffuse) + 2 * u8::from(lu.specular));
+            atten[i * 3..i * 3 + 3].copy_from_slice(&lu.atten);
+        }
+        let u = &self.u;
+        let (fog, fog_color) = match l.fog {
+            Some(f) => ([f.kind as f32, f.start, f.end], f.color),
+            None => ([0.0; 3], [0.0; 4]),
+        };
+        // SAFETY: as the function's contract says; the slices have the arrays' lengths.
         unsafe {
-            gl.uniform_4_f32(self.u_color.as_ref(), r, g, b, a);
-            match m.texture {
-                Some((tx, t)) => {
-                    gl.bind_texture(glow::TEXTURE_2D, Some(tx));
-                    gl.uniform_4_f32(
-                        self.u_tex_mode.as_ref(),
-                        t.color_map.max(1) as f32,
-                        t.alpha_map as f32,
-                        t.blending,
-                        alpha_cut,
+            gl.uniform_3_f32_slice(u.u_ambient.as_ref(), &l.ambient);
+            gl.uniform_4_f32_slice(u.u_light_pos.as_ref(), &pos);
+            gl.uniform_4_f32_slice(u.u_light_color.as_ref(), &color);
+            gl.uniform_3_f32_slice(u.u_light_atten.as_ref(), &atten);
+            gl.uniform_3_f32_slice(u.u_fog.as_ref(), &fog);
+            gl.uniform_4_f32_slice(u.u_fog_color.as_ref(), &fog_color);
+        }
+    }
+
+    /// # Safety
+    /// `m` belongs to this renderer and `gl` is the context it was made on, with the program bound.
+    unsafe fn draw(&self, gl: &glow::Context, m: &GpuMesh) {
+        let mat = &m.material;
+        let u = &self.u;
+        let rm = mat.render_mode;
+        let flag = |b: bool| i32::from(b);
+        let mode = [
+            flag(mat.joint_flags & svr_render3d::model::jlight::LIGHTING != 0 && rm & rmode::DIFFUSE != 0),
+            flag(mat.joint_flags & svr_render3d::model::jlight::SPECULAR != 0 && rm & rmode::SPECULAR != 0),
+            flag(rm & rmode::CONSTANT != 0),
+            flag(rm & rmode::VERTEX != 0),
+        ];
+        let (mut tex, mut blend, mut mtx) = ([0i32; 16], [0f32; 4], [0f32; 36]);
+        let (mut tev, mut cin, mut ain) = ([0i32; 16], [0i32; 16], [0i32; 16]);
+        let (mut k, mut t0, mut t1) = ([0f32; 16], [0f32; 16], [0f32; 16]);
+        let mut bound = [None; MAX_TEX];
+        for (i, t) in mat.textures.iter().enumerate().take(MAX_TEX) {
+            mtx[i * 9..i * 9 + 9].copy_from_slice(&Mat3::IDENTITY.to_cols_array());
+            let Some(t) = t else { continue };
+            let Some(Some(gt)) = self.textures.get(t.image) else {
+                continue;
+            };
+            if !mat.texture_enabled(i) {
+                continue;
+            }
+            bound[i] = Some((
+                *gt,
+                self.samplers.get(&(t.wrap.map(|w| w.min(2)), t.linear)).copied(),
+            ));
+            let coord = if t.flags & tflag::COORD_MASK == tflag::COORD_REFLECTION {
+                2
+            } else {
+                i32::from(t.src == 5)
+            };
+            tex[i * 4..i * 4 + 4].copy_from_slice(&[
+                1,
+                coord,
+                ((t.flags >> 4) & 0xf) as i32,
+                (t.color_map() | (t.alpha_map() << 4)) as i32,
+            ]);
+            blend[i] = t.blending;
+            mtx[i * 9..i * 9 + 9].copy_from_slice(&t.matrix().to_cols_array());
+            if let Some(d) = &t.tev {
+                let on = flag(d.active & (1 << 30) != 0)
+                    | (flag(d.active & (1 << 31) != 0) << 1)
+                    | (flag(d.color_clamp != 0) << 2)
+                    | (flag(d.alpha_clamp != 0) << 3);
+                let pair = |c: u8, a: u8| i32::from(c) | (i32::from(a) << 8);
+                tev[i * 4..i * 4 + 4].copy_from_slice(&[
+                    on,
+                    pair(d.color_op, d.alpha_op),
+                    pair(d.color_bias, d.alpha_bias),
+                    pair(d.color_scale, d.alpha_scale),
+                ]);
+                cin[i * 4..i * 4 + 4].copy_from_slice(&d.color_in.map(i32::from));
+                ain[i * 4..i * 4 + 4].copy_from_slice(&d.alpha_in.map(i32::from));
+                k[i * 4..i * 4 + 4].copy_from_slice(&d.konst);
+                t0[i * 4..i * 4 + 4].copy_from_slice(&d.tev0);
+                t1[i * 4..i * 4 + 4].copy_from_slice(&d.tev1);
+            }
+        }
+        let translucent = mat.translucent();
+        // SAFETY: as the function's contract says; the slices have the arrays' lengths.
+        unsafe {
+            gl.uniform_4_f32_slice(u.u_amb_color.as_ref(), &mat.ambient);
+            gl.uniform_4_f32_slice(u.u_dif_color.as_ref(), &mat.diffuse);
+            gl.uniform_4_f32_slice(u.u_spec_color.as_ref(), &mat.specular);
+            gl.uniform_1_f32(u.u_alpha.as_ref(), mat.alpha);
+            gl.uniform_1_f32(u.u_shininess.as_ref(), mat.shininess);
+            gl.uniform_4_i32_slice(u.u_mode.as_ref(), &mode);
+            gl.uniform_4_i32_slice(u.u_tex.as_ref(), &tex);
+            gl.uniform_1_f32_slice(u.u_tex_blend.as_ref(), &blend);
+            gl.uniform_matrix_3_f32_slice(u.u_tex_mtx.as_ref(), false, &mtx);
+            gl.uniform_4_i32_slice(u.u_tev.as_ref(), &tev);
+            gl.uniform_4_i32_slice(u.u_tev_cin.as_ref(), &cin);
+            gl.uniform_4_i32_slice(u.u_tev_ain.as_ref(), &ain);
+            gl.uniform_4_f32_slice(u.u_tev_k.as_ref(), &k);
+            gl.uniform_4_f32_slice(u.u_tev_0.as_ref(), &t0);
+            gl.uniform_4_f32_slice(u.u_tev_1.as_ref(), &t1);
+            for (i, b) in bound.iter().enumerate() {
+                gl.active_texture(glow::TEXTURE0 + i as u32);
+                match b {
+                    Some((t, s)) => {
+                        gl.bind_texture(glow::TEXTURE_2D, Some(*t));
+                        gl.bind_sampler(i as u32, *s);
+                    }
+                    None => gl.bind_texture(glow::TEXTURE_2D, None),
+                }
+            }
+            match mat.pe {
+                Some(pe) => {
+                    gl.uniform_3_i32(
+                        u.u_alpha_test.as_ref(),
+                        i32::from(pe.alpha_op),
+                        i32::from(pe.alpha_comp0),
+                        i32::from(pe.alpha_comp1),
                     );
+                    gl.uniform_2_f32(u.u_alpha_ref.as_ref(), mat.alpha_ref[0], mat.alpha_ref[1]);
+                    match pe.kind {
+                        1 => {
+                            gl.enable(glow::BLEND);
+                            gl.blend_equation(glow::FUNC_ADD);
+                            gl.blend_func(gx_blend(pe.src, true), gx_blend(pe.dst, false));
+                        }
+                        3 => {
+                            gl.enable(glow::BLEND);
+                            gl.blend_equation(glow::FUNC_REVERSE_SUBTRACT);
+                            gl.blend_func(glow::ONE, glow::ONE);
+                        }
+                        _ => gl.disable(glow::BLEND),
+                    }
+                    gl.depth_func(glow::NEVER + u32::from(pe.z_comp.min(7)));
+                    gl.depth_mask(rm & rmode::NO_ZUPDATE == 0 && pe.flags & PE_ZUPDATE != 0);
                 }
                 None => {
-                    gl.bind_texture(glow::TEXTURE_2D, None);
-                    gl.uniform_4_f32(self.u_tex_mode.as_ref(), 0.0, 0.0, 0.0, alpha_cut);
+                    gl.uniform_3_i32(u.u_alpha_test.as_ref(), -1, 7, 7);
+                    gl.uniform_1_f32(
+                        u.u_alpha_cut.as_ref(),
+                        if translucent { 1.0 / 255.0 } else { 0.5 },
+                    );
+                    if translucent {
+                        gl.enable(glow::BLEND);
+                        gl.blend_equation(glow::FUNC_ADD);
+                        gl.blend_func_separate(
+                            glow::SRC_ALPHA,
+                            glow::ONE_MINUS_SRC_ALPHA,
+                            glow::ONE,
+                            glow::ONE_MINUS_SRC_ALPHA,
+                        );
+                    } else {
+                        gl.disable(glow::BLEND);
+                    }
+                    gl.depth_func(glow::LEQUAL);
+                    gl.depth_mask(rm & rmode::NO_ZUPDATE == 0 && !translucent);
                 }
             }
             match m.cull {
@@ -308,15 +515,35 @@ impl StageRenderer {
                 gl.delete_buffer(m.vbo);
                 gl.delete_buffer(m.ebo);
             }
-            for t in self.textures.drain(..) {
+            for t in self.textures.drain(..).flatten() {
                 gl.delete_texture(t);
+            }
+            for (_, s) in self.samplers.drain() {
+                gl.delete_sampler(s);
             }
             gl.delete_program(self.program);
         }
     }
 }
 
-/// Interleave a mesh's vertices (position, normal, colour, texture coordinates).
+/// A GX blend factor as GL's: GX's colour factors are the other side's colour as a source
+/// factor (GX spec) and the source colour as a destination factor.
+fn gx_blend(f: u8, src: bool) -> u32 {
+    match (f, src) {
+        (0, _) => glow::ZERO,
+        (1, _) => glow::ONE,
+        (2, true) => glow::DST_COLOR,
+        (2, false) => glow::SRC_COLOR,
+        (3, true) => glow::ONE_MINUS_DST_COLOR,
+        (3, false) => glow::ONE_MINUS_SRC_COLOR,
+        (4, _) => glow::SRC_ALPHA,
+        (5, _) => glow::ONE_MINUS_SRC_ALPHA,
+        (6, _) => glow::DST_ALPHA,
+        _ => glow::ONE_MINUS_DST_ALPHA,
+    }
+}
+
+/// Interleave a mesh's vertices (position, normal, colour, TEX0, TEX1).
 pub fn interleave(m: &WorldMesh) -> Vec<f32> {
     let n = m.pos.len() / 3;
     let mut v = Vec::with_capacity(n * STRIDE);
@@ -326,6 +553,7 @@ pub fn interleave(m: &WorldMesh) -> Vec<f32> {
         v.extend(get(&m.nrm, 3, 0.0));
         v.extend(get(&m.clr, 4, 1.0));
         v.extend(get(&m.uv, 2, 0.0));
+        v.extend(get(&m.uv1, 2, 0.0));
     }
     v
 }
@@ -338,7 +566,20 @@ fn gl_wrap(w: u32) -> i32 {
     }) as i32
 }
 
-fn upload_texture(gl: &glow::Context, img: &Rgba, t: &TexUse) -> Result<glow::Texture, String> {
+fn make_sampler(gl: &glow::Context, wrap: [u32; 2], linear: bool) -> Result<glow::Sampler, String> {
+    // SAFETY: a fresh sampler on `gl`, set up with valid enums.
+    unsafe {
+        let s = gl.create_sampler()?;
+        let mag = if linear { glow::LINEAR } else { glow::NEAREST };
+        gl.sampler_parameter_i32(s, glow::TEXTURE_MAG_FILTER, mag as i32);
+        gl.sampler_parameter_i32(s, glow::TEXTURE_MIN_FILTER, glow::LINEAR_MIPMAP_LINEAR as i32);
+        gl.sampler_parameter_i32(s, glow::TEXTURE_WRAP_S, gl_wrap(wrap[0]));
+        gl.sampler_parameter_i32(s, glow::TEXTURE_WRAP_T, gl_wrap(wrap[1]));
+        Ok(s)
+    }
+}
+
+fn upload_texture(gl: &glow::Context, img: &Rgba) -> Result<glow::Texture, String> {
     let (w, h) = (
         i32::try_from(img.width).map_err(|_| "texture too large")?,
         i32::try_from(img.height).map_err(|_| "texture too large")?,
@@ -363,25 +604,17 @@ fn upload_texture(gl: &glow::Context, img: &Rgba, t: &TexUse) -> Result<glow::Te
             glow::PixelUnpackData::Slice(Some(&img.pixels)),
         );
         gl.generate_mipmap(glow::TEXTURE_2D);
-        let mag = if t.linear { glow::LINEAR } else { glow::NEAREST };
-        gl.tex_parameter_i32(glow::TEXTURE_2D, glow::TEXTURE_MAG_FILTER, mag as i32);
         gl.tex_parameter_i32(
             glow::TEXTURE_2D,
             glow::TEXTURE_MIN_FILTER,
             glow::LINEAR_MIPMAP_LINEAR as i32,
         );
-        gl.tex_parameter_i32(glow::TEXTURE_2D, glow::TEXTURE_WRAP_S, gl_wrap(t.wrap[0]));
-        gl.tex_parameter_i32(glow::TEXTURE_2D, glow::TEXTURE_WRAP_T, gl_wrap(t.wrap[1]));
         gl.bind_texture(glow::TEXTURE_2D, None);
         Ok(tx)
     }
 }
 
-fn upload(
-    gl: &glow::Context,
-    m: &WorldMesh,
-    texture: Option<(glow::Texture, TexUse)>,
-) -> Result<Option<GpuMesh>, String> {
+fn upload(gl: &glow::Context, m: &WorldMesh) -> Result<Option<GpuMesh>, String> {
     let n = m.pos.len() / 3;
     // indices that point past the vertices would read outside the buffer: drop the mesh
     if m.indices.is_empty() || m.indices.iter().any(|&i| i as usize >= n) {
@@ -391,13 +624,6 @@ fn upload(
     let verts = interleave(m);
     let bytes: Vec<u8> = verts.iter().flat_map(|f| f.to_ne_bytes()).collect();
     let idx: Vec<u8> = m.indices.iter().flat_map(|i| i.to_ne_bytes()).collect();
-    let mat = m.material;
-    let color = [
-        mat.diffuse[0],
-        mat.diffuse[1],
-        mat.diffuse[2],
-        mat.alpha.clamp(0.0, 1.0),
-    ];
     // SAFETY: fresh objects on `gl`; the attribute layout matches `interleave` (STRIDE floats)
     // and the index buffer holds `count` u32s, all below the vertex count (checked above).
     unsafe {
@@ -410,14 +636,10 @@ fn upload(
         gl.bind_buffer(glow::ELEMENT_ARRAY_BUFFER, Some(ebo));
         gl.buffer_data_u8_slice(glow::ELEMENT_ARRAY_BUFFER, &idx, glow::STATIC_DRAW);
         let stride = (STRIDE * 4) as i32;
-        gl.enable_vertex_attrib_array(0);
-        gl.vertex_attrib_pointer_f32(0, 3, glow::FLOAT, false, stride, 0);
-        gl.enable_vertex_attrib_array(1);
-        gl.vertex_attrib_pointer_f32(1, 3, glow::FLOAT, false, stride, 12);
-        gl.enable_vertex_attrib_array(2);
-        gl.vertex_attrib_pointer_f32(2, 4, glow::FLOAT, false, stride, 24);
-        gl.enable_vertex_attrib_array(3);
-        gl.vertex_attrib_pointer_f32(3, 2, glow::FLOAT, false, stride, 40);
+        for (loc, size, at) in [(0, 3, 0), (1, 3, 3), (2, 4, 6), (3, 2, 10), (4, 2, 12)] {
+            gl.enable_vertex_attrib_array(loc);
+            gl.vertex_attrib_pointer_f32(loc, size, glow::FLOAT, false, stride, at * 4);
+        }
         gl.bind_vertex_array(None);
         gl.bind_buffer(glow::ARRAY_BUFFER, None);
         Ok(Some(GpuMesh {
@@ -429,9 +651,9 @@ fn upload(
             count,
             points: m.points,
             cull: m.cull,
-            color,
-            translucent: mat.translucent,
-            texture,
+            material: m.material,
+            group: 0,
+            visible: true,
         }))
     }
 }
@@ -442,7 +664,10 @@ fn compile(gl: &glow::Context) -> Result<glow::Program, String> {
     unsafe {
         let program = gl.create_program()?;
         let mut shaders = Vec::new();
-        for (kind, src) in [(glow::VERTEX_SHADER, VERTEX), (glow::FRAGMENT_SHADER, FRAGMENT)] {
+        for (kind, src) in [
+            (glow::VERTEX_SHADER, shader::VERTEX),
+            (glow::FRAGMENT_SHADER, shader::FRAGMENT),
+        ] {
             let s = gl.create_shader(kind)?;
             gl.shader_source(s, &format!("{header}{src}"));
             gl.compile_shader(s);
@@ -476,7 +701,6 @@ fn compile(gl: &glow::Context) -> Result<glow::Program, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use svr_render3d::model::Material;
 
     #[test]
     fn interleaves_and_pads_missing_attributes() {
@@ -487,25 +711,28 @@ mod tests {
             nrm: vec![0.0, 1.0, 0.0],
             clr: vec![],
             uv: vec![0.5, 0.25],
-            texture: None,
+            uv1: vec![],
             indices: vec![0, 1, 0],
             points: false,
             cull: Cull::None,
-            material: Material {
-                diffuse: [1.0; 4],
-                ambient: [0.5; 4],
-                alpha: 1.0,
-                render_mode: 0,
-                translucent: false,
-            },
+            material: Material::plain(),
         };
         let v = interleave(&m);
         assert_eq!(v.len(), 2 * STRIDE);
         assert_eq!(
-            &v[0..12],
-            &[1.0, 2.0, 3.0, 0.0, 1.0, 0.0, 1.0, 1.0, 1.0, 1.0, 0.5, 0.25]
+            &v[0..14],
+            &[
+                1.0, 2.0, 3.0, 0.0, 1.0, 0.0, 1.0, 1.0, 1.0, 1.0, 0.5, 0.25, 0.0, 0.0
+            ]
         );
-        assert_eq!(&v[12..18], &[4.0, 5.0, 6.0, 0.0, 0.0, 0.0]);
-        assert_eq!(&v[22..24], &[0.0, 0.0]);
+        assert_eq!(&v[14..20], &[4.0, 5.0, 6.0, 0.0, 0.0, 0.0]);
+        assert_eq!(&v[24..28], &[0.0; 4]);
+    }
+
+    #[test]
+    fn gx_colour_factors_swap_sides() {
+        assert_eq!(gx_blend(2, true), glow::DST_COLOR);
+        assert_eq!(gx_blend(2, false), glow::SRC_COLOR);
+        assert_eq!(gx_blend(5, true), glow::ONE_MINUS_SRC_ALPHA);
     }
 }

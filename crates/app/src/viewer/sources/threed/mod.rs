@@ -19,15 +19,20 @@ use svr_core::Frame;
 use svr_render3d::camera::{Bounds, Camera, follow};
 use svr_render3d::fighter::{FighterAssets, NANA, character_code};
 use svr_render3d::iso::GameFiles;
-use svr_render3d::model::{Textures, WorldMesh};
-use svr_render3d::stage::{StageFile, stage_file};
+use svr_render3d::material::Lighting;
+use svr_render3d::model::WorldMesh;
+use svr_render3d::stage::{Rect2, StageFile, stage_file};
+use svr_render3d::stage_scene::{FIRST_FRAME, StageEvents, StagePose, StageScene};
 use svr_render3d_gl::{Frame as GlFrame, StageRenderer};
 
 /// What the background thread loads: the stage's meshes and every character's assets.
 pub struct Scene {
-    stage: Vec<WorldMesh>,
-    stage_textures: Textures,
+    stage: StageScene,
+    /// The stage at the first frame (what the GL objects are made from).
+    stage_start: StagePose,
     bounds: Bounds,
+    /// The stage's camera limits (the camera doesn't look past them), if the file has them.
+    limits: Option<Rect2>,
     /// Index into [`GameFrames::players`] and that character's assets.
     fighters: Vec<(usize, FighterAssets)>,
 }
@@ -40,9 +45,14 @@ pub fn load(iso: &Path, stage: u16, cast: &Cast) -> Result<Scene, String> {
     let mut files = GameFiles::open_iso(iso).map_err(|e| format!("{}: {e}", iso.display()))?;
     let name = stage_file(stage).ok_or("this stage isn't drawn in 3D yet (only the six legal stages are)")?;
     let file = StageFile::load(&mut files, name).map_err(|e| e.to_string())?;
-    let (meshes, stage_textures) = file.bind_meshes().map_err(|e| e.to_string())?;
-    let stage: Vec<WorldMesh> = meshes.into_iter().map(|(_, m)| m).collect();
-    let all: Vec<f32> = stage.iter().flat_map(|m| m.pos.iter().copied()).collect();
+    let limits = file.camera_limits();
+    let stage = StageScene::new(file).map_err(|e| e.to_string())?;
+    let stage_start = stage.pose(FIRST_FRAME, &StageEvents::default());
+    let all: Vec<f32> = stage_start
+        .meshes
+        .iter()
+        .flat_map(|m| m.pos.iter().copied())
+        .collect();
     let bounds = Bounds::of_points(&all).ok_or("the stage has nothing to draw")?;
     let mut fighters = Vec::new();
     for &(i, character, follower) in cast {
@@ -57,8 +67,9 @@ pub fn load(iso: &Path, stage: u16, cast: &Cast) -> Result<Scene, String> {
     }
     Ok(Scene {
         stage,
-        stage_textures,
+        stage_start,
         bounds,
+        limits,
         fighters,
     })
 }
@@ -77,8 +88,14 @@ struct Gpu {
     failed: Option<String>,
 }
 
-/// New vertices for each fighter's renderer (`None`: unchanged; empty: not in the game now).
-type Pending = Arc<Mutex<Vec<Option<Vec<WorldMesh>>>>>;
+/// New vertices for each fighter's renderer (`None`: unchanged; empty: not in the game now),
+/// and the stage's new pose.
+#[derive(Default)]
+struct Posed {
+    fighters: Vec<Option<Vec<WorldMesh>>>,
+    stage: Option<StagePose>,
+}
+type Pending = Arc<Mutex<Posed>>;
 
 pub struct ThreeDSource {
     iso: PathBuf,
@@ -201,19 +218,27 @@ impl ThreeDSource {
                     }))
                 })
                 .collect();
+            let stage = scene.stage.pose(frame, &stage_events(game, frame));
             if let Ok(mut p) = self.pending.lock() {
-                *p = posed;
+                *p = Posed {
+                    fighters: posed,
+                    stage: Some(stage),
+                };
             }
         }
+        // the fighters' last few positions, kept inside the stage's camera limits (a fighter far
+        // off-stage doesn't pull the camera away), else the camera limits themselves
         let window: Vec<Vec<[f32; 2]>> = (i.saturating_sub(19)..=i)
             .map(|k| {
                 game.players
                     .iter()
                     .filter_map(|t| t.at(k).map(|s| [s.x, s.y]))
+                    .map(|p| scene.limits.map_or(p, |l| l.clamp(p)))
                     .collect()
             })
             .collect();
-        let focus = follow(window.iter().map(Vec::as_slice)).unwrap_or(scene.bounds);
+        let rest = scene.limits.map_or(scene.bounds, |l| l.bounds(40.0));
+        let focus = follow(window.iter().map(Vec::as_slice)).unwrap_or(rest);
         let aspect = rect.width() / rect.height().max(1.0);
         let mut camera = Camera::framing(&focus, &scene.bounds, aspect);
         camera.yaw = self.yaw;
@@ -235,15 +260,22 @@ impl ThreeDSource {
                 clear: Some([0.08, 0.09, 0.12, 1.0]),
                 clear_depth: true,
             };
-            if let Some(s) = &g.stage {
-                s.paint(gl, &f);
-                f.clear = None;
-                f.clear_depth = false;
-            }
             let mut new = pending
                 .lock()
                 .map(|mut p| std::mem::take(&mut *p))
                 .unwrap_or_default();
+            if let Some(s) = &mut g.stage {
+                if let Some(p) = new.stage.take() {
+                    s.update_vertices(gl, &p.meshes);
+                    let mats: Vec<_> = p.meshes.iter().map(|m| m.material).collect();
+                    s.update_materials(&mats);
+                    s.set_visible(&p.visible);
+                }
+                s.paint(gl, &f);
+                f.clear = None;
+                f.clear_depth = false;
+            }
+            let mut new = new.fighters;
             for (k, r) in g.fighters.iter().enumerate() {
                 match new.get_mut(k).and_then(Option::take) {
                     Some(m) if m.is_empty() => continue,
@@ -265,21 +297,42 @@ impl ThreeDSource {
 /// Make the GL objects for `scene` (on the GL thread).
 fn upload(gl: &eframe::glow::Context, g: &mut Gpu, scene: &Scene) {
     let made = (|| -> Result<(), String> {
-        g.stage = Some(StageRenderer::new(
-            gl,
-            &scene.stage,
-            &scene.stage_textures.images,
-        )?);
+        let start = &scene.stage_start;
+        let mut stage = StageRenderer::new(gl, &start.meshes, &scene.stage.textures.images)?;
+        stage.set_visible(&start.visible);
+        stage.set_groups(&start.group);
+        for (k, l) in scene.stage.lighting.iter().enumerate() {
+            stage.set_lighting(k, l.clone());
+        }
+        g.stage = Some(stage);
         // each fighter's layout comes from one pose; later frames only move its vertices
         let rest = Mat4::IDENTITY;
         for (_, a) in &scene.fighters {
             let m = a.pose(14, 0.0, false, rest).meshes;
-            g.fighters.push(StageRenderer::new(gl, &m, &a.textures.images)?);
+            let mut r = StageRenderer::new(gl, &m, &a.textures.images)?;
+            r.set_lighting(0, Lighting::default());
+            g.fighters.push(r);
         }
         Ok(())
     })();
     if let Err(e) = made {
         g.failed = Some(e);
+    }
+}
+
+/// What the replay recorded about the stage at `frame`: Fountain of Dreams' platform heights
+/// (their heights at the start of a match until the first event).
+fn stage_events(game: &GameFrames, frame: Frame) -> StageEvents {
+    use super::twod::stages::{FOD_START_LEFT, FOD_START_RIGHT};
+    if game.stage != 2 {
+        return StageEvents::default();
+    }
+    let e = &game.stage_events;
+    StageEvents {
+        platforms: vec![
+            (0, e.fod_height(0, frame).unwrap_or(FOD_START_RIGHT)),
+            (1, e.fod_height(1, frame).unwrap_or(FOD_START_LEFT)),
+        ],
     }
 }
 
@@ -343,6 +396,6 @@ mod tests {
             .collect();
         let s = load(Path::new(&iso), l.game.stage, &cast).unwrap();
         assert_eq!(s.fighters.len(), 2);
-        assert!(!s.stage.is_empty());
+        assert!(!s.stage_start.meshes.is_empty());
     }
 }

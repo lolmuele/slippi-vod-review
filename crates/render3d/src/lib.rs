@@ -12,6 +12,7 @@ pub mod actions;
 pub mod anim;
 pub mod camera;
 pub mod iso;
+pub mod material;
 
 pub mod fighter;
 pub mod gx;
@@ -19,6 +20,7 @@ pub mod hsd;
 pub mod model;
 pub mod pose;
 pub mod stage;
+pub mod stage_scene;
 
 use std::fmt;
 

@@ -8,8 +8,12 @@ use svr_render3d::iso::GameFiles;
 use svr_render3d::stage::StageFile;
 
 fn main() -> ExitCode {
-    let name = std::env::args().nth(1).unwrap_or_else(|| "GrIz.dat".into());
+    let name = std::env::args()
+        .skip(1)
+        .find(|a| !a.starts_with("--"))
+        .unwrap_or_else(|| "GrIz.dat".into());
     let materials = std::env::args().any(|a| a == "--materials");
+    let joints = std::env::args().any(|a| a == "--joints");
     let Some(mut files) = GameFiles::from_env() else {
         eprintln!("set SVR_MELEE_ISO to your Melee NTSC 1.02 disc image");
         return ExitCode::FAILURE;
@@ -22,6 +26,29 @@ fn main() -> ExitCode {
             println!("  public {n} @ {o:#x}");
         }
         for p in &stage.parts {
+            if joints {
+                for j in &p.tree.joints {
+                    let tracks: Vec<u8> = p
+                        .anims
+                        .first()
+                        .and_then(|s| s.get(j.index))
+                        .and_then(Option::as_ref)
+                        .map(|a| a.tracks.iter().map(|t| t.kind).collect())
+                        .unwrap_or_default();
+                    println!(
+                        "    part {} joint {:>3} parent {:?} flags {:#x} trans {:?} dobjs {} spline {:?} tracks {tracks:?}",
+                        p.index,
+                        j.index,
+                        j.parent,
+                        j.flags,
+                        j.trans,
+                        j.dobjs.len(),
+                        j.spline
+                            .as_ref()
+                            .map(|s| (s.kind, s.n, s.tension, s.total, s.seg.len()))
+                    );
+                }
+            }
             let (mut pobjs, mut tris, mut verts, mut errs, mut env, mut tex) = (0, 0, 0, 0, 0, 0);
             for d in &p.tree.dobjs {
                 tex += d.mobj.as_ref().map_or(0, |m| m.tobjs.len());

@@ -79,6 +79,24 @@ pub struct Rect2 {
     pub bottom: f32,
 }
 
+impl Rect2 {
+    /// `p` moved into the rectangle.
+    pub fn clamp(&self, p: [f32; 2]) -> [f32; 2] {
+        [
+            p[0].clamp(self.left, self.right),
+            p[1].clamp(self.bottom, self.top),
+        ]
+    }
+
+    /// The rectangle as a box `depth` deep around z = 0.
+    pub fn bounds(&self, depth: f32) -> crate::camera::Bounds {
+        crate::camera::Bounds {
+            min: Vec3::new(self.left, self.bottom, -depth * 0.5),
+            max: Vec3::new(self.right, self.top, depth * 0.5),
+        }
+    }
+}
+
 /// A stage file with its parts' joint trees.
 #[derive(Clone, Debug)]
 pub struct StageFile {

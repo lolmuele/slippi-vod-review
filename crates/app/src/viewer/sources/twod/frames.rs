@@ -90,6 +90,8 @@ pub struct GameFrames {
     item_start: Vec<u32>,
     /// Fountain of Dreams: surface height of the `[left, right]` side platforms per frame index.
     fod: Option<Vec<[f32; 2]>>,
+    /// The replay's stage events (FoD platforms, Whispy, Stadium transformations; 3D view).
+    pub stage_events: svr_replay::stage_events::StageEvents,
 }
 
 /// Value of an arrow column at `row` (peppi doesn't re-export arrow2's types, so these are macros).
@@ -263,6 +265,7 @@ impl GameFrames {
             items,
             item_start,
             fod,
+            stage_events: svr_replay::stage_events::StageEvents::read(replay),
         })
     }
 

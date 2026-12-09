@@ -1,0 +1,415 @@
+//! A stage at a frame: its parts posed by their joint animations, their materials by their
+//! material animations, and the lights each part is lit with.
+//!
+//! The file says how its parts move (AnimJoint / MatAnim sets, HSDLib's layouts); which sets a
+//! match plays and what the stage's own code adds is game logic and not ported. The choices here
+//! come from the file's data and from watching the result (see plan.md's decision log, 6.6
+//! stages): every part plays its first animation set, looped from the start of the match; and
+//! what a replay records about the stage (Fountain of Dreams' platform heights) is applied on
+//! top (see [`StageEvents`]).
+//!
+//! Joint animation tracks: rotation, translation and scale replace the joint's values; `PATH`
+//! puts the joint a share of the way along another joint's spline (the spline evaluated with the
+//! standard linear, Bezier, uniform B-spline and cardinal formulas, by arc length per segment);
+//! `NODE` and `BRANCH` hide the joint's meshes (and, for `BRANCH`, its subtree's). How a PATH
+//! point is placed (through the spline joint's matrix) follows melee-3d-viewer's
+//! `skeleton.ts` (MIT).
+
+use crate::anim::{Srt, rest_pose, track};
+use crate::hsd::aobj::{AObj, jtrack};
+use crate::hsd::archive::Result;
+use crate::hsd::scene::{JointTree, Spline};
+use crate::material::{Lighting, TexTable, animate, tex_table, visibility};
+use crate::model::{PreparedModel, Textures, WorldMesh};
+use crate::pose::{pose, srt_matrix};
+use crate::stage::StageFile;
+use glam::{Mat4, Vec3};
+use std::collections::HashMap;
+
+/// The replay's frame index the stage's clock starts at (the first frame of a match).
+pub const FIRST_FRAME: i32 = -123;
+
+/// What a replay records about the stage at a frame (newer replays only; all empty otherwise).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct StageEvents {
+    /// Fountain of Dreams: each side platform's height, `(platform, height)` (0 left, 1 right
+    /// as Slippi numbers them).
+    pub platforms: Vec<(u8, f32)>,
+}
+
+struct PartScene {
+    /// Index into [`StageFile::parts`].
+    part: usize,
+    model: PreparedModel,
+    anim: Option<usize>,
+    mat: Option<usize>,
+    /// Per mesh of `model`: its DObj's place in its joint's MatAnim list.
+    mesh_mat: Vec<Option<(usize, usize)>>,
+    /// Texture tables per `(joint, k)` MatAnim, one per TexAnim.
+    tables: HashMap<(usize, usize), Vec<TexTable>>,
+    by_offset: HashMap<u32, usize>,
+    /// Joints a recorded platform height moves: `(joint, platform)`.
+    platforms: Vec<(usize, u8)>,
+}
+
+/// Fountain of Dreams' side platforms: joints right under the part's root at x = ±47, y = -1.5
+/// (the platforms sunk into the floor; found by looking at the file, see the decision log). The
+/// replay's heights are these joints' y (surface 1.5 above it: the 2D view's measured
+/// `0.75 × height + 1.125` at the stage's 0.75 scale). Slippi numbers the right one 0.
+fn platform_joints(tree: &JointTree) -> Vec<(usize, u8)> {
+    tree.joints
+        .iter()
+        .filter(|j| {
+            j.parent == Some(0) && j.trans[1] == -1.5 && j.trans[2] == 0.0 && j.trans[0].abs() == 47.0
+        })
+        .map(|j| (j.index, if j.trans[0] > 0.0 { 0 } else { 1 }))
+        .collect()
+}
+
+/// A stage ready to pose at any frame.
+pub struct StageScene {
+    pub file: StageFile,
+    pub textures: Textures,
+    parts: Vec<PartScene>,
+    /// Each part's lighting, by position in the posed meshes' groups.
+    pub lighting: Vec<Lighting>,
+}
+
+/// A stage's meshes at a frame, always the same meshes in the same order.
+#[derive(Clone, Debug, Default)]
+pub struct StagePose {
+    pub meshes: Vec<WorldMesh>,
+    /// Hidden by a joint visibility track.
+    pub visible: Vec<bool>,
+    /// The lighting group (index into [`StageScene::lighting`]) of each mesh.
+    pub group: Vec<usize>,
+}
+
+impl StageScene {
+    /// Decode every part's meshes and textures (the animations' images too).
+    pub fn new(file: StageFile) -> Result<StageScene> {
+        let mut textures = Textures::default();
+        let mut parts = Vec::new();
+        let mut lighting = Vec::new();
+        for (pi, p) in file.parts.iter().enumerate() {
+            let model = PreparedModel::new(&file.archive, &p.tree, &mut textures, &|_| true)?;
+            let anim = (!p.anims.is_empty()).then_some(0);
+            let mat = (!p.mat_anims.is_empty()).then_some(0);
+            let mesh_mat: Vec<Option<(usize, usize)>> = model
+                .meshes
+                .iter()
+                .map(|m| {
+                    let j = p.tree.joints.get(m.joint)?;
+                    let k = j.dobjs.iter().position(|&d| d == m.dobj)?;
+                    Some((m.joint, k))
+                })
+                .collect();
+            let mut tables = HashMap::new();
+            if let Some(set) = mat.and_then(|s| p.mat_anims.get(s)) {
+                for (j, list) in set.iter().enumerate() {
+                    for (k, ma) in list.iter().enumerate() {
+                        let t: Vec<TexTable> = ma
+                            .tex
+                            .iter()
+                            .map(|t| tex_table(&file.archive, t, &mut textures))
+                            .collect();
+                        if !t.is_empty() {
+                            tables.insert((j, k), t);
+                        }
+                    }
+                }
+            }
+            lighting.push(Lighting::of(&p.lights, p.fog));
+            parts.push(PartScene {
+                part: pi,
+                model,
+                anim,
+                mat,
+                mesh_mat,
+                tables,
+                by_offset: p.tree.index_by_offset(),
+                platforms: platform_joints(&p.tree),
+            });
+        }
+        Ok(StageScene {
+            file,
+            textures,
+            parts,
+            lighting,
+        })
+    }
+
+    /// The meshes at replay frame `frame` (see [`FIRST_FRAME`]), with what the replay recorded.
+    pub fn pose(&self, frame: i32, events: &StageEvents) -> StagePose {
+        let t = (frame - FIRST_FRAME).max(0) as f32;
+        let mut out = StagePose::default();
+        for (g, ps) in self.parts.iter().enumerate() {
+            let Some(p) = self.file.parts.get(ps.part) else {
+                continue;
+            };
+            let anims = ps.anim.and_then(|s| p.anims.get(s));
+            let (mut srt, paths, hidden) = joint_values(&p.tree, anims.map(Vec::as_slice), &ps.by_offset, t);
+            for &(j, platform) in &ps.platforms {
+                if let (Some(s), Some(&(_, h))) =
+                    (srt.get_mut(j), events.platforms.iter().find(|e| e.0 == platform))
+                {
+                    s.trans[1] = h;
+                }
+            }
+            let world = pose_with_paths(&p.tree, &srt, self.file.placement(), &paths);
+            let mats = ps.mat.and_then(|s| p.mat_anims.get(s));
+            for (i, mut m) in ps.model.pose(&p.tree, &world).into_iter().enumerate() {
+                if let (Some(set), Some(Some((j, k)))) = (mats, ps.mesh_mat.get(i))
+                    && let Some(ma) = set.get(*j).and_then(|l| l.get(*k))
+                {
+                    let tables = ps.tables.get(&(*j, *k)).map_or(&[][..], Vec::as_slice);
+                    m.material = animate(&m.material, ma, tables, t, true);
+                }
+                out.visible.push(!hidden.get(m.joint).copied().unwrap_or(false));
+                out.group.push(g);
+                out.meshes.push(m);
+            }
+        }
+        out
+    }
+}
+
+/// A joint on a PATH track: its point on the spline of joint `spline`.
+struct OnPath {
+    joint: usize,
+    spline: usize,
+    point: Vec3,
+}
+
+/// The joints' values at `t` (each AObj on its own clock, looped), the joints on paths, and
+/// which joints' meshes are hidden.
+fn joint_values(
+    tree: &JointTree,
+    anims: Option<&[Option<AObj>]>,
+    by_offset: &HashMap<u32, usize>,
+    t: f32,
+) -> (Vec<Srt>, Vec<OnPath>, Vec<bool>) {
+    let mut srt = rest_pose(tree);
+    let mut paths = Vec::new();
+    let n = tree.joints.len();
+    let (mut node, mut branch) = (vec![false; n], vec![false; n]);
+    for (j, a) in anims.unwrap_or(&[]).iter().enumerate().take(n) {
+        let (Some(a), Some(s)) = (a, srt.get_mut(j)) else {
+            continue;
+        };
+        let at = a.clock(t, true);
+        for (kind, v) in a.values(at) {
+            match kind {
+                track::ROT_X..=track::ROT_Z => s.rot[usize::from(kind - track::ROT_X)] = v,
+                track::TRA_X..=track::TRA_Z => s.trans[usize::from(kind - track::TRA_X)] = v,
+                track::SCA_X..=track::SCA_Z => {
+                    s.scale[usize::from(kind - track::SCA_X)] = if v.abs() < 1e-3 { 1e-3 } else { v };
+                }
+                jtrack::PATH => {
+                    let sj = a.object.and_then(|o| by_offset.get(&o).copied());
+                    if let Some(sj) = sj
+                        && let Some(sp) = tree.joints.get(sj).and_then(|x| x.spline.as_ref())
+                        && let Some(p) = spline_point(sp, v)
+                    {
+                        s.trans = p.to_array();
+                        paths.push(OnPath {
+                            joint: j,
+                            spline: sj,
+                            point: p,
+                        });
+                    }
+                }
+                _ => {}
+            }
+        }
+        let (nd, br) = visibility(a, at);
+        node[j] = nd.is_some_and(|v| !v);
+        branch[j] = br.is_some_and(|v| !v);
+    }
+    // a hidden branch hides its subtree (parents come before their children)
+    let mut hidden = node;
+    for j in 0..n {
+        let parent_hidden = tree.joints[j]
+            .parent
+            .and_then(|p| branch.get(p).copied())
+            .unwrap_or(false);
+        if parent_hidden {
+            branch[j] = true;
+        }
+        if branch[j] {
+            hidden[j] = true;
+        }
+    }
+    (srt, paths, hidden)
+}
+
+/// [`pose`], with each joint on a path moved to its point carried through its spline joint's
+/// matrix (its turn and scale its own), and its subtree moved with it.
+fn pose_with_paths(tree: &JointTree, srt: &[Srt], root: Mat4, paths: &[OnPath]) -> Vec<Mat4> {
+    let first = pose(tree, srt, root);
+    if paths.is_empty() {
+        return first;
+    }
+    let mut world: Vec<Mat4> = Vec::with_capacity(first.len());
+    for (i, j) in tree.joints.iter().enumerate() {
+        let parent = j.parent.filter(|&p| p < i).and_then(|p| world.get(p).copied());
+        let mut m = match (j.instance, parent) {
+            (Some(_), _) => first.get(i).copied().unwrap_or(root),
+            (None, p) => p.unwrap_or(root) * srt.get(i).map_or(Mat4::IDENTITY, srt_matrix),
+        };
+        if let Some(op) = paths.iter().find(|o| o.joint == i) {
+            let sw = if op.spline < i {
+                world.get(op.spline)
+            } else {
+                first.get(op.spline)
+            };
+            if let Some(sw) = sw {
+                m.w_axis = sw.transform_point3(op.point).extend(1.0);
+            }
+        }
+        world.push(m);
+    }
+    world
+}
+
+/// The point a share `f` (0..1) of the way along a spline: the segment is found by the
+/// segment lengths the file stores, the place in it by its share of that length.
+pub fn spline_point(s: &Spline, f: f32) -> Option<Vec3> {
+    let cv: Vec<Vec3> =
+        s.cv.as_chunks::<3>()
+            .0
+            .iter()
+            .map(|c| Vec3::from_array(*c))
+            .collect();
+    let n = cv.len();
+    if n == 0 || !f.is_finite() {
+        return None;
+    }
+    let segments = match s.kind {
+        0 => n.saturating_sub(1),
+        1 => n.saturating_sub(1) / 3,
+        2 | 3 => n.saturating_sub(3),
+        _ => return None,
+    };
+    if segments == 0 {
+        return Some(cv[0]);
+    }
+    let f = f.clamp(0.0, 1.0);
+    // the segment and the share of it, by the stored lengths (else evenly)
+    let lens: Vec<f32> = s.seg.iter().take(segments).copied().collect();
+    let total: f32 = lens.iter().sum();
+    let (seg, u) = if lens.len() == segments && total > 0.0 && total.is_finite() {
+        let mut target = f * total;
+        let mut k = 0;
+        while k + 1 < segments && target > lens[k] {
+            target -= lens[k];
+            k += 1;
+        }
+        (
+            k,
+            if lens[k] > 0.0 {
+                (target / lens[k]).clamp(0.0, 1.0)
+            } else {
+                0.0
+            },
+        )
+    } else {
+        let x = f * segments as f32;
+        let k = (x.floor() as usize).min(segments - 1);
+        (k, x - k as f32)
+    };
+    let p = |k: usize| cv[k.min(n - 1)];
+    Some(match s.kind {
+        0 => p(seg).lerp(p(seg + 1), u),
+        1 => {
+            let (a, b, c, d) = (p(seg * 3), p(seg * 3 + 1), p(seg * 3 + 2), p(seg * 3 + 3));
+            let v = 1.0 - u;
+            a * (v * v * v) + b * (3.0 * v * v * u) + c * (3.0 * v * u * u) + d * (u * u * u)
+        }
+        2 => {
+            let (a, b, c, d) = (p(seg), p(seg + 1), p(seg + 2), p(seg + 3));
+            let v = 1.0 - u;
+            (a * (v * v * v)
+                + b * (3.0 * u * u * u - 6.0 * u * u + 4.0)
+                + c * (-3.0 * u * u * u + 3.0 * u * u + 3.0 * u + 1.0)
+                + d * (u * u * u))
+                / 6.0
+        }
+        _ => {
+            // cardinal: through the inner points, tangents the neighbours' difference times
+            // the tension
+            let (a, b, c, d) = (p(seg), p(seg + 1), p(seg + 2), p(seg + 3));
+            let (m1, m2) = ((c - a) * s.tension, (d - b) * s.tension);
+            let (u2, u3) = (u * u, u * u * u);
+            b * (2.0 * u3 - 3.0 * u2 + 1.0)
+                + m1 * (u3 - 2.0 * u2 + u)
+                + c * (-2.0 * u3 + 3.0 * u2)
+                + m2 * (u3 - u2)
+        }
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn spline(kind: u8, pts: &[[f32; 3]], seg: Vec<f32>) -> Spline {
+        Spline {
+            kind,
+            n: pts.len() as i16,
+            tension: 0.5,
+            cv: pts.iter().flatten().copied().collect(),
+            total: seg.iter().sum(),
+            seg,
+            poly: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn splines_pass_their_ends() {
+        let s = spline(
+            0,
+            &[[0.0; 3], [10.0, 0.0, 0.0], [10.0, 30.0, 0.0]],
+            vec![10.0, 30.0],
+        );
+        assert_eq!(spline_point(&s, 0.0), Some(Vec3::ZERO));
+        // a quarter of 40 is 10: the end of the first segment
+        assert_eq!(spline_point(&s, 0.25), Some(Vec3::new(10.0, 0.0, 0.0)));
+        assert_eq!(spline_point(&s, 1.0), Some(Vec3::new(10.0, 30.0, 0.0)));
+        let b = spline(
+            1,
+            &[[0.0; 3], [1.0, 2.0, 0.0], [3.0, 2.0, 0.0], [4.0, 0.0, 0.0]],
+            vec![5.0],
+        );
+        assert_eq!(spline_point(&b, 1.0), Some(Vec3::new(4.0, 0.0, 0.0)));
+        let c = spline(
+            3,
+            &[[-1.0, 0.0, 0.0], [0.0; 3], [1.0, 0.0, 0.0], [2.0, 0.0, 0.0]],
+            vec![1.0],
+        );
+        assert_eq!(spline_point(&c, 0.0), Some(Vec3::ZERO));
+        assert_eq!(spline_point(&c, 1.0), Some(Vec3::new(1.0, 0.0, 0.0)));
+        // nothing to follow
+        assert_eq!(spline_point(&spline(2, &[], vec![]), 0.5), None);
+        assert!(spline_point(&spline(9, &[[0.0; 3]; 4], vec![]), 0.5).is_none());
+    }
+
+    /// Every legal stage poses at a few frames without panicking; skipped without `SVR_MELEE_ISO`.
+    #[test]
+    fn real_stages_pose_when_available() {
+        let Some(mut files) = crate::iso::GameFiles::from_env() else {
+            eprintln!("SVR_MELEE_ISO not set: skipped");
+            return;
+        };
+        for id in [2, 3, 8, 28, 31, 32] {
+            let name = crate::stage::stage_file(id).unwrap();
+            let scene = StageScene::new(StageFile::load(&mut files, name).unwrap()).unwrap();
+            let a = scene.pose(FIRST_FRAME, &StageEvents::default());
+            let b = scene.pose(3000, &StageEvents::default());
+            assert!(!a.meshes.is_empty(), "{name}");
+            assert_eq!(a.meshes.len(), b.meshes.len(), "{name}");
+            assert_eq!(a.visible.len(), a.meshes.len());
+            assert!(a.group.iter().all(|&g| g < scene.lighting.len()));
+        }
+    }
+}
