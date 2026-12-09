@@ -73,7 +73,7 @@ It is written so that independent agents can each pick up one step, finish it, a
 | 4.2 | Missing-replay relinking + portability hooks | 4.1 | done |
 | 5.0 | Stats library (port of slippi-js stats: conversions, combos, actions, overall) | 0.4 | done |
 | 5.1 | Game event detection library | 5.0 | done |
-| 5.2 | Event tracks in the timeline + toggles | 5.1, 2.5 | todo |
+| 5.2 | Event tracks in the timeline + toggles | 5.1, 2.5 | in progress |
 | 5.3 | Event navigation + "event → marker" | 5.2, 3.3 | todo |
 | 6.1 | Dolphin + ISO locator and isolated Dolphin config | R1, 0.2 | done |
 | 6.2 | HQ render jobs (frame dump → video) | 6.1 | todo |
