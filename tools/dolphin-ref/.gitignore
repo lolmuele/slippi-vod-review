@@ -1,0 +1,5 @@
+userdir/
+run.*/
+.lock
+*.png
+*.avi
