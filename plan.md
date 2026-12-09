@@ -165,6 +165,12 @@ but they aren't tested), live spectating of games in progress.
 | 2026-12-09 | 3D **item type → model is our own matching**: the common items (ids 0x00–0x2A) are their index in `ItCo.dat`'s `itPublicData` item list (HSDLib's script editor loads items by that index); fighters' projectiles are an index into the fighter's article list (`ftData` +0x48). The indices agree with melee-3d-viewer's (MIT) article table and were checked by dumping every article (joints, meshes, states) and by screenshots of replays with lasers, blasters, missiles, Samus's charge shot, Sheik's needles, Dr. Mario's pill, Mario's fireball, Peach's parasol and Mr. Game & Watch's turtle and parachute | Item ids are the Slippi spec's public list; HSDLib (MIT) describes `SBM_Article` / `SBM_ItemState` / `SBM_ItemModel`. Kirby's copy items (0x82–0x99), Fox/Falco's illusion shadows, the capes, Disable and Toad's spores have no mapping (not drawn, logged) |
 | 2026-12-09 | 3D **item state → animation is the identity**: the replay's item state indexes the article's own `SBM_ItemState` list (its `HSD_AnimJoint` plays from the state's first frame, looping when its AOBJ says so); a state past the list or without an animation is the rest pose. melee-3d-viewer's `item-animations.generated.ts` (from the decompilation) is never read | Our own matching from the file's data. The game maps some states to other list entries; where that differs the wrong (or no) animation shows. The state's age isn't in the replay: it is counted by spawn id |
 | 2026-12-09 | 3D **item joint visibility from HSDLib**: joints with `JOBJ_HIDDEN` start hidden and the state's `HSD_A_J_BRANCH` track (HSDLib's `JointTrackType`) shows or hides them (value ≥ 0.5 shown); a joint's own flag decides for its meshes | Mr. Game & Watch's props switch their pictures this way; without it most of them drew nothing |
+| 2026-12-09 | 3D **costume = the replay's costume index, no team table**: the model file is that index in the fighter's costume list (melee-3d-viewer `fighter.ts` `FIGHTERS`, names checked against the disc); Nana pairs with Popo by position | In team battles the replay's index already is the team costume (doubles fixture: red team costume 0, blue team costume 2 = `Bu`), so the game's team → costume table (game data) isn't needed. The team shade (light/dark, for same-character teammates) is our own white/black tint |
+| 2026-12-09 | 3D **a costume without visibility tables takes the first costume's**, per table (melee-3d-viewer `fighter.ts`); the metal model's tables (HSDLib `MetalMainModel`) start hidden | Most fighters fill in only costume 0's tables: with empty ones every mesh showed in other costumes (Ganondorf's sword and the low-detail model in his blue costume) |
+| 2026-12-09 | 3D **shield = our own sphere** at the centre of the posed body's bounding box, radius `ShieldSize / 2` (HSDLib `ScriptRenderer`) × our own health factor (`0.3 + 0.7 × shield / 60`) × model scale, in the port colour, from the spec's shield flag or the guard states 178–182 | HSDLib's `ShieldBone` doesn't index our preorder joint list (Falcon's lands at his feet); the game's shield effect and shrinking rule are game logic. Yoshi gets the sphere, not his egg |
+| 2026-12-09 | 3D **status visuals are our own drawing from recorded state only**: red flash while in hitlag (spec flags), white / pale-blue blinking every other two frames while invulnerable / intangible (hurtbox state), ±0.8 sideways shake in hitlag, a flat disc for the respawn platform (states 12–13) | The game's colour animations, shake and the angel platform model are game logic or effects; these are simple, deterministic functions of the frame |
+| 2026-12-09 | 3D **Mr. Game & Watch: outline shells hidden, costume colour on every material** (melee-3d-viewer `fighter.ts`: article slot 10's lookups; special attributes +0x4, four bytes a costume) | Without it every outline shell of every prop drew over him. melee-3d-viewer draws the shells as a coloured outline behind him; we don't draw an outline. The two offsets' comments in melee-3d-viewer name game functions: **possibly decompilation-informed** (open provenance question). His thinness factor (attributes +0x0) isn't applied |
+| 2026-12-09 | 3D **Kirby's copy hats: not drawn** | They are separate files (`PlKbCp*.dat`); which ability Kirby holds isn't in the replay, and gaining/losing one and attaching the hat is game logic (melee-3d-viewer's `kirby.ts` follows decompilation functions) |
 
 ---
 
@@ -771,6 +777,9 @@ Goal: at frame N of a replay, hand control of port X to a real controller with t
   - [ ] Materials / TEV, more stages, effects, HUD (melee-3d-viewer's feature list).
   - [x] Items and projectiles from the replay's item frames, models from `ItCo.dat` / the fighters' article lists,
         animated by state where the article has animations (first version: see "6.6 items" in the notes).
+  - [x] Fighter extras: replay costumes (and team costumes), shield bubbles, hit flash / invulnerability blinking /
+        hitlag shake, respawn platform, Zelda ↔ Sheik switch, Game & Watch, HUD over the 3D view (see "6.6 fighter
+        extras" in the notes; Kirby's copy hats not done).
   - [x] Viewer source "3D" in the app, driven by the playback controller (first version: see the notes; not yet
         checked on Windows, and the branch still needs `main` merged in).
 - **Rules:** no game data (ISO, `.dat`, anything derived: meshes, textures, tables, screenshots) in the repo; tests needing game files
@@ -1566,3 +1575,24 @@ _(Append here: gotchas, deviations from the plan, things the next agent must kno
     items (0x82–0x99, in `PlKbCp*.dat`), Fox/Falco's illusion shadows, the capes, Disable, Toad's spores and
     the stage / Pokémon items have no model mapping and are logged as not drawn. Each new item instance compiles
     a `StageRenderer` (its own shader program); fine for a handful, could share one program later.
+- **2026-12-09 · 6.6 fighter extras** — Costumes, shields, status visuals, transforms and the HUD in the 3D view
+  (branch `step/6.6-3d-fighters`, merged with `step/6.6-3d-port` at 5774e3c).
+  - `svr_render3d::costume` (index → `PlXx<Col>.dat`), `FighterAssets::load_costume[_with]`, `FighterData::{shield_size,
+    shield_joint}` (joint unused, see the decision log), `Posed::joints`. `svr_render3d::status` (pure, tested: shield
+    active and radius, tint, shake, respawn platform, team shade, port colours) and `svr_render3d::shapes` (own sphere and
+    disc meshes). `src/fighter/gamewatch.rs`: G&W's outline shells and colour. `iso::env_iso()`: an empty
+    `SVR_MELEE_ISO` counts as unset everywhere (tests and the app's disc fallback).
+  - App: `twod/frames.rs` `PlayerTrack` gained `costume` and `shade`, `PlayerState` `flags`. `threed/fighters.rs`: the
+    cast (every track's model in its costume; Zelda and Sheik both loaded when either starts, the one matching the
+    frame's character drawn), posing, and `FighterGpu` (platforms and bodies with a tint uniform, then see-through
+    shields). The HUD (2D `paint_hud`) is painted over the 3D view when its checkbox is on (`tab/mod.rs` `paint_3d`).
+    `StageRenderer::paint_tinted` (`u_tint`, zero = no-op).
+  - Checked in screenshots (`--3d --screenshot`): costumes (Fox lavender, Falcon white, the doubles fixture's team
+    costumes), HUD, Game & Watch and Nana (`stage_view PlGwNr.dat --anim Wait1 --yaw 1.57`, `stage_view PlNnYe.dat`;
+    `stage_view` now applies the starting parts and G&W's outline hiding like the app). Not checked visually (no
+    replay): a Zelda ↔ Sheik transform (unit-tested model choice only), Ice Climbers in a replay, team shades.
+  - Open: Kirby's copy hats (decision log); G&W's outline colour and thinness; the shield sits at the body's
+    bounding-box centre, not a joint; the respawn platform is a disc, not the game's model; `cargo check --target
+    x86_64-pc-windows-gnu` passes for `svr-render3d` (all targets) and `svr-render3d-gl` (lib); the crates that pull
+    peppi (`lz4-sys`, `zstd-sys`) need a MinGW C toolchain, which this machine lacks, so the app wasn't checked for
+    Windows. No `std::os::unix` outside `#[cfg(unix)]` tests; the GL shaders pick GLSL 330 core or 300 es.

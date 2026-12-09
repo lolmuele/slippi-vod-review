@@ -27,6 +27,18 @@ Also from melee-3d-viewer: Nana's fallback to Popo's action table at the same in
 root-motion flag 0x80000000 and its TransN joint (fighter.ts applyAnim), and holding the last
 animation frame (animtime.ts), and the fighters' starting mesh parts in src/fighter.rs
 (fighter.ts DEFAULT_PART, PEACH_PARTS, PICHU_PARTS).
+Fighter extras (src/costume.rs, src/fighter.rs, src/fighter/gamewatch.rs, src/status.rs): the
+costume index -> costume file list per character is melee-3d-viewer's fighter.ts FIGHTERS table
+(every name checked against the disc's file list); costumes without visibility tables of their
+own taking the first costume's, the metal model's tables (HSDLib's MetalMainModel) hidden, and
+Mr. Game & Watch's outline shells (his article slot 10's lookup tables) and per-costume colour
+(his special attributes +0x4, four bytes a costume) are from melee-3d-viewer's fighter.ts; its
+comments name the game functions they were found in, so those two G&W offsets are possibly
+decompilation-informed facts. The shield size (SBM_CommonFighterAttributes +0x90, ShieldSize)
+and shield bone (SBM_PlayerModelLookupTables +0x11, ShieldBone) are HSDLib's; the status flags,
+hurtbox state, hitlag frames, shield health, costume index and team shade are the Slippi replay
+spec's public fields. Shield bubbles, tints, blinking, shake, the respawn platform and the team
+shade tint are our own drawing.
 Those projects' notices follow. The rest of this
 repository is GPL-3.0-or-later; the ported code is used under the MIT licences below.
 
