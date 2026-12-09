@@ -22,6 +22,7 @@ use crate::hsd::scene::{JointTree, Spline};
 use crate::material::{Lighting, TexTable, animate, tex_table, visibility};
 use crate::model::{PreparedModel, Textures, WorldMesh};
 use crate::pose::{pose, srt_matrix};
+use crate::stadium::{Fields, NORMAL};
 use crate::stage::StageFile;
 use glam::{Mat4, Vec3};
 use std::collections::HashMap;
@@ -39,6 +40,8 @@ pub struct StageEvents {
     /// was recorded at; `None` when the replay doesn't record Whispy (older replays: every part
     /// plays its first set).
     pub whispy: Option<(u8, i32)>,
+    /// Pokémon Stadium: the fields shown (see [`crate::stadium`]); `None` is the normal one.
+    pub stadium: Option<Fields>,
 }
 
 /// The length (frames) of the animation sets Whispy's parts play while blowing left and right.
@@ -74,9 +77,44 @@ fn blow_sets(anims: &[Vec<Option<AObj>>]) -> Option<BlowSets> {
     })
 }
 
+/// Which of Pokémon Stadium's fields a part (or some of its joints) belongs to.
+#[derive(Clone, Debug, PartialEq)]
+enum Form {
+    Always,
+    /// The whole part is the field of this type.
+    Whole(u16),
+    /// These joints are the field of this type.
+    Joints(u16, Vec<usize>),
+}
+
+impl Form {
+    /// The field `joint` belongs to, if any.
+    fn of(&self, joint: usize) -> Option<u16> {
+        match self {
+            Form::Always => None,
+            Form::Whole(k) => Some(*k),
+            Form::Joints(k, js) => js.contains(&joint).then_some(*k),
+        }
+    }
+}
+
+/// The normal field in `GrPs.dat` (found by looking at the parts, see the decision log): part 2's
+/// joint 2 (the block under the floor; joint 1 is the stands, which stay) and all of part 5 (the
+/// floor and the platforms).
+fn stadium_normal_form(part_index: usize) -> Form {
+    match part_index {
+        2 => Form::Joints(NORMAL, vec![2]),
+        5 => Form::Whole(NORMAL),
+        _ => Form::Always,
+    }
+}
+
 struct PartScene {
-    /// Index into [`StageFile::parts`].
+    /// Index into the source's [`StageFile::parts`].
     part: usize,
+    /// 0 for the stage file, `k + 1` for [`StageScene::extras`]`[k]`.
+    src: usize,
+    form: Form,
     model: PreparedModel,
     anim: Option<usize>,
     mat: Option<usize>,
@@ -107,6 +145,8 @@ fn platform_joints(tree: &JointTree) -> Vec<(usize, u8)> {
 /// A stage ready to pose at any frame.
 pub struct StageScene {
     pub file: StageFile,
+    /// More files drawn with it (Pokémon Stadium's transformation fields), with their type.
+    pub extras: Vec<(u16, StageFile)>,
     pub textures: Textures,
     parts: Vec<PartScene>,
     /// Each part's lighting, by position in the posed meshes' groups.
@@ -126,52 +166,76 @@ pub struct StagePose {
 impl StageScene {
     /// Decode every part's meshes and textures (the animations' images too).
     pub fn new(file: StageFile) -> Result<StageScene> {
+        Self::with_extras(file, Vec::new())
+    }
+
+    /// Pokémon Stadium (`GrPs.dat`) with its transformation fields (see [`crate::stadium`]):
+    /// each field shows only while [`StageEvents::stadium`] says it's up.
+    pub fn stadium(file: StageFile, forms: Vec<(u16, StageFile)>) -> Result<StageScene> {
+        let mut scene = Self::with_extras(file, forms)?;
+        for ps in &mut scene.parts {
+            if ps.src == 0
+                && let Some(p) = scene.file.parts.get(ps.part)
+            {
+                ps.form = stadium_normal_form(p.index);
+            }
+        }
+        Ok(scene)
+    }
+
+    fn with_extras(file: StageFile, extras: Vec<(u16, StageFile)>) -> Result<StageScene> {
         let mut textures = Textures::default();
         let mut parts = Vec::new();
         let mut lighting = Vec::new();
-        for (pi, p) in file.parts.iter().enumerate() {
-            let model = PreparedModel::new(&file.archive, &p.tree, &mut textures, &|_| true)?;
-            let anim = (!p.anims.is_empty()).then_some(0);
-            let mat = (!p.mat_anims.is_empty()).then_some(0);
-            let mesh_mat: Vec<Option<(usize, usize)>> = model
-                .meshes
-                .iter()
-                .map(|m| {
-                    let j = p.tree.joints.get(m.joint)?;
-                    let k = j.dobjs.iter().position(|&d| d == m.dobj)?;
-                    Some((m.joint, k))
-                })
-                .collect();
-            let mut tables = HashMap::new();
-            for (si, set) in p.mat_anims.iter().enumerate() {
-                for (j, list) in set.iter().enumerate() {
-                    for (k, ma) in list.iter().enumerate() {
-                        let t: Vec<TexTable> = ma
-                            .tex
-                            .iter()
-                            .map(|t| tex_table(&file.archive, t, &mut textures))
-                            .collect();
-                        if !t.is_empty() {
-                            tables.insert((si, j, k), t);
+        let sources = std::iter::once((None, &file)).chain(extras.iter().map(|(k, f)| (Some(*k), f)));
+        for (src, (kind, file)) in sources.enumerate() {
+            for (pi, p) in file.parts.iter().enumerate() {
+                let model = PreparedModel::new(&file.archive, &p.tree, &mut textures, &|_| true)?;
+                let anim = (!p.anims.is_empty()).then_some(0);
+                let mat = (!p.mat_anims.is_empty()).then_some(0);
+                let mesh_mat: Vec<Option<(usize, usize)>> = model
+                    .meshes
+                    .iter()
+                    .map(|m| {
+                        let j = p.tree.joints.get(m.joint)?;
+                        let k = j.dobjs.iter().position(|&d| d == m.dobj)?;
+                        Some((m.joint, k))
+                    })
+                    .collect();
+                let mut tables = HashMap::new();
+                for (si, set) in p.mat_anims.iter().enumerate() {
+                    for (j, list) in set.iter().enumerate() {
+                        for (k, ma) in list.iter().enumerate() {
+                            let t: Vec<TexTable> = ma
+                                .tex
+                                .iter()
+                                .map(|t| tex_table(&file.archive, t, &mut textures))
+                                .collect();
+                            if !t.is_empty() {
+                                tables.insert((si, j, k), t);
+                            }
                         }
                     }
                 }
+                lighting.push(Lighting::of(&p.lights, p.fog));
+                parts.push(PartScene {
+                    part: pi,
+                    src,
+                    form: kind.map_or(Form::Always, Form::Whole),
+                    model,
+                    anim,
+                    mat,
+                    mesh_mat,
+                    tables,
+                    by_offset: p.tree.index_by_offset(),
+                    platforms: platform_joints(&p.tree),
+                    blow: blow_sets(&p.anims),
+                });
             }
-            lighting.push(Lighting::of(&p.lights, p.fog));
-            parts.push(PartScene {
-                part: pi,
-                model,
-                anim,
-                mat,
-                mesh_mat,
-                tables,
-                by_offset: p.tree.index_by_offset(),
-                platforms: platform_joints(&p.tree),
-                blow: blow_sets(&p.anims),
-            });
         }
         Ok(StageScene {
             file,
+            extras,
             textures,
             parts,
             lighting,
@@ -182,8 +246,16 @@ impl StageScene {
     pub fn pose(&self, frame: i32, events: &StageEvents) -> StagePose {
         let t = (frame - FIRST_FRAME).max(0) as f32;
         let mut out = StagePose::default();
+        let fields = events.stadium.unwrap_or_default();
         for (g, ps) in self.parts.iter().enumerate() {
-            let Some(p) = self.file.parts.get(ps.part) else {
+            let file = match ps.src.checked_sub(1) {
+                None => &self.file,
+                Some(k) => match self.extras.get(k) {
+                    Some((_, f)) => f,
+                    None => continue,
+                },
+            };
+            let Some(p) = file.parts.get(ps.part) else {
                 continue;
             };
             let (set, mat_set, t) = ps.clock(frame, t, events);
@@ -196,7 +268,7 @@ impl StageScene {
                     s.trans[1] = h;
                 }
             }
-            let world = pose_with_paths(&p.tree, &srt, self.file.placement(), &paths);
+            let world = pose_with_paths(&p.tree, &srt, file.placement(), &paths);
             let mats = mat_set.and_then(|s| Some((s, p.mat_anims.get(s)?)));
             for (i, mut m) in ps.model.pose(&p.tree, &world).into_iter().enumerate() {
                 if let (Some((si, set)), Some(Some((j, k)))) = (mats, ps.mesh_mat.get(i))
@@ -205,12 +277,34 @@ impl StageScene {
                     let tables = ps.tables.get(&(si, *j, *k)).map_or(&[][..], Vec::as_slice);
                     m.material = animate(&m.material, ma, tables, t, true);
                 }
-                out.visible.push(!hidden.get(m.joint).copied().unwrap_or(false));
+                let field = ps.form.of(m.joint).map(|k| fields.get(k));
+                if let Some(Some(f)) = field
+                    && (f.scale != 1.0 || f.lift != 0.0)
+                {
+                    squash(&mut m, f.scale, f.lift);
+                }
+                let shown = !matches!(field, Some(None));
+                out.visible
+                    .push(shown && !hidden.get(m.joint).copied().unwrap_or(false));
                 out.group.push(g);
                 out.meshes.push(m);
             }
         }
         out
+    }
+}
+
+/// Multiply a mesh's heights by `scale` (> 0) and add `lift`; its normals follow.
+fn squash(m: &mut WorldMesh, scale: f32, lift: f32) {
+    m.pos
+        .iter_mut()
+        .skip(1)
+        .step_by(3)
+        .for_each(|y| *y = scale * *y + lift);
+    for n in m.nrm.as_chunks_mut::<3>().0 {
+        *n = Vec3::new(n[0], n[1] / scale.max(1e-3), n[2])
+            .normalize_or(Vec3::Y)
+            .to_array();
     }
 }
 

@@ -14,6 +14,9 @@
 //! `--all-meshes` draws every one. `--anim Wait1` plays that animation from the fighter's
 //! animation file (`PlFxAJ.dat`) in a loop at 60 frames a second (implies `--model`).
 //!
+//! `--stadium <type>[:<scale>]` (with `--frame`, `GrPs.dat`) loads Pokémon Stadium's transformation
+//! fields and shows the field of that event type (5 normal), its heights times `scale`.
+//!
 //! `--screenshot` saves the window `--delay` ms (default 800) after the start and exits. Never save it in the
 //! repository: it shows game data.
 
@@ -44,6 +47,7 @@ struct Args {
     screenshot: Option<PathBuf>,
     delay_ms: u64,
     frame: Option<i32>,
+    stadium: Option<svr_render3d::stadium::Fields>,
 }
 
 fn parse_args() -> Result<Args, String> {
@@ -57,6 +61,7 @@ fn parse_args() -> Result<Args, String> {
         screenshot: None,
         delay_ms: 800,
         frame: None,
+        stadium: None,
     };
     let mut it = std::env::args().skip(1);
     while let Some(x) = it.next() {
@@ -93,6 +98,18 @@ fn parse_args() -> Result<Args, String> {
                         .and_then(|v| v.parse().ok())
                         .ok_or("--frame needs a frame index")?,
                 )
+            }
+            "--stadium" => {
+                let v = it.next().unwrap_or_default();
+                let (k, d) = v.split_once(':').unwrap_or((&v, "1"));
+                a.stadium = Some(svr_render3d::stadium::Fields {
+                    up: svr_render3d::stadium::Field {
+                        kind: k.parse().map_err(|_| "--stadium needs an event type")?,
+                        scale: d.parse().map_err(|_| "--stadium's scale isn't a number")?,
+                        lift: 0.0,
+                    },
+                    old: None,
+                });
             }
             "--screenshot" => a.screenshot = Some(it.next().ok_or("--screenshot needs a path")?.into()),
             f if !f.starts_with("--") => a.file = f.to_owned(),
@@ -253,9 +270,23 @@ fn main() -> ExitCode {
     let loaded = if let (Some(frame), false) = (args.frame, args.model) {
         StageFile::load(&mut files, &args.file)
             .map_err(|e| e.to_string())
-            .and_then(|s| StageScene::new(s).map_err(|e| e.to_string()))
+            .and_then(|s| match args.stadium {
+                None => StageScene::new(s).map_err(|e| e.to_string()),
+                Some(_) => {
+                    let mut forms = Vec::new();
+                    for k in [3, 4, 6, 9] {
+                        let name = svr_render3d::stadium::form_file(k).unwrap_or_default();
+                        forms.push((k, StageFile::load(&mut files, name).map_err(|e| e.to_string())?));
+                    }
+                    StageScene::stadium(s, forms).map_err(|e| e.to_string())
+                }
+            })
             .map(|scene| {
-                let p = scene.pose(frame, &StageEvents::default());
+                let events = StageEvents {
+                    stadium: args.stadium,
+                    ..StageEvents::default()
+                };
+                let p = scene.pose(frame, &events);
                 let meshes = p.meshes.iter().cloned().map(|m| (0, m)).collect();
                 let mut visible = p.visible.clone();
                 for (v, g) in visible.iter_mut().zip(&p.group) {

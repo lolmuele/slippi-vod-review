@@ -48,7 +48,11 @@ pub fn load(iso: &Path, stage: u16, cast: &Cast) -> Result<Scene, String> {
     let name = stage_file(stage).ok_or("this stage isn't drawn in 3D yet (only the six legal stages are)")?;
     let file = StageFile::load(&mut files, name).map_err(|e| e.to_string())?;
     let limits = file.camera_limits();
-    let stage = StageScene::new(file).map_err(|e| e.to_string())?;
+    let stage = if stage == 3 {
+        stadium_scene(&mut files, file)?
+    } else {
+        StageScene::new(file).map_err(|e| e.to_string())?
+    };
     let stage_start = stage.pose(FIRST_FRAME, &StageEvents::default());
     let all: Vec<f32> = stage_start
         .meshes
@@ -65,6 +69,18 @@ pub fn load(iso: &Path, stage: u16, cast: &Cast) -> Result<Scene, String> {
         fighters,
         items: Default::default(),
     })
+}
+
+/// Pokémon Stadium with its transformation fields (see `svr_render3d::stadium`).
+fn stadium_scene(files: &mut GameFiles, file: StageFile) -> Result<StageScene, String> {
+    use svr_render3d::stadium::form_file;
+    let mut forms = Vec::new();
+    for kind in [3, 4, 6, 9] {
+        if let Some(name) = form_file(kind) {
+            forms.push((kind, StageFile::load(files, name).map_err(|e| e.to_string())?));
+        }
+    }
+    StageScene::stadium(file, forms).map_err(|e| e.to_string())
 }
 
 enum Load {
@@ -366,6 +382,13 @@ fn stage_events(game: &GameFrames, frame: Frame) -> StageEvents {
             ),
             ..StageEvents::default()
         },
+        3 if !e.stadium.is_empty() => {
+            let events: Vec<_> = e.stadium.iter().map(|s| (s.frame, s.event, s.kind)).collect();
+            StageEvents {
+                stadium: Some(svr_render3d::stadium::fields_at(&events, frame)),
+                ..StageEvents::default()
+            }
+        }
         _ => StageEvents::default(),
     }
 }
