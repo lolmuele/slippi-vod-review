@@ -9,11 +9,13 @@
 //! hides the others; every low-detail mesh is hidden). melee-3d-viewer's handling is not used.
 
 use crate::LoadError;
+use crate::actions::{ActionMap, ActionTable, ROOT_MOTION, Source};
 use crate::anim::{AnimationFile, Srt};
 use crate::hsd::archive::{Archive, HsdError, Result};
 use crate::hsd::scene::{JointTree, load_joint};
 use crate::iso::GameFiles;
 use crate::model::{PreparedModel, Textures, WorldMesh, world_meshes};
+use crate::motion::MotionTables;
 use crate::pose::{bind_pose, pose};
 use glam::Mat4;
 use std::collections::HashSet;
@@ -140,6 +142,11 @@ impl FighterData {
             file: name.to_owned(),
             source,
         })
+    }
+
+    /// Where the `ftData` root is in [`FighterData::archive`].
+    pub fn root(&self) -> u32 {
+        self.root
     }
 
     pub fn parse(file: &[u8]) -> Result<FighterData> {
@@ -275,8 +282,16 @@ pub struct FighterAssets {
     pub prepared: PreparedModel,
     pub textures: Textures,
     pub anims: AnimationFile,
+    /// Which animation each action state plays (empty without the executable: matched by name).
+    pub actions: ActionMap,
     /// The data file's model scale (`SBM_CommonFighterAttributes` +0x8C, as HSDLib names it).
     pub scale: f32,
+}
+
+/// The joint whose translation an animation with [`ROOT_MOTION`] doesn't move (`TransN`): joint 1,
+/// 2 for Mewtwo and Game & Watch (melee-3d-viewer `fighter.ts`).
+fn trans_n(code: &str) -> usize {
+    if matches!(code, "Mt" | "Gw") { 2 } else { 1 }
 }
 
 /// How a fighter was posed for one frame.
@@ -291,8 +306,18 @@ pub struct Posed {
 
 impl FighterAssets {
     /// Load `PlXxNr.dat`, `PlXx.dat` and `PlXxAJ.dat` for file code `code` (Nana also takes
-    /// Popo's animations, after her own).
+    /// Popo's animations, after her own), and the executable's motion tables.
     pub fn load(files: &mut GameFiles, code: &str) -> std::result::Result<FighterAssets, LoadError> {
+        let motion = MotionTables::load(files).ok();
+        FighterAssets::load_with(files, code, motion.as_ref())
+    }
+
+    /// [`FighterAssets::load`] with the motion tables already read (`None`: match states by name).
+    pub fn load_with(
+        files: &mut GameFiles,
+        code: &str,
+        motion: Option<&MotionTables>,
+    ) -> std::result::Result<FighterAssets, LoadError> {
         let model_name = format!("Pl{code}Nr.dat");
         let data_name = format!("Pl{code}.dat");
         let aj_name = format!("Pl{code}AJ.dat");
@@ -310,6 +335,8 @@ impl FighterAssets {
         let scale = data.model_scale().unwrap_or(1.0);
         let aj = files.read(&aj_name).map_err(|e| LoadError::read(&aj_name, e))?;
         let mut anims = AnimationFile::parse(&aj);
+        let own = anims.animations.len();
+        let mut tables = vec![ActionTable::parse(&data.archive, data.root()).unwrap_or_default()];
         if code == NANA {
             // Nana's own file has only her special moves; the rest are Popo's
             let popo = "PlPpAJ.dat";
@@ -317,7 +344,22 @@ impl FighterAssets {
             let more = AnimationFile::parse(&more);
             anims.animations.extend(more.animations);
             anims.damaged += more.damaged;
+            if let Ok(pp) = FighterData::load(files, "PlPp.dat") {
+                tables.push(ActionTable::parse(&pp.archive, pp.root()).unwrap_or_default());
+            }
         }
+        let actions = motion.map_or_else(ActionMap::default, |m| {
+            let sources: Vec<Source> = tables
+                .iter()
+                .enumerate()
+                .map(|(i, table)| Source {
+                    table,
+                    first: if i == 0 { 0 } else { own },
+                    count: if i == 0 { own } else { anims.animations.len() - own },
+                })
+                .collect();
+            ActionMap::build(code, m, &anims.animations, &sources)
+        });
         if anims.animations.is_empty() {
             return Err(LoadError::Damaged {
                 file: aj_name,
@@ -334,30 +376,46 @@ impl FighterAssets {
             prepared,
             textures,
             anims,
+            actions,
             scale,
         })
     }
 
-    /// The fighter in action state `state`, `frame` frames into it (the replay's state age),
-    /// placed by `place`. A state without a matching animation takes the Fall state's animation
-    /// in the air and the Wait state's on the ground (looping), else the bind pose.
+    /// The fighter in action state `state`, `frame` frames into it (the replay's state age, which
+    /// is the animation frame: the game scales it by the animation's rate and restarts it when a
+    /// looping animation loops), placed by `place`. Past the end the last frame is held
+    /// (melee-3d-viewer `animtime.ts`). A state without an animation takes a stand-in
+    /// ([`crate::actions::stand_in`] while thrown or held), else the Fall state's in the air and
+    /// the Wait state's on the ground (looping), else the bind pose.
     pub fn pose(&self, state: u16, frame: f32, airborne: bool, place: Mat4) -> Posed {
-        let matched = crate::actions::animation_for(&self.anims, state);
+        let matched = self.actions.animation(&self.anims, state);
         let anim = matched.or_else(|| {
-            // the animation of the Fall (29) or Wait (14) state, as matched by name
+            let held = crate::actions::stand_in(state).and_then(|s| self.actions.animation(&self.anims, s));
+            if held.is_some() {
+                return held;
+            }
             let air = airborne
-                .then(|| crate::actions::animation_for(&self.anims, 29))
+                .then(|| self.actions.animation(&self.anims, 29))
                 .flatten();
-            air.or_else(|| crate::actions::animation_for(&self.anims, 14))
+            air.or_else(|| self.actions.animation(&self.anims, 14))
         });
         let place = place * Mat4::from_scale(glam::Vec3::splat(self.scale));
         match anim {
-            Some(a) => {
+            Some((a, flags)) => {
                 let len = a.tree.frame_count;
                 let f = if frame.is_finite() { frame.max(0.0) } else { 0.0 };
-                // past the end: loop (wait, run and other looping states keep counting)
-                let f = if len > 0.0 && f > len { f % len } else { f };
-                let srt = a.tree.pose(&self.model.tree, f);
+                let f = if len > 0.0 && f > len {
+                    // a stand-in keeps looping; the state's own animation holds its last frame
+                    if matched.is_some() { len } else { f % len }
+                } else {
+                    f
+                };
+                let mut srt = a.tree.pose(&self.model.tree, f);
+                if flags & ROOT_MOTION != 0
+                    && let Some(j) = srt.get_mut(trans_n(&self.code))
+                {
+                    j.trans = [0.0; 3];
+                }
                 Posed {
                     meshes: self.model.posed(&self.prepared, &srt, place),
                     animation: Some((a.name.clone(), f)),
@@ -515,7 +573,7 @@ mod tests {
                 "{code}: scale {}, Dash -> {:?}, matched {}",
                 f.scale, p.animation, p.matched
             );
-            let p = f.pose(400, 5.0, true, Mat4::IDENTITY);
+            let p = f.pose(1000, 5.0, true, Mat4::IDENTITY);
             assert!(!p.matched);
         }
     }

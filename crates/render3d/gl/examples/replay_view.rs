@@ -171,7 +171,7 @@ impl App {
                 out.push(Some(Vec::new()));
                 continue;
             };
-            let p = t.assets.pose(s.state, s.age - 1.0, s.airborne, place(s));
+            let p = t.assets.pose(s.state, s.age, s.airborne, place(s));
             let name = action_name(s.state).map_or_else(|| format!("special {}", s.state), str::to_owned);
             if !p.matched && self.unmatched.insert((t.assets.code.clone(), s.state)) {
                 println!(

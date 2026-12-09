@@ -197,7 +197,7 @@ impl ThreeDSource {
                     Some(s.map_or_else(Vec::new, |s| {
                         let place = Mat4::from_translation(Vec3::new(s.x, s.y, 0.0))
                             * Mat4::from_rotation_y(s.facing * std::f32::consts::FRAC_PI_2);
-                        assets.pose(s.state, s.state_age - 1.0, s.airborne, place).meshes
+                        assets.pose(s.state, s.state_age, s.airborne, place).meshes
                     }))
                 })
                 .collect();
