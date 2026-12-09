@@ -8,6 +8,7 @@
 //! Each character is posed from its position, facing, action state and state age; see
 //! `svr_render3d::actions` for how action states find their animations.
 
+mod cleanup;
 mod items;
 
 use super::twod::frames::GameFrames;
@@ -118,6 +119,24 @@ pub struct ThreeDSource {
     yaw: f32,
     pitch: f32,
     zoom: f32,
+}
+
+impl Drop for ThreeDSource {
+    /// Queue the GL objects for deletion at the next paint (see [`cleanup`]); a paint callback
+    /// still in flight finds the tab closed and makes nothing new.
+    fn drop(&mut self) {
+        if let Ok(mut g) = self.gpu.lock() {
+            let mut old = std::mem::replace(
+                &mut *g,
+                Gpu {
+                    failed: Some("closed".into()),
+                    ..Gpu::default()
+                },
+            );
+            let items = old.items.take_renderers();
+            cleanup::bury(old.stage.into_iter().chain(old.fighters).chain(items));
+        }
+    }
 }
 
 impl ThreeDSource {
@@ -267,7 +286,10 @@ impl ThreeDSource {
             .map(|k| {
                 game.players
                     .iter()
-                    .filter_map(|t| t.at(k).map(|s| [s.x, s.y]))
+                    .filter_map(|t| t.at(k))
+                    // not dead or respawning (action states 0-10, as the 2D follow camera)
+                    .filter(|s| s.state > 10)
+                    .map(|s| [s.x, s.y])
                     .map(|p| scene.limits.map_or(p, |l| l.clamp(p)))
                     .collect()
             })
@@ -286,6 +308,7 @@ impl ThreeDSource {
         let item_pending = self.item_pending.clone();
         let cb = egui_glow::CallbackFn::new(move |_info, painter| {
             let gl = painter.gl();
+            cleanup::free(gl);
             let Ok(mut g) = gpu.lock() else { return };
             if g.stage.is_none() && g.failed.is_none() {
                 upload(gl, &mut g, &scene);

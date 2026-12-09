@@ -129,8 +129,9 @@ pub fn follow<'a>(frames: impl IntoIterator<Item = &'a [[f32; 2]]>) -> Option<Bo
     })
 }
 
-/// The smallest box [`follow`] frames, and the margin around the fighters (world units).
-pub const FOLLOW_MIN: Vec3 = Vec3::new(60.0, 34.0, 20.0);
+/// The smallest box [`follow`] frames (the 2D view's smallest follow view), and the margin around
+/// the fighters (world units).
+pub const FOLLOW_MIN: Vec3 = Vec3::new(140.0, 80.0, 20.0);
 pub const FOLLOW_MARGIN: Vec3 = Vec3::new(12.0, 8.0, 10.0);
 
 /// A camera turning around a target. Melee's world is y up, and its stages face +z.

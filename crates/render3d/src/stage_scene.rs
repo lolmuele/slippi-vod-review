@@ -20,7 +20,7 @@ use crate::hsd::aobj::{AObj, jtrack};
 use crate::hsd::archive::Result;
 use crate::hsd::scene::{JointTree, Spline};
 use crate::material::{Lighting, TexTable, animate, tex_table, visibility};
-use crate::model::{PreparedModel, Textures, WorldMesh};
+use crate::model::{Material, PreparedModel, Textures, WorldMesh};
 use crate::pose::{pose, srt_matrix};
 use crate::stage::StageFile;
 use glam::{Mat4, Vec3};
@@ -165,12 +165,30 @@ impl StageScene {
                     let tables = ps.tables.get(&(*j, *k)).map_or(&[][..], Vec::as_slice);
                     m.material = animate(&m.material, ma, tables, t, true);
                 }
+                fill_placeholder(&mut m.material);
                 out.visible.push(!hidden.get(m.joint).copied().unwrap_or(false));
                 out.group.push(g);
                 out.meshes.push(m);
             }
         }
         out
+    }
+}
+
+/// Pure magenta: the colour a stage file leaves where the stage's own code fills one in at run
+/// time (Final Destination's trims). melee-3d-viewer's `skeleton.ts` notes the same (MIT).
+const PLACEHOLDER: [f32; 3] = [1.0, 0.0, 1.0];
+
+/// What we draw a placeholder colour as: a pale violet of our own choosing, close to the stage's
+/// look (the real colours come from game code that isn't ported; see plan.md's decision log).
+const PLACEHOLDER_FILL: [f32; 3] = [0.82, 0.78, 1.0];
+
+/// Replace a placeholder diffuse/ambient colour with [`PLACEHOLDER_FILL`].
+fn fill_placeholder(m: &mut Material) {
+    for c in [&mut m.diffuse, &mut m.ambient] {
+        if c[..3] == PLACEHOLDER {
+            c[..3].copy_from_slice(&PLACEHOLDER_FILL);
+        }
     }
 }
 
@@ -363,6 +381,15 @@ mod tests {
             seg,
             poly: Vec::new(),
         }
+    }
+
+    #[test]
+    fn placeholder_colours_are_filled() {
+        let mut m = Material::plain();
+        m.diffuse = [1.0, 0.0, 1.0, 1.0];
+        fill_placeholder(&mut m);
+        assert_eq!(m.diffuse, [0.82, 0.78, 1.0, 1.0]);
+        assert_eq!(m.ambient, Material::plain().ambient);
     }
 
     #[test]
