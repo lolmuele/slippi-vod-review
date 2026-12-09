@@ -352,6 +352,8 @@ pub struct FighterAssets {
     /// The full-health shield size ([`FighterData::shield_size`]; [`DEFAULT_SHIELD_SIZE`] when
     /// the file doesn't say).
     pub shield_size: f32,
+    /// Throwing and being thrown ([`crate::thrown`]); empty without `PlCo.dat` or the tables.
+    pub throws: crate::thrown::Throws,
 }
 
 /// The shield size used when a data file has none (about the cast's middle; our own number).
@@ -449,18 +451,26 @@ impl FighterAssets {
                 tables.push(ActionTable::parse(&pp.archive, pp.root()).unwrap_or_default());
             }
         }
+        let sources: Vec<Source> = tables
+            .iter()
+            .enumerate()
+            .map(|(i, table)| Source {
+                table,
+                first: if i == 0 { 0 } else { own },
+                count: if i == 0 { own } else { anims.animations.len() - own },
+            })
+            .collect();
         let actions = motion.map_or_else(ActionMap::default, |m| {
-            let sources: Vec<Source> = tables
-                .iter()
-                .enumerate()
-                .map(|(i, table)| Source {
-                    table,
-                    first: if i == 0 { 0 } else { own },
-                    count: if i == 0 { own } else { anims.animations.len() - own },
-                })
-                .collect();
             ActionMap::build(code, m, &anims.animations, &sources)
         });
+        let parts = crate::thrown::PartMap::load(files, code).ok().flatten();
+        let throws = match motion {
+            Some(m) => crate::thrown::Throws::build(code, parts, m, &anims.animations, &sources),
+            None => crate::thrown::Throws {
+                parts,
+                victim: Vec::new(),
+            },
+        };
         if anims.animations.is_empty() {
             return Err(LoadError::Damaged {
                 file: aj_name,
@@ -488,6 +498,7 @@ impl FighterAssets {
             scale,
             costume,
             shield_size,
+            throws,
         })
     }
 
