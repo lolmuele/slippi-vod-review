@@ -87,6 +87,15 @@ It is written so that independent agents can each pick up one step, finish it, a
 | 7.3 | Take-over stage B: patched playback Dolphin (optional) | 7.2 | todo |
 | 8.1 | Packaging: Linux AppImage + Windows installer | 0.1 | todo |
 | 8.2 | Release workflow + first-run setup wizard | 8.1, 6.1 | todo |
+| R4  | Research: mistake taxonomy, signals and labelled ground truth (execution vs decision) | 5.1 | todo |
+| 9.1 | Execution checks (L-cancel, tech, wavedash, ledgedash timing …) | 5.1 | todo |
+| 9.2 | Why was this punished? (execution / decision / outplayed) | R4, 9.1, 9.3, 9.4 (soft) | todo |
+| 9.3 | Frame data (startup, IASA, landing lag; safety on shield) | R4 | todo |
+| 9.4 | Habits and predictability (+ "punished habit" events) | 5.1 | todo |
+| 9.5 | Neutral and stage control | 5.1 | todo |
+| 9.6 | Punish quality and DI | 5.1, 9.3 (soft) | todo |
+| 9.7 | Analysis tracks in the viewer + coach confirm/override | 9.2, 5.2, 5.3 | todo |
+| 9.8 | Student report across replays | 9.2, 9.4, 9.6 | todo |
 | F.x | Future work (see §11) | — | later |
 
 **Parallel lanes once 0.x is done** (each lane can have its own agent):
@@ -95,6 +104,7 @@ It is written so that independent agents can each pick up one step, finish it, a
 Lane A  Library   : 0.4 → 1.1 → 1.2 → 1.3 → 1.4
 Lane B  Viewer    : 2.1 → 2.3 → 2.6        (2.2, 2.4 and 2.5 in parallel with 2.3)
 Lane C  Analysis  : 5.0 → 5.1 → 5.2 → 5.3
+Lane G  Deeper    : R4 → 9.3 → 9.2 → 9.7 → 9.8   (9.1, 9.4, 9.5, 9.6 in parallel after 5.1)
 Lane D  Dolphin   : R1 → 6.1 → 6.2 → 6.3 → 6.4   (6.5 after 6.2)
 Lane E  Take-over : R3 → 7.1 → 7.2 → 7.3
 Lane F  Annotate  : 3.1 → 3.2 → 3.3 → 3.4 → 3.5 → 4.1 → 4.2   (starts once 2.3/2.5 land)
@@ -117,6 +127,7 @@ student. Speed and control during a live call matter more than anything else.
 | 4 | **Take over** any player's position to show other options | R3, 7.x |
 | 5 | Toggleable **game events** in the timeline (stock taken, long punish, edgeguard, …) | 5.x |
 | 6 | Runs on **Linux and Windows** | 0.1, 8.x |
+| 7 | (after v1) **Why** a player got punished: execution vs decision mistakes, habits, punish quality, DI; the coach confirms each verdict | R4, 9.x |
 | — | Single user for now, but **don't block portable session files** later (sharing with students) | 4.1, 4.2, F.1 |
 
 **Non-goals for v1:** online/multi-user collaboration, macOS builds (nothing should prevent them,
@@ -212,6 +223,7 @@ but they aren't tested), live spectating of games in progress.
 | 2026-12-09 | **Punish vs long punish are exclusive**: each conversion (from 5.0, so 1v1 only) is either a `long-punish` (≥ N moves or ≥ X %), a `punish` (≥ 2 moves or a kill) or neither; every conversion also gives one opening event (`neutral-win` / `counter-hit` / one `trade` per pair) | A conversion shows up once on the timeline; single pokes would drown the punish track but are exactly what openings count |
 | 2026-12-09 | **Who took a stock**: the opponent who last damaged the player, unless the player was *safe* after that hit (standing, on the ledge or the respawn platform, not in hitstun, teching or lying after a missed tech): then it's a self-destruct, except when an opponent hung on the ledge in the last second (ledgehog → that opponent). A shield break counts as the breaker's hit | Matches slippi-js's conversions on the checked case (a missed tech at the edge, slide off, die = the hitter's kill); intentional run-offs and Rollouts off the stage come out as self-destructs |
 | 2026-12-09 | **Edgeguard** = an offstage span (in the air past a ledge or > 10 units below the stage, until standing, holding the ledge or dying) in which the target used their double jump or a recovery move (special fall or a character-specific state) and an opponent hit them, or held the ledge as they died; success = died. Ledge x of the 6 legal stages is duplicated in `svr-analysis` (`events/geometry.rs`) from the 2D renderer's measurements; other stages get no edgeguards or recoveries | The spec's conditions with a concrete "offstage"; a hit that only launched them (onstage) isn't an edgeguard. The analysis crate can't depend on the app |
+| 2026-12-09 | **Deeper analysis (milestone 9) is explainable and coach-confirmed**: every verdict (execution / decision / outplayed / trade / unclear) carries its frames, inputs and a sentence of evidence; rules before any learned model; the coach confirms or overrides and that is saved in the session. R4 labels real openings with the owner first | A wrong verdict shown as fact in a live lesson does more harm than none; the ground truth tells us which classes the replay data can really separate |
 
 ---
 
@@ -974,8 +986,149 @@ Goal: at frame N of a replay, hand control of port X to a real controller with t
   `lyon` and cached per frame; falls back to v1 shapes. See [R2](docs/research/R2-2d-renderer-assets.md) option 2.
 - **F.4 Doubles support** in the renderer and event detectors.
 - **F.5 Student profiles:** connect code → saved filter, list of past sessions, recurring notes.
-- **F.6 Stats across many replays** for one student (e.g. ledge option habits, tech direction tendencies).
+- **F.6 Stats across many replays** for one student: now step 9.8 (with 9.4's habits).
 - **F.7 macOS build.**
+
+---
+
+## 12. Milestone 9 — Deeper analysis (after v1)
+
+5.1 says *what* happened. This milestone says **why**, so a coach can go straight to the moments that matter:
+for every time a player got punished, was it an **execution mistake** (they chose a fine option and failed to
+perform it), a **decision mistake** (they performed a bad option cleanly), or were they simply **outplayed**?
+On top of that: habits the opponent exploited, punish quality, and DI.
+
+Ground rules for every step here:
+- **Explainable, not magic.** Every verdict carries its evidence: the frames, the inputs, and one sentence
+  ("Missed L-cancel on fair: L pressed 9 frames before landing (window is 7) → shield-grabbed"). Rules first; a learned
+  model only if R4 shows the rules can't get there, and then still with evidence.
+- **The coach has the last word.** Verdicts are suggestions: the coach confirms or overrides each one (9.7), and the
+  override is saved in the session.
+- **Confidence, not certainty.** A verdict without enough evidence is `unclear`, never a guess dressed up as a fact.
+- Pure logic in `crates/analysis` (tested like 5.0/5.1); the UI only shows results. Time stays in frames.
+
+### R4 Research: mistake taxonomy, signals and ground truth
+- **Touches:** `docs/research/R4-mistakes.md`, a labelled set under `test/fixtures/` (only replays the owner supplies, anonymized)
+- **Do:**
+  - [ ] With the owner (the coach), label ~100 openings from real games: *execution* / *decision* / *outplayed* /
+        *trade* / *unclear*, with a subcategory and the frame where the mistake happened. This is the ground truth
+        9.2 is measured against.
+  - [ ] For each subcategory, list the signals in the replay that tell it apart: action states and their ages,
+        pre-frame inputs (buttons, triggers, sticks), L-cancel flag, hitlag, positions, shield health, the opponent's
+        state on the same frames.
+  - [ ] Frame data source for 9.3 (startup, active frames, IASA, landing lag, auto-cancel windows): read from the
+        user's own ISO at runtime (the move scripts in `Pl*.dat`, as 6.6 reads models), or a published table. Check licences;
+        never commit data taken from the ISO.
+  - [ ] Recommend which subcategories 9.2 can tell apart reliably (target: ≥ 80 % agreement with the labels), which
+        need the coach, and whether rules suffice.
+- **Done when:** the report gives a taxonomy with measurable signals for each class and the labelled set is committed.
+
+### 9.1 Execution checks (input-level technique analysis)
+- **Touches:** `crates/analysis/src/execution/`
+- **Do:** per player, every attempt at a technique with **how far it was from working**, in frames:
+  - [ ] **L-cancel:** trigger press relative to landing (early / late by N frames), or no attempt.
+  - [ ] **Tech:** missed techs split into *no input*, *too early* (pressed > 20 frames before landing: the 40-frame
+        lockout), *too late*; successful techs with the timing.
+  - [ ] **Wavedash / waveland:** jumpsquat frames before the air dodge, angle, distance; a mistimed one (air dodge
+        in the air, or a jump) counted as a miss.
+  - [ ] **Ledgedash:** frames from letting go to the jump and the air dodge; GALINT (invincible frames left on landing);
+        failures (regrab, fall, got up instead).
+  - [ ] **Shield drop, JC grab, dash back, edge cancel, short hop vs full hop:** the attempt and whether the
+        intended outcome came out (e.g. up-smash out of jumpsquat when the inputs show a grab press = failed JC grab).
+  - [ ] **Accidental actions:** a roll or spot-dodge right after shield is pressed with the stick tilted, a side-B or
+        air dodge offstage that leads to a self-destruct, a missed ledge snap.
+  - [ ] Each check is its own module with a doc comment saying exactly what counts as an attempt and a miss.
+- **Done when:** each check has hand-built tests plus fixture frames checked by hand, and per-player success rates for
+  a game match a manual count on two fixtures.
+
+### 9.2 Why was this punished? (opening attribution)
+- **Touches:** `crates/analysis/src/attribution/`, `crates/core/src/types.rs` (additive)
+- **Do:**
+  - [ ] For every conversion (and every stock lost), look back from its first hit over a window (default 30 frames,
+        a setting) at the punished player: what were they doing, and did they do it cleanly?
+  - [ ] **Execution:** punished in the lag of a failed technique from 9.1 (missed L-cancel landing lag, tech lockout,
+        failed wavedash, failed ledgedash, accidental roll), or a self-destruct caused by an input error.
+  - [ ] **Decision:** the action was executed cleanly but was the wrong one:
+        a **whiffed** move punished in its end lag; a move **unsafe on shield** (hit shield, then punished before
+        they could act, from 9.3's frame data); a **committal option read** (roll, spot dodge, get-up attack,
+        ledge option, tech direction) that the opponent waited for; **ran into** an active hitbox
+        (dashing/jumping into it); **held shield** until it was poked or broken; **burned the double jump** or
+        recovered on a predictable route offstage.
+  - [ ] **Outplayed:** no mistake found on their side (e.g. hit during a safe action by a well-timed move, or a
+        mix-up they had covered at the time). **Trade:** both hit.
+  - [ ] Output: `Attribution { event, class, subcategory, mistake_frame, evidence_frames, confidence, text }`, linked to the 5.1 event.
+        Class and subcategory are strings with a registry, like 5.1's types.
+  - [ ] Measured against R4's labelled set: agreement per class in a test that prints a confusion table.
+- **Done when:** agreement with the labels meets R4's target for the classes R4 called reliable, and the others come out as `unclear` rather than wrong.
+
+### 9.3 Frame data
+- **Touches:** `crates/analysis/src/framedata/` (or where R4 says)
+- **Do:**
+  - [ ] Per character and move: startup, active frames, total length / IASA, landing lag (normal and L-cancelled),
+        auto-cancel windows, from R4's source.
+  - [ ] Derived checks: frame advantage on shield for a hit (shieldstun from the damage vs the attacker's remaining
+        lag), "could the defender have punished this?" given their fastest out-of-shield option.
+- **Done when:** spot checks against a published frame data table agree for ≥ 20 moves across 5 characters.
+
+### 9.4 Habits and predictability
+- **Touches:** `crates/analysis/src/habits/`
+- **Do:**
+  - [ ] Distributions per player of their options in repeated situations: ledge option (5.1), tech and missed-tech
+        option and direction, get-up option, out-of-shield option, first action after landing, recovery route
+        (high / low / ledge / stage, which move), response to shield pressure.
+  - [ ] A predictability score per situation (how often the most common option is chosen; entropy).
+  - [ ] **"Punished habit"**: an option chosen ≥ N times in a row (or > X % of the time) that the opponent then
+        punished, as an event type, which 9.2 uses as evidence for "committal option read".
+  - [ ] Works on one game and on a set of replays (input to 9.8).
+- **Done when:** the habit tables for two fixtures match a manual count.
+
+### 9.5 Neutral and stage control
+- **Touches:** `crates/analysis/src/neutral/`
+- **Do:**
+  - [ ] Classify each neutral exchange's opening: whiff punish, approach hit (dash-in, aerial approach), projectile,
+        ran into a move, shield-grab / out-of-shield, trade.
+  - [ ] Neutral win rate by situation: stage position (centre / near the ledge / on a platform), who was in the
+        air, after which reset.
+  - [ ] Stage control: time each player spends with centre stage vs pushed towards the ledge; how often they get
+        cornered and how they get out.
+- **Done when:** the classification of every opening in two fixtures matches a manual one.
+
+### 9.6 Punish quality and DI
+- **Touches:** `crates/analysis/src/punish_quality/`
+- **Do:**
+  - [ ] Damage per opening compared with what the same matchup, character and starting percent usually get
+        (a benchmark built from the user's library, not shipped).
+  - [ ] **Dropped punishes:** the conversion ended while the opponent was still in a bad spot (missed tech they
+        didn't follow, offstage without a jump and not edgeguarded, regrab missed).
+  - [ ] **Missed kill confirms:** the opponent was at kill percent in a situation the punisher usually kills from,
+        and they didn't.
+  - [ ] **DI:** for each hit with knockback, the DI the defender held at the end of hitlag (in / out / survival /
+        none), and whether a different DI would plausibly have saved a stock or escaped a combo (needs the
+        knockback angle: from 9.3's data, or measured from the trajectory). Mechanical (no DI) vs knowledge (wrong DI) is reported apart.
+- **Done when:** dropped punishes and DI on two fixtures match a manual review.
+
+### 9.7 Analysis in the viewer and the coach's review
+- **Touches:** `crates/app/src/viewer/timeline/tracks/analysis/`, side panel, session schema (additive)
+- **Do:**
+  - [ ] Timeline tracks for execution and decision mistakes (colour by class), with the evidence in the tooltip and
+        a jump to `mistake_frame` (not only to the hit).
+  - [ ] Show the evidence in the 2D view at the mistake frame: the input display (sticks, buttons, triggers) and
+        a note like "L pressed 9 frames early".
+  - [ ] Confirm / reclassify / dismiss each verdict; overrides are saved in the session file and used before the
+        detector's verdict next time.
+  - [ ] "Create markers for all execution mistakes of P1" and similar (like 5.3's bulk action).
+  - [ ] Per-game summary card in the side panel and the details panel (1.4): counts by class and subcategory, top
+        habits, punish quality.
+- **Done when:** a coach can go through a game's mistakes from the side panel, correct the verdicts, and the corrections survive save and reopen.
+
+### 9.8 Student report across replays
+- **Touches:** a report view (new), `crates/analysis` aggregation
+- **Do:**
+  - [ ] Pick replays (a student's connect code, a date range, a set from the browser) → aggregate 9.1–9.6: technique
+        success rates, mistakes per game by class, habit tables, punish quality, trends over time.
+  - [ ] Every number links back to the moments it counts (opens the replay at that frame).
+  - [ ] Export with the session (F.1) or as a standalone page/PDF to send to the student.
+- **Done when:** a report over 20 replays builds in the background in under 30 s and every row opens its examples.
 
 ---
 
