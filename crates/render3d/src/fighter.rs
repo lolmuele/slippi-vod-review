@@ -167,6 +167,24 @@ impl FighterData {
         (s.is_finite() && s > 0.0 && s < 100.0).then_some(s)
     }
 
+    /// The shield size from the common attributes (`SBM_CommonFighterAttributes` +0x90,
+    /// HSDLib's `ShieldSize`); `None` when absent or absurd.
+    pub fn shield_size(&self) -> Option<f32> {
+        let a = &self.archive;
+        let attrs = a.ptr(self.root).ok()??;
+        let s = a.f32(attrs.checked_add(0x90)?).ok()?;
+        (s.is_finite() && s > 0.0 && s < 1000.0).then_some(s)
+    }
+
+    /// The joint the shield sits on (`SBM_PlayerModelLookupTables` +0x11, HSDLib's `ShieldBone`;
+    /// a joint index, preorder over the model's joints); `None` when the file has no tables.
+    pub fn shield_joint(&self) -> Option<usize> {
+        let a = &self.archive;
+        let tables = a.ptr(self.root + 0x08).ok()??;
+        a.bytes(tables, 0x18).ok()?;
+        a.u8(tables + 0x11).ok().map(usize::from)
+    }
+
     /// The mesh visibility tables of costume `costume` (0 is the `Nr` model), `None` when the
     /// file has none for it.
     pub fn visibility(&self, costume: usize) -> Result<Option<Visibility>> {
@@ -277,7 +295,18 @@ pub struct FighterAssets {
     pub anims: AnimationFile,
     /// The data file's model scale (`SBM_CommonFighterAttributes` +0x8C, as HSDLib names it).
     pub scale: f32,
+    /// The costume index the model file was picked by (see [`crate::costume`]).
+    pub costume: u8,
+    /// The joint the shield sits on ([`FighterData::shield_joint`]); `None` when the file
+    /// doesn't say or names a joint the model doesn't have (Kirby).
+    pub shield_joint: Option<usize>,
+    /// The full-health shield size ([`FighterData::shield_size`]; [`DEFAULT_SHIELD_SIZE`] when
+    /// the file doesn't say).
+    pub shield_size: f32,
 }
+
+/// The shield size used when a data file has none (about the cast's middle; our own number).
+pub const DEFAULT_SHIELD_SIZE: f32 = 14.0;
 
 /// How a fighter was posed for one frame.
 #[derive(Clone, Debug)]
@@ -287,13 +316,25 @@ pub struct Posed {
     pub animation: Option<(String, f32)>,
     /// False when the action state had no animation and a fallback was used.
     pub matched: bool,
+    /// Every joint's world matrix in this pose (preorder, as [`crate::pose::pose`] gives them).
+    pub joints: Vec<Mat4>,
 }
 
 impl FighterAssets {
     /// Load `PlXxNr.dat`, `PlXx.dat` and `PlXxAJ.dat` for file code `code` (Nana also takes
     /// Popo's animations, after her own).
     pub fn load(files: &mut GameFiles, code: &str) -> std::result::Result<FighterAssets, LoadError> {
-        let model_name = format!("Pl{code}Nr.dat");
+        FighterAssets::load_costume(files, code, 0)
+    }
+
+    /// [`FighterAssets::load`] in costume `costume` (the replay's costume index): the model from
+    /// that costume's file ([`crate::costume::model_file`]) with that costume's mesh visibility.
+    pub fn load_costume(
+        files: &mut GameFiles,
+        code: &str,
+        costume: u8,
+    ) -> std::result::Result<FighterAssets, LoadError> {
+        let model_name = crate::costume::model_file(code, costume);
         let data_name = format!("Pl{code}.dat");
         let aj_name = format!("Pl{code}AJ.dat");
         let model = FighterModel::load(files, &model_name)?;
@@ -302,12 +343,17 @@ impl FighterAssets {
             let file = file.to_owned();
             move |source| LoadError::Damaged { file, source }
         };
-        let hidden = data
-            .visibility(0)
+        let visibility = match data
+            .visibility(usize::from(costume))
             .map_err(damaged(&data_name))?
-            .map(|v| v.hidden())
-            .unwrap_or_default();
+        {
+            Some(v) => Some(v),
+            None => data.visibility(0).map_err(damaged(&data_name))?,
+        };
+        let hidden = visibility.map(|v| v.hidden()).unwrap_or_default();
         let scale = data.model_scale().unwrap_or(1.0);
+        let shield_joint = data.shield_joint().filter(|&j| j < model.tree.joints.len());
+        let shield_size = data.shield_size().unwrap_or(DEFAULT_SHIELD_SIZE);
         let aj = files.read(&aj_name).map_err(|e| LoadError::read(&aj_name, e))?;
         let mut anims = AnimationFile::parse(&aj);
         if code == NANA {
@@ -335,6 +381,9 @@ impl FighterAssets {
             textures,
             anims,
             scale,
+            costume,
+            shield_joint,
+            shield_size,
         })
     }
 
@@ -358,19 +407,23 @@ impl FighterAssets {
                 // past the end: loop (wait, run and other looping states keep counting)
                 let f = if len > 0.0 && f > len { f % len } else { f };
                 let srt = a.tree.pose(&self.model.tree, f);
+                let joints = pose(&self.model.tree, &srt, place);
                 Posed {
-                    meshes: self.model.posed(&self.prepared, &srt, place),
+                    meshes: self.prepared.pose(&self.model.tree, &joints),
                     animation: Some((a.name.clone(), f)),
                     matched: matched.is_some(),
+                    joints,
                 }
             }
-            None => Posed {
-                meshes: self
-                    .prepared
-                    .pose(&self.model.tree, &bind_pose(&self.model.tree, place)),
-                animation: None,
-                matched: false,
-            },
+            None => {
+                let joints = bind_pose(&self.model.tree, place);
+                Posed {
+                    meshes: self.prepared.pose(&self.model.tree, &joints),
+                    animation: None,
+                    matched: false,
+                    joints,
+                }
+            }
         }
     }
 }
@@ -424,7 +477,21 @@ mod tests {
         // something else pointed at right after the low-detail array, so it is one table long
         let after = b.alloc(4);
         b.put_ptr(root + 0x0c, after);
+        // common attributes: model scale 0.9, shield size 13.5; shield bone 7
+        let attrs = b.alloc(0x100);
+        b.put_ptr(root, attrs);
+        b.put_f32(attrs + 0x8c, 0.9);
+        b.put_f32(attrs + 0x90, 13.5);
+        b.put_bytes(tables + 0x11, &[7]);
         b
+    }
+
+    #[test]
+    fn reads_shield_fields_as_hsdlib_names_them() {
+        let d = FighterData::parse(&data_file().build()).unwrap();
+        assert_eq!(d.model_scale(), Some(0.9));
+        assert_eq!(d.shield_size(), Some(13.5));
+        assert_eq!(d.shield_joint(), Some(7));
     }
 
     #[test]
@@ -460,6 +527,9 @@ mod tests {
                         v.hidden();
                     }
                 }
+                d.model_scale();
+                d.shield_size();
+                d.shield_joint();
             }
         });
     }
@@ -517,6 +587,39 @@ mod tests {
             );
             let p = f.pose(400, 5.0, true, Mat4::IDENTITY);
             assert!(!p.matched);
+        }
+    }
+
+    /// Every character loads in every costume, with a shield joint and size; skipped (passes)
+    /// without `SVR_MELEE_ISO`.
+    #[test]
+    fn every_costume_loads_when_available() {
+        let Some(mut files) = GameFiles::from_env() else {
+            eprintln!("SVR_MELEE_ISO not set: skipped");
+            return;
+        };
+        let codes = (0..26).filter_map(character_code).chain([NANA]);
+        for code in codes {
+            let n = crate::costume::costumes(code).len();
+            for c in 0..n as u8 {
+                let f = FighterAssets::load_costume(&mut files, code, c).unwrap();
+                assert_eq!(f.costume, c);
+                let p = f.pose(14, 0.0, false, Mat4::IDENTITY);
+                assert_eq!(p.joints.len(), f.model.tree.joints.len());
+                let size = f.shield_size;
+                // Kirby's table names joint 57 of a 46-joint model: no shield joint for him
+                let Some(joint) = f.shield_joint else {
+                    eprintln!("{code}: no shield joint in range, size {size}");
+                    continue;
+                };
+                if c == 0 {
+                    let at = p.joints[joint].w_axis;
+                    eprintln!(
+                        "{code}: {n} costumes, scale {}, shield joint {joint} size {size} at ({:.1}, {:.1})",
+                        f.scale, at.x, at.y
+                    );
+                }
+            }
         }
     }
 }

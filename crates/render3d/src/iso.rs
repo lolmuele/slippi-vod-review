@@ -337,6 +337,14 @@ pub enum GameFiles {
     Dir(PathBuf),
 }
 
+/// The path in `SVR_MELEE_ISO`; `None` when it is unset or empty (an empty value means unset, as
+/// `SVR_MELEE_ISO= cargo test` gives it).
+pub fn env_iso() -> Option<PathBuf> {
+    std::env::var_os("SVR_MELEE_ISO")
+        .filter(|p| !p.is_empty())
+        .map(PathBuf::from)
+}
+
 impl GameFiles {
     /// Open a Melee NTSC 1.02 disc image (checked).
     pub fn open_iso(path: &Path) -> Result<Self, IsoError> {
@@ -366,10 +374,10 @@ impl GameFiles {
     }
 
     /// The disc image named by `SVR_MELEE_ISO`, for tests and dev tools that need real game files.
-    /// `None` when it is unset or not Melee 1.02 (with the reason on stderr).
+    /// `None` when it is unset, empty or not Melee 1.02 (with the reason on stderr).
     pub fn from_env() -> Option<Self> {
-        let path = std::env::var_os("SVR_MELEE_ISO")?;
-        match GameFiles::open_iso(Path::new(&path)) {
+        let path = env_iso()?;
+        match GameFiles::open_iso(&path) {
             Ok(g) => Some(g),
             Err(e) => {
                 eprintln!("SVR_MELEE_ISO: {e}");
@@ -551,11 +559,11 @@ pub(crate) mod tests {
     /// Real disc, when `SVR_MELEE_ISO` points at one: list it and read a stage file. Logs counts only.
     #[test]
     fn real_iso_when_available() {
-        let Some(path) = std::env::var_os("SVR_MELEE_ISO") else {
+        let Some(path) = env_iso() else {
             eprintln!("SVR_MELEE_ISO not set: skipped");
             return;
         };
-        let mut disc = Disc::open(Path::new(&path)).unwrap();
+        let mut disc = Disc::open(&path).unwrap();
         disc.require_melee_102().unwrap();
         let griz = disc.read_path("GrIz.dat").unwrap();
         eprintln!(

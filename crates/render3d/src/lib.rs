@@ -11,6 +11,7 @@
 pub mod actions;
 pub mod anim;
 pub mod camera;
+pub mod costume;
 pub mod iso;
 
 pub mod fighter;

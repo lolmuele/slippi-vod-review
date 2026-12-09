@@ -298,9 +298,9 @@ fn message(painter: &Painter, rect: Rect, text: &str, color: Color32) {
 /// uses), else `SVR_MELEE_ISO`.
 pub fn iso_path(setting: Option<&Path>) -> Option<PathBuf> {
     setting
-        .map(Path::to_path_buf)
-        .or_else(|| std::env::var_os("SVR_MELEE_ISO").map(PathBuf::from))
         .filter(|p| !p.as_os_str().is_empty())
+        .map(Path::to_path_buf)
+        .or_else(svr_render3d::iso::env_iso)
 }
 
 #[cfg(test)]
@@ -327,7 +327,7 @@ mod tests {
     /// The whole scene of a fixture from `SVR_MELEE_ISO`; skipped (passes) without it.
     #[test]
     fn loads_a_fixture_scene_when_available() {
-        let Some(iso) = std::env::var_os("SVR_MELEE_ISO") else {
+        let Some(iso) = svr_render3d::iso::env_iso() else {
             eprintln!("SVR_MELEE_ISO not set: skipped");
             return;
         };
