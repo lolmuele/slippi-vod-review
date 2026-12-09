@@ -1,0 +1,20 @@
+Issues found while using the app
+================================
+
+Write anything you notice here: bugs, things that feel wrong, small wishes. Agents fix them in
+the last step of plan.md (I.1).
+
+How to add one (only the first line is needed):
+- Start it with a line beginning with "- ".
+- It helps to add, on the lines under it: what you did, what happened, what you expected, the
+  replay's file name and the frame or time, and Linux or Windows.
+
+For agents: don't reword or delete the owner's text. To take an issue, add
+"[taken: step/I.1-<name>]" at the end of its first line in your claim commit; once it's merged,
+change that to "[fixed in #<PR>]". A question for the owner goes on an indented line under the
+issue starting with "?"; leave the issue open until they answer.
+
+
+Open issues
+-----------
+
