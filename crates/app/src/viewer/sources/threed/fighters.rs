@@ -9,6 +9,7 @@ use glam::{Mat4, Vec3};
 use svr_core::Frame;
 use svr_render3d::fighter::{FighterAssets, NANA, character_code};
 use svr_render3d::iso::GameFiles;
+use svr_render3d::material::Lighting;
 use svr_render3d::model::WorldMesh;
 use svr_render3d::shapes::{placed, platform, sphere};
 use svr_render3d::status::{Status, port_rgb, shade_tint};
@@ -196,12 +197,18 @@ impl FighterGpu {
         let (bubble, disc) = (sphere(12, 20), platform(24));
         for f in fighters {
             let m = f.assets.pose(14, 0.0, false, Mat4::IDENTITY).meshes;
-            g.bodies
-                .push(StageRenderer::new(gl, &m, &f.assets.textures.images)?);
+            let mut body = StageRenderer::new(gl, &m, &f.assets.textures.images)?;
+            body.set_lighting(0, Lighting::default());
+            g.bodies.push(body);
             g.shields.push(StageRenderer::new(gl, [&bubble], &[])?);
             g.platforms.push(StageRenderer::new(gl, [&disc], &[])?);
         }
         Ok(g)
+    }
+
+    /// Hand over every renderer (to delete them; see `cleanup`).
+    pub fn into_renderers(self) -> impl Iterator<Item = StageRenderer> {
+        self.bodies.into_iter().chain(self.shields).chain(self.platforms)
     }
 
     /// Take the new looks, if any, then draw: platforms and bodies, then the see-through

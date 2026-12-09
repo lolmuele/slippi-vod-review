@@ -13,6 +13,7 @@ pub mod anim;
 pub mod camera;
 pub mod costume;
 pub mod iso;
+pub mod material;
 pub mod motion;
 
 pub mod fighter;
@@ -22,6 +23,7 @@ pub mod model;
 pub mod pose;
 pub mod shapes;
 pub mod stage;
+pub mod stage_scene;
 pub mod status;
 
 pub mod animjoint;

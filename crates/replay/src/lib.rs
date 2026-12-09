@@ -15,6 +15,7 @@
 
 pub mod items;
 mod scan;
+pub mod stage_events;
 
 pub use peppi;
 pub use scan::PortEnd;

@@ -39,6 +39,18 @@ and shield bone (SBM_PlayerModelLookupTables +0x11, ShieldBone) are HSDLib's; th
 hurtbox state, hitlag frames, shield health, costume index and team shade are the Slippi replay
 spec's public fields. Shield bubbles, tints, blinking, shake, the respawn platform and the team
 shade tint are our own drawing.
+Stages (src/stage.rs, src/stage_scene.rs, src/material.rs, src/hsd/aobj.rs, src/hsd/light.rs,
+gl/src/shader.rs): the stage file's layout is HSDLib's SBM_Map_Head, SBM_Map_GOBJ,
+SBM_GeneralPoint(s) and SBM_GroundParam; joint and material animation (HSD_AnimJoint,
+HSD_MatAnimJoint, HSD_MatAnim, HSD_TexAnim, HSD_AOBJ) and lights and fog (HSD_Light, HSD_FogDesc)
+are read as HSDLib describes them and applied as its viewer does (LiveMaterial, LiveTObj,
+MatAnimManager); the GLSL condenses HSDLib's viewer shaders (HSDRawViewer/Shader/gx.vert, gx.frag,
+gx_material.frag, gx_lightmap.frag, gx_alpha_test.frag, gx_uv.frag) and their setup in
+RenderJObj.cs. From melee-3d-viewer: the AObj/AnimJoint loading and track meanings (hsd.ts
+loadAObj, loadAnimJoint) and how a PATH track places a joint and how material tracks are applied
+(skeleton.ts). Splines are evaluated with the standard linear, Bezier, B-spline and cardinal
+formulas, not melee-3d-viewer's spline code. melee-3d-viewer's stage logic (gr/*.ts, the STAGES
+table) and texp.ts are not used.
 Those projects' notices follow. The rest of this
 repository is GPL-3.0-or-later; the ported code is used under the MIT licences below.
 

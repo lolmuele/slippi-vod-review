@@ -103,7 +103,7 @@ pub struct Tlut {
 }
 
 /// `HSD_TObjTevDesc`: a texture's own TEV stage.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct TevDesc {
     pub color_op: u8,
     pub alpha_op: u8,

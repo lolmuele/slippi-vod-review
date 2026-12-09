@@ -4,7 +4,11 @@
 //! scroll to zoom.
 //!
 //! `SVR_MELEE_ISO=<image.iso> cargo run -p svr-render3d-gl --example stage_view -- [GrIz.dat]
-//!  [--model] [--all-meshes] [--anim <name>] [--parts 1,2,3] [--yaw <radians>] [--screenshot <out.ppm>]`
+//!  [--model] [--all-meshes] [--anim <name>] [--parts 1,2,3] [--yaw <radians>] [--frame <n>]
+//!  [--screenshot <out.ppm>]`
+//!
+//! `--frame` draws a stage as `StageScene` poses it at that replay frame (animations, materials,
+//! lights and fog), not in its bind pose.
 //!
 //! A model shows the meshes its data file (`PlFx.dat` for `PlFxNr.dat`) shows by default;
 //! `--all-meshes` draws every one. `--anim Wait1` plays that animation from the fighter's
@@ -27,6 +31,7 @@ use svr_render3d::iso::GameFiles;
 use svr_render3d::model::PreparedModel;
 use svr_render3d::model::{Textures, WorldMesh};
 use svr_render3d::stage::StageFile;
+use svr_render3d::stage_scene::{StageEvents, StageScene};
 use svr_render3d_gl::{Frame, StageRenderer};
 
 struct Args {
@@ -38,6 +43,7 @@ struct Args {
     yaw: f32,
     screenshot: Option<PathBuf>,
     delay_ms: u64,
+    frame: Option<i32>,
 }
 
 fn parse_args() -> Result<Args, String> {
@@ -50,6 +56,7 @@ fn parse_args() -> Result<Args, String> {
         yaw: 0.0,
         screenshot: None,
         delay_ms: 800,
+        frame: None,
     };
     let mut it = std::env::args().skip(1);
     while let Some(x) = it.next() {
@@ -79,6 +86,13 @@ fn parse_args() -> Result<Args, String> {
                     .next()
                     .and_then(|v| v.parse().ok())
                     .ok_or("--delay needs milliseconds")?
+            }
+            "--frame" => {
+                a.frame = Some(
+                    it.next()
+                        .and_then(|v| v.parse().ok())
+                        .ok_or("--frame needs a frame index")?,
+                )
             }
             "--screenshot" => a.screenshot = Some(it.next().ok_or("--screenshot needs a path")?.into()),
             f if !f.starts_with("--") => a.file = f.to_owned(),
@@ -235,7 +249,22 @@ fn main() -> ExitCode {
         return ExitCode::FAILURE;
     };
     let mut animated = None;
-    let loaded = if args.model {
+    let mut posed = None;
+    let loaded = if let (Some(frame), false) = (args.frame, args.model) {
+        StageFile::load(&mut files, &args.file)
+            .map_err(|e| e.to_string())
+            .and_then(|s| StageScene::new(s).map_err(|e| e.to_string()))
+            .map(|scene| {
+                let p = scene.pose(frame, &StageEvents::default());
+                let meshes = p.meshes.iter().cloned().map(|m| (0, m)).collect();
+                let mut visible = p.visible.clone();
+                for (v, g) in visible.iter_mut().zip(&p.group) {
+                    *v &= args.parts.as_ref().is_none_or(|ps| ps.contains(g));
+                }
+                posed = Some((visible, p.group.clone(), scene.lighting.clone()));
+                (meshes, scene.textures)
+            })
+    } else if args.model {
         // the meshes shown by default, from the fighter's data file (`PlFxNr.dat` -> `PlFx.dat`)
         let hidden = match args.file.get(..4).map(|f| format!("{f}.dat")) {
             Some(data) if !args.all_meshes => match FighterData::load(&mut files, &data)
@@ -312,7 +341,7 @@ fn main() -> ExitCode {
     let (meshes, textures): (Vec<WorldMesh>, Textures) = match loaded {
         Ok((m, t)) => (
             m.into_iter()
-                .filter(|(p, _)| args.parts.as_ref().is_none_or(|ps| ps.contains(p)))
+                .filter(|(p, _)| posed.is_some() || args.parts.as_ref().is_none_or(|ps| ps.contains(p)))
                 .map(|(_, m)| m)
                 .collect(),
             t,
@@ -357,7 +386,14 @@ fn main() -> ExitCode {
         options,
         Box::new(move |cc| {
             let gl = cc.gl.as_ref().ok_or("no OpenGL context")?;
-            let r = StageRenderer::new(gl, &meshes, &textures.images)?;
+            let mut r = StageRenderer::new(gl, &meshes, &textures.images)?;
+            if let Some((visible, group, lighting)) = posed {
+                r.set_visible(&visible);
+                r.set_groups(&group);
+                for (k, l) in lighting.into_iter().enumerate() {
+                    r.set_lighting(k, l);
+                }
+            }
             println!(
                 "uploaded {} meshes, {} textures",
                 r.mesh_count(),

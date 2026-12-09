@@ -91,6 +91,12 @@ pub struct ItemGpu {
 }
 
 impl ItemGpu {
+    /// Hand over every renderer (to delete them; see `cleanup`).
+    pub fn take_renderers(&mut self) -> Vec<StageRenderer> {
+        self.drawn.clear();
+        self.pool.drain().flat_map(|(_, v)| v).collect()
+    }
+
     /// Take the newly posed items (if any) into the renderers, then draw the current ones.
     pub fn paint(
         &mut self,

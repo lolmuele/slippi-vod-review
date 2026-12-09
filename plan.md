@@ -171,6 +171,13 @@ but they aren't tested), live spectating of games in progress.
 | 2026-12-09 | 3D **status visuals are our own drawing from recorded state only**: red flash while in hitlag (spec flags), white / pale-blue blinking every other two frames while invulnerable / intangible (hurtbox state), ±0.8 sideways shake in hitlag, a flat disc for the respawn platform (states 12–13) | The game's colour animations, shake and the angel platform model are game logic or effects; these are simple, deterministic functions of the frame |
 | 2026-12-09 | 3D **Mr. Game & Watch: outline shells hidden, costume colour on every material** (melee-3d-viewer `fighter.ts`: article slot 10's lookups; special attributes +0x4, four bytes a costume) | Without it every outline shell of every prop drew over him. melee-3d-viewer draws the shells as a coloured outline behind him; we don't draw an outline. The two offsets' comments in melee-3d-viewer name game functions: **possibly decompilation-informed** (open provenance question). His thinness factor (attributes +0x0) isn't applied |
 | 2026-12-09 | 3D **Kirby's copy hats: not drawn** | They are separate files (`PlKbCp*.dat`); which ability Kirby holds isn't in the replay, and gaining/losing one and attaching the hat is game logic (melee-3d-viewer's `kirby.ts` follows decompilation functions) |
+| 2026-12-09 | 3D **stage materials from HSDLib's viewer shaders** (MIT; `HSDRawViewer/Shader/gx*.frag`, `RenderJObj.cs` `SetupMObj`): ambient/diffuse/specular passes, per-TObj colour/alpha maps, lightmap flags and TEV, PE blending, alpha test and depth, opaque before translucent; lights and fog per stage part from the part's own light list and fog (`SBM_Map_GOBJ` +0x18/+0x1c); fighters and items use a default light | melee-3d-viewer's `texp.ts` (written from the decompilation) and its bit-exact `gx.ts`/`gxlights.ts`/`fog.ts` stay unported; HSDLib describes the same rendering model as a viewer, which is what we need |
+| 2026-12-09 | 3D **stage animation: every part plays its first AnimJoint / MatAnimJoint set, looped from the match's first frame (`-123`)** | Which set a match plays is the stage's own code (not ported). Set 0 is what the file offers first; it gives FD's colours, Battlefield's and Dream Land's backgrounds, FoD's and Yoshi's Story's motion. Exceptions only where the replay says more (FoD platforms, Whispy) |
+| 2026-12-09 | 3D **placeholder colour**: a material whose diffuse/ambient is exactly magenta `(1, 0, 1)` is drawn pale violet `(0.82, 0.78, 1.0)` | Final Destination's trims are magenta in the file and coloured by the stage's code at run time (melee-3d-viewer's `skeleton.ts` notes it); the real colour is game logic, so we pick one that fits the stage |
+| 2026-12-09 | 3D **Fountain of Dreams' platforms** are the joints right under a part's root at `x = ±47, y = -1.5`; the replay's heights (event `0x3F`, read by `svr_replay::stage_events`) set their `y`, the 2D view's start heights before the first event | Found by looking at the file; matches the 2D view's measured platform positions |
+| 2026-12-09 | 3D **Whispy**: while a replay's latest non-zero Whispy event (`0x40`) is recent, Dream Land's face and flower parts play their set of 321 frames (direction 1, left) or 319 frames (direction 2, right) once from the event's frame; the flower part rests between blows; replays without Whispy events play set 0 | The file's face part has sets of 35, 319, 33, 33, 35 and 321 frames and the flower part 319 and 321; a blow event is followed by a stop 274 frames later, close to those lengths. Which length is which direction: from screenshots (the 319 set bends the right-hand flowers and turns the mouth right on a direction-2 event) |
+| 2026-12-09 | 3D **camera limits and follow box**: the stage's camera limits and blast zones come from its general points (`map_head` +0x00, HSDLib `SBM_GeneralPoints`, point types 149–152); the follow box clamps fighters into the camera limits, ignores dead/respawning fighters (states 0–10, as the 2D follow camera) and is at least the 2D view's smallest follow view (140 × 80) | Fighters far off-stage pulled the camera to the backdrop (FoD) or far out (Pokémon Stadium); the camera itself stays our own |
+| 2026-12-09 | 3D **GL objects of a closed tab** are queued in a process-wide list on `Drop` and deleted by the next 3D paint callback (`threed/cleanup.rs`) | GL calls need the context, which only a paint callback has; anything still queued at exit goes with the context |
 
 ---
 
@@ -1596,3 +1603,30 @@ _(Append here: gotchas, deviations from the plan, things the next agent must kno
     x86_64-pc-windows-gnu` passes for `svr-render3d` (all targets) and `svr-render3d-gl` (lib); the crates that pull
     peppi (`lz4-sys`, `zstd-sys`) need a MinGW C toolchain, which this machine lacks, so the app wasn't checked for
     Windows. No `std::os::unix` outside `#[cfg(unix)]` tests; the GL shaders pick GLSL 330 core or 300 es.
+- **2026-12-09 · 6.6 stages** — Stage materials, lighting, animation, camera framing (branch `step/6.6-3d-stage`, has
+  `step/6.6-3d-port` with the anim and items work merged in).
+  - `svr_render3d::hsd::{aobj, light}`: AnimJoint / MatAnimJoint / TexAnim sets (`load_anim_joint`,
+    `load_mat_anim_joint`, `AObj::clock/values`), lights and fog; `stage.rs` reads each part's anim sets (GOBJ +0x04),
+    mat anim sets (+0x08), lights (+0x18), fog (+0x1c) and the general points (`camera_limits()`, `blast_zones()`).
+    `examples/dump_dat.rs --materials` prints every DObj's material, TObjs and TEV.
+  - `model.rs` `Material` carries everything the shader needs (colours, render mode, joint flags, PE, up to four
+    `TexUse` with transform and TEV); `material.rs` applies MatAnims and builds a part's `Lighting`; the GL crate's
+    `shader.rs` is HSDLib's viewer shaders in one program (`update_materials`, `set_groups`, `set_lighting`,
+    `set_visible` on `StageRenderer`; a renderer without lighting uses `Frame::light`).
+  - `stage_scene.rs`: `StageScene::new(file)` / `pose(frame, &StageEvents) -> StagePose` (meshes, visibility, lighting
+    group per mesh). Joint tracks incl. PATH (our own spline formulas), NODE / BRANCH; FoD platform heights and Whispy
+    blows from the replay (`svr_replay::stage_events`: events 0x3F–0x41 with `fod_height`, `whispy_at`,
+    `stadium_at`); FD's magenta placeholder trims drawn pale violet. Decisions in the log (2026-12-09 rows).
+  - App: `threed/mod.rs` poses the stage each shown frame on the UI thread (cheap) and hands it to the paint callback;
+    `threed/cleanup.rs` frees a closed tab's GL objects at the next paint. `stage_view --frame <n>` shows a stage as
+    `StageScene` poses it (used for Battlefield and Yoshi's Story, which have no fixture replay).
+  - Checked in screenshots (not in git): all six stages in `stage_view --frame 600`; FD, FoD, Pokémon Stadium and
+    Dream Land (incl. Whispy blowing both ways) in the app with the fixtures. FD's magenta is gone, FoD and Stadium
+    frame the playable area.
+  - Open: Pokémon Stadium's transformations aren't drawn (the events are read; the transformation models and which
+    parts each shows are stage code, and no fixture reaches one); Stadium's big screen and FoD's pond reflection are
+    images the game renders at run time and show as plain surfaces; FD's white corner triangles (GrNLa part 3,
+    DObj 12, constant white, coplanar with the floor) are probably also coloured or hidden by stage code; FoD's
+    foreground leaves still cover part of the view at some angles; Randall moves along its PATH spline, but its
+    position wasn't compared with the game (no Yoshi's Story replay); every part plays its first animation set,
+    so phases the game switches between (FD's and Dream Land's backgrounds) don't change.

@@ -2,7 +2,7 @@
 //! respawn platform. Made once, then moved, sized and coloured each frame with [`placed`] (the
 //! vertex count never changes, so a renderer only updates its vertices).
 
-use crate::model::{Cull, Material, WorldMesh};
+use crate::model::{Cull, Material, WorldMesh, rmode};
 use glam::{Mat4, Vec3};
 
 fn mesh(pos: Vec<f32>, nrm: Vec<f32>, indices: Vec<u32>, cull: Cull, translucent: bool) -> WorldMesh {
@@ -14,16 +14,14 @@ fn mesh(pos: Vec<f32>, nrm: Vec<f32>, indices: Vec<u32>, cull: Cull, translucent
         nrm,
         clr: vec![1.0; n * 4],
         uv: vec![0.0; n * 2],
-        texture: None,
+        uv1: vec![0.0; n * 2],
         indices,
         points: false,
         cull,
         material: Material {
-            diffuse: [1.0; 4],
             ambient: [1.0; 4],
-            alpha: 1.0,
-            render_mode: 0,
-            translucent,
+            render_mode: rmode::DIFFUSE | rmode::VERTEX | if translucent { rmode::XLU } else { 0 },
+            ..Material::plain()
         },
     }
 }
@@ -124,7 +122,7 @@ mod tests {
         let m = platform(16);
         assert!(m.indices.iter().all(|&i| (i as usize) < m.pos.len() / 3));
         assert_eq!(m.indices.len(), 16 * 9);
-        assert!(!m.material.translucent);
+        assert!(!m.material.translucent());
     }
 
     #[test]
