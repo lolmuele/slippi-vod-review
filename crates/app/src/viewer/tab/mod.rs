@@ -336,7 +336,10 @@ impl ViewerTab {
                 self.set_presenting(false); // then presentation mode
             } else if self.presenting() && self.present_command(cmd) {
                 // ← / → went to a marker
-            } else if !self.overlay.command(cmd) && !self.marker_command(cmd, &mut actions) {
+            } else if !self.overlay.command(cmd)
+                && !self.marker_command(cmd, &mut actions)
+                && !self.event_command(cmd, &mut actions)
+            {
                 actions.extend(transport::for_command(cmd));
             }
         }
@@ -352,6 +355,12 @@ impl ViewerTab {
             let add_key = keys.label(CommandId::AddMarker);
             let bind_key = keys.label(CommandId::BindDrawings);
             let names = layer_names(&self.overlay);
+            let place = self.playback.as_ref().map(|pb| events::ui::Place {
+                frame: pb.frame(),
+                first: pb.first_frame(),
+                lead_in: self.event_prefs.thresholds.event_lead_in_frames,
+            });
+            let events_id = self.id.with("events");
             side.show_collapsible(ui, &mut self.side_panel, |ui| {
                 egui::ScrollArea::vertical().show(ui, |ui| {
                     side_panel(ui, &mut self.source);
@@ -375,7 +384,15 @@ impl ViewerTab {
                     let scene = scene(self.playback.as_ref(), &self.markers, &self.marker_rt);
                     self.overlay.layers_panel(ui, keys, &scene);
                     ui.separator();
-                    event_actions = events::ui::section(ui, &mut self.events, &self.event_prefs);
+                    let markers = &self.markers;
+                    event_actions = events::ui::section(
+                        ui,
+                        events_id,
+                        &mut self.events,
+                        &self.event_prefs,
+                        place,
+                        &|f| markers.has_frame(f),
+                    );
                 });
             });
         }
@@ -439,9 +456,7 @@ impl ViewerTab {
         });
 
         for a in event_actions {
-            match a {
-                EventsAction::SaveAsDefault(list) => self.default_events_request = Some(list),
-            }
+            self.event_action(a, &mut actions);
         }
         // The section's changes show on the timeline in this same frame.
         self.update_events(&ctx);
@@ -652,6 +667,58 @@ impl ViewerTab {
             _ => return false,
         }
         true
+    }
+
+    /// `E` / `Shift+E`: watch the next / previous shown event from a little before. Returns
+    /// whether `cmd` was one of them.
+    fn event_command(&mut self, cmd: CommandId, actions: &mut Vec<TransportAction>) -> bool {
+        if !matches!(cmd, CommandId::NextEvent | CommandId::PreviousEvent) {
+            return false;
+        }
+        let Some(pb) = &self.playback else { return true };
+        let (frame, first) = (pb.frame(), pb.first_frame());
+        let lead_in = self.event_prefs.thresholds.event_lead_in_frames;
+        let to = if cmd == CommandId::NextEvent {
+            self.events.next_after(&self.event_prefs, frame, lead_in, first)
+        } else {
+            self.events
+                .previous_before(&self.event_prefs, frame, lead_in, first)
+        };
+        actions.extend(to.map(TransportAction::Seek));
+        true
+    }
+
+    /// Something asked for in the side panel's Events section.
+    fn event_action(&mut self, action: EventsAction, actions: &mut Vec<TransportAction>) {
+        let pause = self.events.pause_markers;
+        match action {
+            EventsAction::SaveAsDefault(list) => self.default_events_request = Some(list),
+            EventsAction::Watch(f) => actions.push(TransportAction::Seek(f)),
+            EventsAction::CreateMarker(e) => {
+                self.events.note = None;
+                if let Some(id) = self.markers.insert(events::marker_for(&e, pause)) {
+                    self.editing_marker = Some(id); // to rename it, or add a note
+                }
+            }
+            EventsAction::CreateMarkers(list) => {
+                let made = list
+                    .iter()
+                    .filter(|e| self.markers.insert(events::marker_for(e, pause)).is_some())
+                    .count();
+                let skipped = list.len() - made;
+                let mut note = match made {
+                    1 => "Made 1 marker".to_string(),
+                    n => format!("Made {n} markers"),
+                };
+                if skipped > 0 {
+                    note += &format!(" ({skipped} already had one on their frame)");
+                }
+                self.events.note = Some(note);
+            }
+        }
+        if self.playback.is_some() {
+            self.set_track(self.markers.track());
+        }
     }
 
     fn run(&mut self, ctx: &egui::Context, actions: Vec<TransportAction>) {
@@ -908,7 +975,12 @@ mod tests {
                 std::thread::sleep(Duration::from_millis(5));
                 h.frame(Vec::new());
             }
-            h.frame(Vec::new()); // lay out the loaded state once, so widgets have rects
+            // Lay out the loaded state, so widgets have rects. Several passes: the panels take the
+            // new timeline rows' height over a frame or two (when detection came last, one pass
+            // left the timeline where it was before the rows came, and clicks missed).
+            for _ in 0..5 {
+                h.frame(Vec::new());
+            }
             h
         }
 
@@ -1247,6 +1319,75 @@ mod tests {
             Some(vec!["punish".to_string()])
         );
         assert_eq!(h.tab.take_default_events_request(), None);
+    }
+
+    /// `E` / `Shift+E` go between the shown events, a second before each.
+    #[test]
+    fn e_keys_go_from_event_to_event() {
+        let mut h = Harness::new(fixture("ko-ps-roy-puff-v3.19.1.slp"));
+        h.tab.events.set_all(vec!["stock-taken".into()]);
+        let none = Modifiers::NONE;
+        h.frame(vec![key(egui::Key::E, none)]);
+        assert_eq!(h.frame_no(), 134 - 60);
+        h.frame(vec![key(egui::Key::E, none)]);
+        assert_eq!(h.frame_no(), 833 - 60);
+        h.frame(vec![key(egui::Key::E, Modifiers::SHIFT)]);
+        assert_eq!(h.frame_no(), 134 - 60);
+        h.frame(vec![key(egui::Key::E, Modifiers::SHIFT)]);
+        assert_eq!(h.frame_no(), 134 - 60, "nothing before the first");
+        h.tab.events.set_all(Vec::new());
+        h.frame(vec![key(egui::Key::E, none)]);
+        assert_eq!(h.frame_no(), 134 - 60, "no types shown: E does nothing");
+    }
+
+    /// The Events section's list makes markers: one (opened in the editor), or all at once.
+    #[test]
+    fn markers_from_events() {
+        let mut h = Harness::new(fixture("ko-ps-roy-puff-v3.19.1.slp"));
+        h.tab.events.set_all(vec!["stock-taken".into()]);
+        let kills: Vec<svr_core::types::GameEvent> = h
+            .tab
+            .events
+            .shown(&h.tab.event_prefs)
+            .into_iter()
+            .cloned()
+            .collect();
+        assert_eq!(kills.len(), 4);
+        let mut actions = Vec::new();
+        h.tab
+            .event_action(EventsAction::CreateMarker(kills[1].clone()), &mut actions);
+        let m = h.tab.markers.all()[0].clone();
+        assert_eq!(
+            (m.frame, m.label.as_str()),
+            (833, "Roy takes a stock from Puff (Up B, 5%)")
+        );
+        assert!(m.actions.is_empty());
+        assert_eq!(h.tab.editing_marker, Some(m.id), "opened to rename it");
+        h.tab.editing_marker = None;
+
+        h.tab.events.pause_markers = true;
+        h.tab
+            .event_action(EventsAction::CreateMarkers(kills.clone()), &mut actions);
+        assert_eq!(h.tab.markers.all().len(), 4);
+        assert_eq!(
+            h.tab.events.note.as_deref(),
+            Some("Made 3 markers (1 already had one on their frame)")
+        );
+        assert!(
+            h.tab.markers.all()[1..].iter().all(|m| !m.actions.is_empty()),
+            "they pause"
+        );
+        assert!(
+            h.tab
+                .tracks
+                .iter()
+                .any(|t| t.id == markers::TRACK_ID && t.items.len() == 4)
+        );
+        assert!(actions.is_empty());
+
+        h.tab.event_action(EventsAction::Watch(773), &mut actions);
+        assert_eq!(actions, [TransportAction::Seek(773)]);
+        assert!(h.tab.is_unsaved());
     }
 
     #[test]
