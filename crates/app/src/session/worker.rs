@@ -2,13 +2,20 @@
 //! UI never waits on the disk. Before a session is written it fills in each replay's size and
 //! SHA-256 (`svr_indexer::hash::Hasher`, cached in the library cache). It also keeps the
 //! recovery file (autosave) and the recent-sessions list, both in the app's data folder.
+//!
+//! Paths (4.2): replays in the session file's folder (or under it) are written relative to it,
+//! and resolved again when it's read. Every session opened (or recovered) has its replays
+//! checked and the moved ones relinked ([`super::relink`]).
 
+use super::relink::{self, Check, Located, Unfound};
 use crossbeam_channel::{Receiver, Sender, unbounded};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 use std::thread::JoinHandle;
 use svr_core::session::{self, SessionFile};
+use svr_core::types::ReplayRef;
 use svr_indexer::hash::Hasher;
+use uuid::Uuid;
 
 /// Sessions listed under "Recent sessions".
 pub const RECENT_LIMIT: usize = 10;
@@ -48,8 +55,23 @@ pub enum Request {
         file: SessionFile,
         remember: bool,
     },
-    /// Read a session file; answered with `Loaded` or `LoadFailed`.
+    /// Read a session file and check its replays; answered with `Loaded` or `LoadFailed`.
     Load(PathBuf),
+    /// The user picked `picked` for the first of `missing` (tab and replay); also looks for
+    /// the others next to it. Answered with `Located`.
+    Locate {
+        picked: PathBuf,
+        missing: Vec<(Uuid, ReplayRef)>,
+    },
+    /// Look for replays that weren't found again; `near` is the session file's folder, `more`
+    /// replays the library just found. Answered with `Searched`.
+    Search {
+        unfound: Vec<Unfound>,
+        near: Option<PathBuf>,
+        more: Vec<PathBuf>,
+        /// The user asked (else the library found replays that may be them).
+        by_user: bool,
+    },
     /// Write the recovery file (the open tabs, autosaved).
     WriteRecovery(Recovery),
     /// Delete the recovery file (everything was saved or deliberately thrown away).
@@ -61,7 +83,8 @@ pub enum Request {
 /// Worker → UI.
 #[derive(Debug)]
 pub enum Reply {
-    /// `file` as written: with the replays' hashes and sizes.
+    /// `file` as written: with the replays' hashes and sizes (and full paths, also where the
+    /// file has relative ones).
     Saved {
         id: u64,
         path: PathBuf,
@@ -72,16 +95,28 @@ pub enum Reply {
         path: PathBuf,
         error: String,
     },
+    /// `file` with full paths, the moved replays relinked (`check` says which, and which
+    /// weren't found).
     Loaded {
         path: PathBuf,
         file: SessionFile,
+        check: Check,
     },
     LoadFailed {
         path: PathBuf,
         error: String,
     },
-    /// Found at start: the tabs that were open when the app last stopped without saving.
-    Recovery(Recovery),
+    /// Found at start: the tabs that were open when the app last stopped without saving
+    /// (their replays checked like an opened session's).
+    Recovery {
+        recovery: Recovery,
+        check: Check,
+    },
+    Located(Located),
+    Searched {
+        check: Check,
+        by_user: bool,
+    },
     /// The recent sessions, newest first (sent at start and whenever the list changes).
     Recent(Vec<RecentSession>),
     /// Something went wrong that the user should know about (the recovery file can't be written).
@@ -183,8 +218,10 @@ fn run(paths: SessionPaths, requests: Receiver<Request>, replies: Sender<Reply>,
         wake();
     };
     let mut hasher = Hasher::new(paths.hash_cache.as_deref());
-    if let Some(r) = read_recovery(&paths.recovery) {
-        send(Reply::Recovery(r));
+    if let Some(mut recovery) = read_recovery(&paths.recovery) {
+        let near = recovery.session_path.as_deref().map(session::base_dir);
+        let check = relink::check(&mut hasher, &mut recovery.session, near.as_deref());
+        send(Reply::Recovery { recovery, check });
     }
     let mut recent = read_recent(&paths.recent);
     send(Reply::Recent(list(&recent)));
@@ -198,7 +235,7 @@ fn run(paths: SessionPaths, requests: Receiver<Request>, replies: Sender<Reply>,
                 remember,
             } => {
                 fill_hashes(&mut hasher, &mut file);
-                match session::write(&path, &file) {
+                match session::write(&path, &session::portable(&file, &path)) {
                     Ok(()) => {
                         send(Reply::Saved {
                             id,
@@ -218,10 +255,15 @@ fn run(paths: SessionPaths, requests: Receiver<Request>, replies: Sender<Reply>,
                 }
             }
             Request::Load(path) => match session::read(&path) {
-                Ok(file) => {
+                Ok(mut file) => {
+                    // Relative replay paths need the session's full path.
+                    let path = std::path::absolute(&path).unwrap_or(path);
+                    session::resolve(&mut file, &path);
+                    let check = relink::check(&mut hasher, &mut file, Some(&session::base_dir(&path)));
                     send(Reply::Loaded {
                         path: path.clone(),
                         file,
+                        check,
                     });
                     remember_path(&paths.recent, &mut recent, path);
                     send(Reply::Recent(list(&recent)));
@@ -231,6 +273,18 @@ fn run(paths: SessionPaths, requests: Receiver<Request>, replies: Sender<Reply>,
                     error: e.to_string(),
                 }),
             },
+            Request::Locate { picked, missing } => {
+                send(Reply::Located(relink::locate(&mut hasher, &picked, &missing)));
+            }
+            Request::Search {
+                unfound,
+                near,
+                more,
+                by_user,
+            } => {
+                let check = relink::search(&mut hasher, unfound, near.as_deref(), &more);
+                send(Reply::Searched { check, by_user });
+            }
             Request::WriteRecovery(mut r) => {
                 fill_hashes(&mut hasher, &mut r.session);
                 if let Err(e) = write_recovery(&paths.recovery, &r) {
@@ -417,9 +471,12 @@ mod tests {
 
         w.send(Request::Load(session.clone()));
         match w.recv(WAIT) {
-            Some(Reply::Loaded { path, file }) => {
+            Some(Reply::Loaded { path, file, check }) => {
                 assert_eq!(path, session);
                 assert_eq!(file, saved);
+                assert!(check.relinked.is_empty());
+                assert_eq!(check.unfound.len(), 1, "gone.slp");
+                assert_eq!(check.unfound[0].tab, missing.id);
             }
             other => panic!("{other:?}"),
         }
@@ -451,7 +508,10 @@ mod tests {
 
         let mut w = SessionWorker::start(paths(t.path()), || {});
         let found = match w.recv(WAIT) {
-            Some(Reply::Recovery(found)) => found,
+            Some(Reply::Recovery { recovery, check }) => {
+                assert_eq!(check, Check::default());
+                recovery
+            }
             other => panic!("{other:?}"),
         };
         assert_eq!(found.session_path, r.session_path);

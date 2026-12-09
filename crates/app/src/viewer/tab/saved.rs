@@ -116,6 +116,7 @@ impl ViewerTab {
     /// Whether the tab has changes a save would keep (see [`unsaved`]).
     pub fn is_unsaved(&self) -> bool {
         let now = TabContent {
+            replay: self.path(),
             custom_title: self.custom_title.as_deref(),
             markers: self.markers.all(),
             layers: self.overlay.layers(),
@@ -131,6 +132,24 @@ impl ViewerTab {
         self.session.replay = Some(state.replay.clone());
         self.session.display_base = state.view.display.clone();
         self.session.saved = Some(Box::new(Baseline::new(state.clone())));
+    }
+
+    /// The same tab showing `replay` instead (it was found somewhere else, 4.2): a new tab
+    /// that keeps everything else, and still counts the saved replay as what was saved.
+    pub fn relinked(&self, replay: ReplayRef, ctx: &egui::Context) -> Self {
+        let mut state = self.state();
+        state.replay = replay;
+        let mut tab = Self::from_state(&state, ctx);
+        tab.session.saved = self.session.saved.clone();
+        tab
+    }
+
+    /// The session file had `replay`, but the tab was opened with the place it was found
+    /// instead (4.2): the change is unsaved until the session is saved again.
+    pub fn saved_with_replay(&mut self, replay: ReplayRef) {
+        if let Some(b) = &mut self.session.saved {
+            b.state.replay = replay;
+        }
     }
 
     /// Treat the tab as never saved (it was recovered after a crash).
