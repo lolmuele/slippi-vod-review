@@ -1,8 +1,9 @@
 //! slippi-vod-review: a desktop app for reviewing Slippi replays with students.
 //!
-//! Usage: `slippi-vod-review [--video <file>] [--smoke-test] [--replay <file.slp>... [--frame <n>] [--screenshot <out.ppm>]]`
+//! Usage: `slippi-vod-review [--video <file>] [--smoke-test] [--session <file.svrsession>] [--replay <file.slp>... [--frame <n>] [--3d] [--screenshot <out.ppm>]]`
 //!
-//! The Library tab lists the replays; opening one shows it in a viewer tab of its own. `--video` plays
+//! The Library tab lists the replays; opening one shows it in a viewer tab of its own. The open
+//! tabs can be saved as a session and opened again (`--session` opens one at start). `--video` plays
 //! a video file in a test window (the libmpv path that HQ renders will use, 6.3). `--replay`
 //! opens a replay in a viewer tab (give it several times for several tabs; the last one is
 //! shown, at frame `n` with `--frame`); with `--screenshot` the app saves a
@@ -28,6 +29,8 @@ use library::browser::{Browser, BrowserAction};
 use library::details::{DetailsAction, DetailsPanel};
 use library::settings::{ReplayDirsWindow, format_count};
 use services::{ServiceConfig, Services};
+use session::manager::Sessions;
+use session::worker::SessionPaths;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -53,19 +56,22 @@ struct Args {
     smoke_test: bool,
     /// One viewer tab each; the last is shown.
     replays: Vec<PathBuf>,
+    /// A session to open at start.
+    session: Option<PathBuf>,
     frame: Option<Frame>,
     screenshot: Option<PathBuf>,
     /// Show the replay in the 3D view (6.6).
     three_d: bool,
 }
 
-const USAGE: &str = "usage: slippi-vod-review [--video <file>] [--smoke-test] [--replay <file.slp>... [--frame <n>] [--3d] [--screenshot <out.ppm>]]";
+const USAGE: &str = "usage: slippi-vod-review [--video <file>] [--smoke-test] [--session <file.svrsession>] [--replay <file.slp>... [--frame <n>] [--3d] [--screenshot <out.ppm>]]";
 
 fn parse_args() -> Result<Args, String> {
     let mut args = Args {
         video: None,
         smoke_test: false,
         replays: Vec::new(),
+        session: None,
         frame: None,
         screenshot: None,
         three_d: false,
@@ -76,6 +82,7 @@ fn parse_args() -> Result<Args, String> {
             Some("--video") => args.video = Some(it.next().ok_or("--video needs a path")?.into()),
             Some("--smoke-test") => args.smoke_test = true,
             Some("--3d") => args.three_d = true,
+            Some("--session") => args.session = Some(it.next().ok_or("--session needs a path")?.into()),
             Some("--replay") => args
                 .replays
                 .push(it.next().ok_or("--replay needs a path")?.into()),
@@ -97,8 +104,8 @@ fn parse_args() -> Result<Args, String> {
             _ => return Err(format!("unknown argument {a:?} (try --help)")),
         }
     }
-    if args.screenshot.is_some() && args.replays.is_empty() {
-        return Err("--screenshot needs --replay".into());
+    if args.screenshot.is_some() && args.replays.is_empty() && args.session.is_none() {
+        return Err("--screenshot needs --replay or --session".into());
     }
     if args.smoke_test && args.video.is_none() {
         args.video = default_test_video();
@@ -145,6 +152,8 @@ struct SvrApp {
     status: Option<String>,
     /// The open replays (viewer tabs) and which tab is shown.
     tabs: OpenTabs,
+    /// The session the tabs belong to: saving, opening, autosave (4.1).
+    sessions: Sessions,
     screenshot: Option<ScreenshotJob>,
     /// Keys from the settings (defaults until they're loaded).
     keymap: Keymap,
@@ -234,6 +243,7 @@ impl SvrApp {
                 CommandId::Shortcuts => self.cheat_sheet = !self.cheat_sheet,
                 CommandId::Back if self.cheat_sheet => self.cheat_sheet = false,
                 _ if self.tabs.command(ctx, cmd) => {}
+                _ if self.sessions.command(ctx, &self.tabs, cmd) => {}
                 _ if self.tabs.viewer_shown() => viewer.push(cmd),
                 _ => {}
             }
@@ -376,6 +386,7 @@ impl eframe::App for SvrApp {
 
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
         self.handle_events();
+        self.sessions.update(ui.ctx(), &mut self.tabs);
         if matches!(self.player, Player::NotStarted) {
             self.start_player(ui, frame);
         }
@@ -394,6 +405,8 @@ impl eframe::App for SvrApp {
             egui::Panel::top("title").show(ui, |ui| {
                 ui.horizontal(|ui| {
                     ui.heading(APP_NAME);
+                    ui.separator();
+                    self.sessions.menu(ui, &mut self.tabs, &self.keymap);
                     ui.separator();
                     match &self.player {
                         Player::Running(p) => {
@@ -461,7 +474,12 @@ impl eframe::App for SvrApp {
                     }
                 });
             });
-            egui::Panel::top("tabs").show(ui, |ui| self.tabs.show_bar(ui, &self.keymap));
+            let requests = egui::Panel::top("tabs")
+                .show(ui, |ui| self.tabs.show_bar(ui, &self.keymap))
+                .inner;
+            for r in requests {
+                self.sessions.tab_request(ui.ctx(), r);
+            }
         }
         // After the keys and the tab bar, which can switch tabs: hidden tabs pause.
         self.tabs.update();
@@ -516,7 +534,11 @@ impl eframe::App for SvrApp {
                 .resizable(true)
                 .default_size(360.0)
                 .min_size(240.0)
-                .show(ui, |ui| open = self.details.show(ui, row));
+                .show(ui, |ui| {
+                    self.sessions.library_section(ui, &mut self.tabs);
+                    ui.separator();
+                    open = self.details.show(ui, row);
+                });
             if let Some(DetailsAction::Open { path, frame }) = open {
                 self.tabs.open(ui.ctx(), path, Some(frame));
             }
@@ -540,10 +562,12 @@ impl eframe::App for SvrApp {
             });
         }
         self.show_shortcuts(ui.ctx());
+        self.sessions.windows(ui.ctx(), &mut self.tabs);
         self.check_screenshot(ui);
     }
 
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+        self.sessions.on_exit(&self.tabs);
         // mpv's render context must be freed while the GL context is still current.
         self.player = Player::NotStarted;
         if let Some(services) = self.services.take() {
@@ -616,6 +640,16 @@ fn main() -> std::process::ExitCode {
                     t.set_show_3d(true);
                 }
             }
+            // The dev screenshot never shows (or touches) the real recovery file.
+            let session_paths = if wants_screenshot {
+                None
+            } else {
+                SessionPaths::platform_default()
+            };
+            let mut sessions = Sessions::new(&cc.egui_ctx, session_paths);
+            if let Some(path) = args.session {
+                sessions.open(&cc.egui_ctx, &mut tabs, path);
+            }
             Ok(Box::new(SvrApp {
                 gpa: cc.get_proc_address.clone(),
                 video: args.video,
@@ -630,6 +664,7 @@ fn main() -> std::process::ExitCode {
                 details: DetailsPanel::default(),
                 status: None,
                 tabs,
+                sessions,
                 screenshot,
                 keymap: Keymap::defaults(),
                 shortcuts: ShortcutsWindow::default(),

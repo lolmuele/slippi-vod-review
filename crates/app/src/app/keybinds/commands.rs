@@ -47,6 +47,8 @@ pub enum CommandId {
     TakeOver,
     // App
     SaveSession,
+    SaveSessionAs,
+    OpenSession,
     NextTab,
     PreviousTab,
     CloseTab,
@@ -195,7 +197,9 @@ pub const COMMANDS: &[CommandDef] = &[
     later(repeating(def(C::NextEvent, "event.next", "Next event", G::Markers, S::Viewer, key(Key::E)))),
     later(repeating(def(C::PreviousEvent, "event.previous", "Previous event", G::Markers, S::Viewer, shift(Key::E)))),
     later(def(C::TakeOver, "viewer.takeOver", "Take over a player…", G::Markers, S::Viewer, key(Key::T))),
-    later(def(C::SaveSession, "session.save", "Save session", G::App, S::Global, ctrl(Key::S))),
+    def(C::SaveSession, "session.save", "Save session", G::App, S::Global, ctrl(Key::S)),
+    def(C::SaveSessionAs, "session.saveAs", "Save session as…", G::App, S::Global, Some(KeyChord::ctrl_shift(Key::S))),
+    def(C::OpenSession, "session.open", "Open session…", G::App, S::Global, ctrl(Key::O)),
     repeating(def(C::NextTab, "app.nextTab", "Next tab", G::App, S::Global, ctrl(Key::Tab))),
     repeating(def(C::PreviousTab, "app.previousTab", "Previous tab", G::App, S::Global, Some(KeyChord::ctrl_shift(Key::Tab)))),
     def(C::CloseTab, "app.closeTab", "Close tab", G::App, S::Global, ctrl(Key::W)),
@@ -270,5 +274,8 @@ mod tests {
         assert_eq!(k(C::NextTab).as_deref(), Some("Ctrl+Tab"));
         assert_eq!(k(C::PreviousTab).as_deref(), Some("Ctrl+Shift+Tab"));
         assert_eq!(k(C::Shortcuts).as_deref(), Some("Questionmark"));
+        assert_eq!(k(C::SaveSession).as_deref(), Some("Ctrl+S"));
+        assert_eq!(k(C::SaveSessionAs).as_deref(), Some("Ctrl+Shift+S"));
+        assert_eq!(k(C::OpenSession).as_deref(), Some("Ctrl+O"));
     }
 }

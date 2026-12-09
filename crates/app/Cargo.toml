@@ -28,6 +28,7 @@ crossbeam-channel.workspace = true
 directories.workspace = true
 egui_extras.workspace = true
 jiff.workspace = true
+serde.workspace = true
 serde_json.workspace = true
 uuid.workspace = true
 

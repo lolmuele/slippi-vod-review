@@ -11,6 +11,7 @@
 //! [`TransportAction`]s as the buttons.
 
 pub mod present;
+mod saved;
 pub mod transport;
 
 use crate::app::keybinds::{CommandId, Keymap};
@@ -60,6 +61,8 @@ pub struct ViewerTab {
     presenting: Option<bool>,
     /// Show the note of the marker paused on as a caption while presenting.
     captions: bool,
+    /// The tab's place in a session file (4.1).
+    session: saved::TabSession,
 }
 
 /// Behind the letterbox bars of the viewport box.
@@ -91,6 +94,7 @@ impl ViewerTab {
             marker_rt: MarkerRuntime::default(),
             presenting: None,
             captions: true,
+            session: saved::TabSession::new(),
         }
     }
 
@@ -112,6 +116,8 @@ impl ViewerTab {
         copy.markers = self.markers.clone();
         copy.marker_rt = self.marker_rt.duplicate();
         copy.captions = self.captions;
+        copy.session = self.session.duplicate();
+        copy.session.start_speed = self.playback.as_ref().map(PlaybackController::speed);
         copy
     }
 
@@ -168,6 +174,9 @@ impl ViewerTab {
             let mut pb = PlaybackController::new(Default::default(), first, last);
             if let Some(f) = self.start_frame.take() {
                 pb.seek(f);
+            }
+            if let Some(speed) = self.session.start_speed.take() {
+                pb.set_speed(speed);
             }
             self.playback = Some(pb);
             if let Some(l) = self.source.loaded() {

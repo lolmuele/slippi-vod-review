@@ -40,6 +40,20 @@ pub struct Markers {
 }
 
 impl Markers {
+    /// Markers read from a session (4.1). New markers are numbered after the highest
+    /// "Marker N" there is.
+    pub fn from_list(list: Vec<Marker>) -> Self {
+        let highest = list
+            .iter()
+            .filter_map(|m| m.label.strip_prefix("Marker ")?.parse::<u32>().ok())
+            .max()
+            .unwrap_or(0);
+        Self {
+            next_number: highest.max(list.len() as u32),
+            list,
+        }
+    }
+
     pub fn is_empty(&self) -> bool {
         self.list.is_empty()
     }
@@ -178,6 +192,28 @@ mod tests {
             colour("Marker 1"),
             colour(&format!("Marker {}", PALETTE.len() + 1)),
             "colours cycle"
+        );
+    }
+
+    #[test]
+    fn markers_from_a_session_number_on_after_the_highest() {
+        let mut saved = Markers::default();
+        for f in [10, 20, 30] {
+            saved.add(f);
+        }
+        let first = saved.all()[0].id;
+        saved.remove(first);
+        saved.get_mut(saved.all()[0].id).unwrap().label = "edgeguard".into();
+        let mut m = Markers::from_list(saved.all().to_vec());
+        assert_eq!(m.all(), saved.all());
+        let id = m.add(40);
+        assert_eq!(m.get(id).unwrap().label, "Marker 4");
+        let mut renamed = Markers::from_list(vec![saved.all()[0].clone()]);
+        let id = renamed.add(50);
+        assert_eq!(
+            renamed.get(id).unwrap().label,
+            "Marker 2",
+            "no number: after the count"
         );
     }
 
