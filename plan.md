@@ -189,6 +189,10 @@ but they aren't tested), live spectating of games in progress.
 | 2026-12-09 | 3D **thrown fighters** play the thrower's victim animation (`PlyTaro_Share_ACTION_T<Thrower>Throw…`, one node per named part) laid on the victim's joints through `PlCo.dat`'s per-fighter part tables, minus the parts a model leaves out (`svr_render3d::thrown`). The replay doesn't name the thrower: of the other shown fighters with an animation for that state, one in a grab/throw state (212–222) first, then the nearest (our own rule; only matters with more than two fighters) | HSDLib (MIT) `SBM_BoneLookupTable`, `BoneTables`, `SBM_PlCoFighterBoneExt`, `ScriptRenderer`'s throw dummy. melee-3d-viewer's `parts.ts` says it comes from the decompilation and isn't used. Checked against Dolphin (Falcon's down throw on Puff) |
 | 2026-12-09 | 3D **states without an animation** (motion index `-1`): `DeadDown/Left/Right/Up`, `Sleep` and `Entry` hide the fighter; any other (e.g. `EntryEnd`) keeps the pose of the latest earlier frame that had an animation, up to 600 frames back (`svr_render3d::still`) | Observed in the playback Dolphin (`ko-fd-puff-falcon-v3.20.slp` frames -120, -70, 2080). Replaces the Wait/Fall fallback for those states |
 | 2026-12-09 | 3D **not ported, decompilation-derived in melee-3d-viewer**: Rollout's spin (`rollout.ts`), the `0x04000000` second root (`fighter.ts applyAnim`, cites game functions), the hand's hold pose and item attachment (`itemhold.ts`, `parts.ts`) | Provenance rules; left for the owner (see the 6.6 anim gaps notes) |
+| 2026-12-09 | 3D **placeholder colour dropped** (replaces the pale-violet row): magenta materials are drawn as the file has them | The playback Dolphin shows FD's trims pure magenta at every frame checked (-60 to 5400, all background phases), so the file's colour is the game's |
+| 2026-12-09 | 3D **GX colour channel**: lit colour = material colour x clamp(ambient register x ambient + lights, 0, 1); a vertex-coloured material uses the vertex colour as its material colour, not the diffuse | GX's channel rules (public GX docs); the unclamped sum washed out bright stages |
+| 2026-12-09 | 3D **Pokémon Stadium transformations**: the fields are `GrPs1.dat` fire (type 3), `GrPs2.dat` grass (4), `GrPs3.dat` water (9), `GrPs4.dat` rock (6, by elimination: no replay here has one); the normal field is `GrPs.dat` part 2 joint 2 + part 5. A field moves as a whole: height `h` drawn at `scale × h + lift`; lowering (event 4) scale 1 → 0.05 over 120 frames; rising (event 5) scale 0.05 → 1 over 120 frames and lift -10 → 0 over the first 60; the lowered old field shows until event 6 | Fields by looking at the files and the game in Dolphin (slippi-js' `stadiumTransformations.slp`, used in place). Motion measured from that replay: fighters standing still ride the fields' ground, and their recorded heights fit this to 1e-3 for every transformation in it (grass, fire, water, back to normal). When the game drops the old field can't be seen (it's under the new ground by then) |
+| 2026-12-09 | 3D **follow camera's smallest box 112 × 64** (was 140 × 80) | Our own camera (not ported); with fighters close together the game in Dolphin shows them about 1.25× bigger (FD, Yoshi's Story, Battlefield, FoD compared at the same frames) |
 
 ---
 
@@ -1737,3 +1741,24 @@ _(Append here: gotchas, deviations from the plan, things the next agent must kno
     in `lras-fod-fox-puff-v3.19.0.slp`, off camera in Dolphin) have no replay on this machine to check against.
   - Entry: the game draws both fighters as a white glow while `EntryStart`/`EntryEnd` play; ours draws them plain
     (an effect, not an animation).
+- **2026-12-09 · 6.6 stage polish** — branch `step/6.6-3d-stage2` (from `step/6.6-3d-port`).
+  - Checked against the playback Dolphin (`dolphin_ref.sh`) at the same replay frames: FD, FoD, PS, DL (fixtures),
+    Yoshi's Story and Battlefield (slippi-js test replays, used in place). Screenshots stay local.
+  - FD's trims: the game shows them pure magenta in every background phase, so the file's colour is drawn as is
+    (the pale-violet placeholder is gone). FD's white corner triangles are white in the game too.
+  - `gl/src/shader.rs`: a GX colour channel's lit colour is clamped to 1 before it's multiplied in, and a
+    vertex-coloured material takes the vertex colour as its material colour (Yoshi's Story no longer washed out).
+  - `svr_render3d::stadium`: Pokémon Stadium's transformation fields (`GrPs1-4.dat`, loaded by
+    `StageScene::stadium`, the app does it for stage 3) shown and moved from the replay's `0x41` events
+    (`fields_at`; motion measured from recorded fighter heights, see the decision log). `stage_view --stadium
+    <type>[:<scale>]` shows a field.
+  - Follow camera's smallest box is 112 × 64 (close fighters about as big as in the game).
+  - `--screenshot` waits for the clamped frame when `--frame` is past the replay's end (the doubles fixture ends
+    at frame 53, so `--frame 600` timed out).
+  - Open / needs the owner: FD's (and Battlefield's) background phases: FD switches from the galaxy to the grid
+    around frame 1900–2100 in two replays but not by 2400 in a third (`finalizedFrame.slp`), so the switch isn't
+    tied to the frame; what decides it can't be read from the replay. Stadium's big screen (what it shows is game
+    code) and FoD's pond (a reflection the game renders at run time) are unchanged. Our app can't open slippi-js'
+    `stadiumTransformations.slp` (v3.17; peppi: "failed to fill whole buffer"), so the transformations were
+    checked in `stage_view` and by the recorded heights, not in the app. Rock (type 6) is `GrPs4.dat` by
+    elimination (no replay here has one). The game's camera isn't ported: framing is close, not the same.

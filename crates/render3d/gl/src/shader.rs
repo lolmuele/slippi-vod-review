@@ -255,10 +255,13 @@ void main() {
     vec4 tf[4];
     for (int i = 0; i < 4; i++) tf[i] = u_tex[i].x == 1 ? tex_fragment(i, n) : vec4(0.0);
     vec4 ap = pass(u_amb_color, 4, tf);
-    vec4 dp = pass(vec4(u_dif_color.rgb, u_alpha * u_dif_color.a), 1, tf);
+    // a vertex-coloured material takes its colour from the vertices instead (GX material source)
+    vec3 dcol = u_mode.w == 1 ? vec3(1.0) : u_dif_color.rgb;
+    vec4 dp = pass(vec4(dcol, u_alpha * u_dif_color.a), 1, tf);
     vec4 sp = pass(u_spec_color, 2, tf);
     vec4 c;
-    c.rgb = ap.rgb * dp.rgb * amb + dp.rgb * dif + sp.rgb * spec;
+    // GX clamps a colour channel's lit colour (ambient + lights) to 1 before the textures
+    c.rgb = dp.rgb * clamp(ap.rgb * amb + dif, 0.0, 1.0) + sp.rgb * spec;
     c.a = 1.0;
     c = pass(c, 8, tf);
     c.a = dp.a;
