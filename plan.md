@@ -64,6 +64,7 @@ It is written so that independent agents can each pick up one step, finish it, a
 | 2.4 | Keybinding system | 2.1 | done |
 | 2.5 | Timeline (scrubber, zoom, tracks framework) | 2.1 | done |
 | 2.6 | Multiple viewer tabs | 2.3 | done |
+| 2.7 | Open replays and sessions by dragging them onto the window | 2.6, 4.1 | todo |
 | 3.1 | Drawing layer (tools, undo) | 2.3 | done |
 | 3.2 | Annotation layers + show/hide | 3.1 | done |
 | 3.3 | Markers (create, edit, jump) | 2.5 | done |
@@ -102,7 +103,7 @@ It is written so that independent agents can each pick up one step, finish it, a
 
 ```
 Lane A  Library   : 0.4 → 1.1 → 1.2 → 1.3 → 1.4
-Lane B  Viewer    : 2.1 → 2.3 → 2.6        (2.2, 2.4 and 2.5 in parallel with 2.3)
+Lane B  Viewer    : 2.1 → 2.3 → 2.6 → 2.7  (2.2, 2.4 and 2.5 in parallel with 2.3)
 Lane C  Analysis  : 5.0 → 5.1 → 5.2 → 5.3
 Lane G  Deeper    : R4 → 9.3 → 9.2 → 9.7 → 9.8   (9.1, 9.4, 9.5, 9.6 in parallel after 5.1)
 Lane D  Dolphin   : R1 → 6.1 → 6.2 → 6.3 → 6.4   (6.5 after 6.2)
@@ -622,6 +623,28 @@ Goal: at frame N of a replay, hand control of port X to a real controller with t
   - [x] Tab title = "P1 char vs P2 char – stage", renamable.
         _Double-click to rename; an empty name goes back to the automatic one._
 - **Done when:** 5 tabs open at once, and switching keeps each tab's frame, markers and drawings.
+
+### 2.7 Drag and drop to open
+- **Touches:** `crates/app/src/app/` (a small `drop` module: sort the dropped paths, the overlay), `crates/app/src/main.rs`
+  (hook it into the frame, next to the keyboard commands)
+- **Do:**
+  - [ ] Dropping one or more `.slp` files anywhere on the window opens each in a viewer tab, through the same path as
+        the library's Open (`OpenTabs::open`: a replay that is already open shows its tab instead of a second one);
+        the last one dropped is the tab shown. Works whichever tab is active (the library or a viewer).
+  - [ ] Dropping a session file (`.svrsession`) opens it like "Open session…" (the same unsaved-changes question
+        first). A session dropped together with replays: open the session, then the replays as new tabs.
+  - [ ] Dropping a folder offers "Add as a replay folder" (1.1's list) instead of opening every replay inside it.
+  - [ ] While files are dragged over the window, a dimmed overlay says what a drop will do ("Drop to open 3 replays",
+        "Drop to open the session"). Where the platform doesn't name the files until the drop (some Wayland
+        compositors), it just says "Drop replays or a session to open them".
+  - [ ] Anything else that was dropped (other file types, files that no longer exist) is named in one message, not
+        ignored silently. An unreadable `.slp` opens a tab with the usual error, like any other broken replay.
+- **Notes:** egui gives the files in `RawInput::hovered_files` / `dropped_files` (paths from winit on Windows, X11
+  and Wayland); match extensions without regard to case (`.SLP` on Windows). Nothing is read on the UI thread: tabs
+  and sessions load through their services as they already do.
+- **Done when:** dragging replays from the file manager (Linux) and from Explorer (Windows) opens them, a session
+  file opens the session, and a test feeds `dropped_files` to the app's input handling (replays, a session, a folder
+  and an unknown file).
 
 ---
 
