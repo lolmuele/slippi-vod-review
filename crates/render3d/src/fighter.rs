@@ -9,11 +9,13 @@
 //! hides the others; every low-detail mesh is hidden). melee-3d-viewer's handling is not used.
 
 use crate::LoadError;
+use crate::actions::{ActionMap, ActionTable, ROOT_MOTION, Source};
 use crate::anim::{AnimationFile, Srt};
 use crate::hsd::archive::{Archive, HsdError, Result};
 use crate::hsd::scene::{JointTree, load_joint};
 use crate::iso::GameFiles;
 use crate::model::{PreparedModel, Textures, WorldMesh, world_meshes};
+use crate::motion::MotionTables;
 use crate::pose::{bind_pose, pose};
 use glam::Mat4;
 use std::collections::HashSet;
@@ -102,11 +104,18 @@ impl Visibility {
     /// The DObjs hidden by default: HSDLib's `ResetModelState`, applied in the same order (a
     /// DObj named by more than one option ends up as the last one set it).
     pub fn hidden(&self) -> HashSet<usize> {
+        self.hidden_from(&[])
+    }
+
+    /// The DObjs hidden when high-detail group `g` shows option `start[g]` (none when `-1`; the
+    /// first when `start` doesn't say): a fighter's starting parts, see [`starting_parts`].
+    pub fn hidden_from(&self, start: &[i8]) -> HashSet<usize> {
         let mut state: std::collections::HashMap<usize, bool> = std::collections::HashMap::new();
-        for group in &self.high {
+        for (g, group) in self.high.iter().enumerate() {
+            let shown = start.get(g).copied().unwrap_or(0);
             for (i, option) in group.iter().enumerate() {
                 for &d in option {
-                    state.insert(usize::from(d), i == 0);
+                    state.insert(usize::from(d), usize::try_from(shown).ok() == Some(i));
                 }
             }
         }
@@ -125,6 +134,21 @@ impl Visibility {
     }
 }
 
+/// Which option of each high-detail mesh group a fighter starts with in a match, where it isn't
+/// the first (`-1`: none), for the default costume: Ganondorf's sword and Sheik's second part only
+/// show in moves that bring them out, and so on. melee-3d-viewer's `fighter.ts`
+/// (`DEFAULT_PART`, `PEACH_PARTS`, `PICHU_PARTS`; MIT, see `THIRD_PARTY_NOTICES`).
+pub fn starting_parts(code: &str) -> &'static [i8] {
+    match code {
+        "Gw" => &[0, -1, 0, 0, -1, -1, -1, -1, -1, -1, -1],
+        "Sk" | "Gn" => &[0, -1],
+        "Fe" => &[0, 0, -1],
+        "Pe" => &[0, 0, 0, -1, 0, -1, 0],
+        "Pc" => &[0, -1, -1, -1],
+        _ => &[],
+    }
+}
+
 /// Bytes per `SBM_CostumeLookupTable`, `SBM_LookupTable` and `SBM_LookupEntry`.
 const COSTUME_SIZE: u32 = 0x10;
 const TABLE_SIZE: u32 = 0x08;
@@ -140,6 +164,11 @@ impl FighterData {
             file: name.to_owned(),
             source,
         })
+    }
+
+    /// Where the `ftData` root is in [`FighterData::archive`].
+    pub fn root(&self) -> u32 {
+        self.root
     }
 
     pub fn parse(file: &[u8]) -> Result<FighterData> {
@@ -295,6 +324,8 @@ pub struct FighterAssets {
     pub prepared: PreparedModel,
     pub textures: Textures,
     pub anims: AnimationFile,
+    /// Which animation each action state plays (empty without the executable: matched by name).
+    pub actions: ActionMap,
     /// The data file's model scale (`SBM_CommonFighterAttributes` +0x8C, as HSDLib names it).
     pub scale: f32,
     /// The costume index the model file was picked by (see [`crate::costume`]).
@@ -306,6 +337,12 @@ pub struct FighterAssets {
 
 /// The shield size used when a data file has none (about the cast's middle; our own number).
 pub const DEFAULT_SHIELD_SIZE: f32 = 14.0;
+
+/// The joint whose translation an animation with [`ROOT_MOTION`] doesn't move (`TransN`): joint 1,
+/// 2 for Mewtwo and Game & Watch (melee-3d-viewer `fighter.ts`).
+fn trans_n(code: &str) -> usize {
+    if matches!(code, "Mt" | "Gw") { 2 } else { 1 }
+}
 
 /// How a fighter was posed for one frame.
 #[derive(Clone, Debug)]
@@ -321,7 +358,7 @@ pub struct Posed {
 
 impl FighterAssets {
     /// Load `PlXxNr.dat`, `PlXx.dat` and `PlXxAJ.dat` for file code `code` (Nana also takes
-    /// Popo's animations, after her own).
+    /// Popo's animations, after her own), and the executable's motion tables.
     pub fn load(files: &mut GameFiles, code: &str) -> std::result::Result<FighterAssets, LoadError> {
         FighterAssets::load_costume(files, code, 0)
     }
@@ -332,6 +369,26 @@ impl FighterAssets {
         files: &mut GameFiles,
         code: &str,
         costume: u8,
+    ) -> std::result::Result<FighterAssets, LoadError> {
+        let motion = MotionTables::load(files).ok();
+        FighterAssets::load_costume_with(files, code, costume, motion.as_ref())
+    }
+
+    /// [`FighterAssets::load`] with the motion tables already read (`None`: match states by name).
+    pub fn load_with(
+        files: &mut GameFiles,
+        code: &str,
+        motion: Option<&MotionTables>,
+    ) -> std::result::Result<FighterAssets, LoadError> {
+        FighterAssets::load_costume_with(files, code, 0, motion)
+    }
+
+    /// [`FighterAssets::load_costume`] with the motion tables already read.
+    pub fn load_costume_with(
+        files: &mut GameFiles,
+        code: &str,
+        costume: u8,
+        motion: Option<&MotionTables>,
     ) -> std::result::Result<FighterAssets, LoadError> {
         let model_name = crate::costume::model_file(code, costume);
         let data_name = format!("Pl{code}.dat");
@@ -349,11 +406,16 @@ impl FighterAssets {
             Some(v) => Some(v),
             None => data.visibility(0).map_err(damaged(&data_name))?,
         };
-        let hidden = visibility.map(|v| v.hidden()).unwrap_or_default();
+        // the starting parts are given for costume 0; other costumes have the same groups
+        let hidden = visibility
+            .map(|v| v.hidden_from(starting_parts(code)))
+            .unwrap_or_default();
         let scale = data.model_scale().unwrap_or(1.0);
         let shield_size = data.shield_size().unwrap_or(DEFAULT_SHIELD_SIZE);
         let aj = files.read(&aj_name).map_err(|e| LoadError::read(&aj_name, e))?;
         let mut anims = AnimationFile::parse(&aj);
+        let own = anims.animations.len();
+        let mut tables = vec![ActionTable::parse(&data.archive, data.root()).unwrap_or_default()];
         if code == NANA {
             // Nana's own file has only her special moves; the rest are Popo's
             let popo = "PlPpAJ.dat";
@@ -361,7 +423,22 @@ impl FighterAssets {
             let more = AnimationFile::parse(&more);
             anims.animations.extend(more.animations);
             anims.damaged += more.damaged;
+            if let Ok(pp) = FighterData::load(files, "PlPp.dat") {
+                tables.push(ActionTable::parse(&pp.archive, pp.root()).unwrap_or_default());
+            }
         }
+        let actions = motion.map_or_else(ActionMap::default, |m| {
+            let sources: Vec<Source> = tables
+                .iter()
+                .enumerate()
+                .map(|(i, table)| Source {
+                    table,
+                    first: if i == 0 { 0 } else { own },
+                    count: if i == 0 { own } else { anims.animations.len() - own },
+                })
+                .collect();
+            ActionMap::build(code, m, &anims.animations, &sources)
+        });
         if anims.animations.is_empty() {
             return Err(LoadError::Damaged {
                 file: aj_name,
@@ -378,32 +455,48 @@ impl FighterAssets {
             prepared,
             textures,
             anims,
+            actions,
             scale,
             costume,
             shield_size,
         })
     }
 
-    /// The fighter in action state `state`, `frame` frames into it (the replay's state age),
-    /// placed by `place`. A state without a matching animation takes the Fall state's animation
-    /// in the air and the Wait state's on the ground (looping), else the bind pose.
+    /// The fighter in action state `state`, `frame` frames into it (the replay's state age, which
+    /// is the animation frame: the game scales it by the animation's rate and restarts it when a
+    /// looping animation loops), placed by `place`. Past the end the last frame is held
+    /// (melee-3d-viewer `animtime.ts`). A state without an animation takes a stand-in
+    /// ([`crate::actions::stand_in`] while thrown or held), else the Fall state's in the air and
+    /// the Wait state's on the ground (looping), else the bind pose.
     pub fn pose(&self, state: u16, frame: f32, airborne: bool, place: Mat4) -> Posed {
-        let matched = crate::actions::animation_for(&self.anims, state);
+        let matched = self.actions.animation(&self.anims, state);
         let anim = matched.or_else(|| {
-            // the animation of the Fall (29) or Wait (14) state, as matched by name
+            let held = crate::actions::stand_in(state).and_then(|s| self.actions.animation(&self.anims, s));
+            if held.is_some() {
+                return held;
+            }
             let air = airborne
-                .then(|| crate::actions::animation_for(&self.anims, 29))
+                .then(|| self.actions.animation(&self.anims, 29))
                 .flatten();
-            air.or_else(|| crate::actions::animation_for(&self.anims, 14))
+            air.or_else(|| self.actions.animation(&self.anims, 14))
         });
         let place = place * Mat4::from_scale(glam::Vec3::splat(self.scale));
         match anim {
-            Some(a) => {
+            Some((a, flags)) => {
                 let len = a.tree.frame_count;
                 let f = if frame.is_finite() { frame.max(0.0) } else { 0.0 };
-                // past the end: loop (wait, run and other looping states keep counting)
-                let f = if len > 0.0 && f > len { f % len } else { f };
-                let srt = a.tree.pose(&self.model.tree, f);
+                let f = if len > 0.0 && f > len {
+                    // a stand-in keeps looping; the state's own animation holds its last frame
+                    if matched.is_some() { len } else { f % len }
+                } else {
+                    f
+                };
+                let mut srt = a.tree.pose(&self.model.tree, f);
+                if flags & ROOT_MOTION != 0
+                    && let Some(j) = srt.get_mut(trans_n(&self.code))
+                {
+                    j.trans = [0.0; 3];
+                }
                 let joints = pose(&self.model.tree, &srt, place);
                 Posed {
                     meshes: self.prepared.pose(&self.model.tree, &joints),
@@ -502,6 +595,11 @@ mod tests {
         let mut hidden: Vec<usize> = v.hidden().into_iter().collect();
         hidden.sort_unstable();
         assert_eq!(hidden, vec![1, 2, 4, 5, 6]);
+        // starting parts: group 0 shows its second option, group 1 none
+        let mut hidden: Vec<usize> = v.hidden_from(&[1, -1]).into_iter().collect();
+        hidden.sort_unstable();
+        assert_eq!(hidden, vec![0, 1, 3, 4, 5, 6]);
+        assert_eq!(starting_parts("Gn"), &[0, -1]);
         // costume 1 isn't in the file
         assert_eq!(d.visibility(1).unwrap(), None);
         assert_eq!(d.visibility(usize::MAX).unwrap(), None);
@@ -582,7 +680,7 @@ mod tests {
                 "{code}: scale {}, Dash -> {:?}, matched {}",
                 f.scale, p.animation, p.matched
             );
-            let p = f.pose(400, 5.0, true, Mat4::IDENTITY);
+            let p = f.pose(1000, 5.0, true, Mat4::IDENTITY);
             assert!(!p.matched);
         }
     }

@@ -13,6 +13,7 @@ pub mod anim;
 pub mod camera;
 pub mod costume;
 pub mod iso;
+pub mod motion;
 
 pub mod fighter;
 pub mod gx;
@@ -22,6 +23,9 @@ pub mod pose;
 pub mod shapes;
 pub mod stage;
 pub mod status;
+
+pub mod animjoint;
+pub mod item;
 
 use std::fmt;
 

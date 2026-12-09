@@ -373,6 +373,15 @@ impl GameFiles {
         }
     }
 
+    /// The game's executable: from the disc, or the folder's `main.dol` (as [`Disc::extract_all`]
+    /// writes it).
+    pub fn read_dol(&mut self) -> Result<Vec<u8>, IsoError> {
+        match self {
+            GameFiles::Iso(d) => d.read_dol(),
+            GameFiles::Dir(_) => self.read("main.dol"),
+        }
+    }
+
     /// The disc image named by `SVR_MELEE_ISO`, for tests and dev tools that need real game files.
     /// `None` when it is unset, empty or not Melee 1.02 (with the reason on stderr).
     pub fn from_env() -> Option<Self> {

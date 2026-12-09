@@ -62,6 +62,8 @@ pub struct Fighter {
 /// Load every model of `cast` (on the loader thread).
 pub fn load(files: &mut GameFiles, cast: &Cast) -> Result<Vec<Fighter>, String> {
     let mut out = Vec::new();
+    // the executable's motion tables, read once for every fighter
+    let motion = svr_render3d::motion::MotionTables::load(files).ok();
     for c in cast {
         let Some(code) = character_code(c.character) else {
             continue;
@@ -70,7 +72,8 @@ pub fn load(files: &mut GameFiles, cast: &Cast) -> Result<Vec<Fighter>, String> 
         out.push(Fighter {
             track: c.track,
             character: c.character,
-            assets: FighterAssets::load_costume(files, code, c.costume).map_err(|e| e.to_string())?,
+            assets: FighterAssets::load_costume_with(files, code, c.costume, motion.as_ref())
+                .map_err(|e| e.to_string())?,
         });
     }
     Ok(out)
@@ -145,7 +148,7 @@ pub fn pose(fighters: &[Fighter], game: &GameFrames, i: usize, frame: Frame) -> 
             let place = Mat4::from_translation(Vec3::new(s.x + st.shake(), s.y, 0.0))
                 * Mat4::from_rotation_y(s.facing * std::f32::consts::FRAC_PI_2);
             let a = &f.assets;
-            let posed = a.pose(s.state, s.state_age - 1.0, s.airborne, place);
+            let posed = a.pose(s.state, s.state_age, s.airborne, place);
             let [r, g, b] = port_rgb(track.map_or(0, |t| t.port));
             let shield = st.shielding().then(|| {
                 let at = centre(&posed.meshes).unwrap_or(Vec3::new(s.x, s.y + a.shield_size / 2.0, 0.0));

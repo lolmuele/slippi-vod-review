@@ -157,6 +157,14 @@ but they aren't tested), live spectating of games in progress.
 | 2026-12-08 | 3D **action state → animation by name**: the public action-state names (the sheet the Slippi spec links, as Slippi Lab's MIT `actionNameById` transcribes it) matched to the animation names in the fighter's own `PlXxAJ.dat` (`..._ACTION_<Name>_figatree`); character-specific or unmatched states stay unmapped (bind pose / wait) and are listed in the notes. melee-3d-viewer's action tables, `item-animations.generated.ts` and anything decomp-derived are not used | Owner's decision. Names are public; the animations come from the user's disc |
 | 2026-12-08 | 3D **animation playback written from the file format**: figatree tracks decoded and interpolated (constant, linear, Hermite spline, slope, key) with our own `f32` code from HSDLib's description (`HSD_FigaTree`, `HSD_Track`, `FOBJ_Decoder`, `FOBJ_Player`), applied to the skeleton every frame | Owner's decision. Keeps the animation code clear of the decomp; plain `f32` as for the rest of the 3D maths |
 | 2026-12-08 | The app's **3D view is a switch on the tab** ("3D view" in the side panel, `--3d` on the command line), drawing the frame the tab's 2D source was given from the same extracted frames; the disc image is the settings' `iso_path` (the one "Open in Dolphin" uses, chosen under "Dolphin"), else `SVR_MELEE_ISO` | Playback, markers, speed and presentation mode stay one code path; no second replay read; one ISO setting for both features. Without a disc, or with one that can't be read, the 2D view is drawn and the side panel says why |
+| 2026-12-09 | 3D **action state → animation from the game's own tables**, read at run time: the motion-state tables in the user's `main.dol` give each state an index into the fighter's action table in `PlXx.dat` (HSDLib `SBM_FighterAction`: animation offset in `PlXxAJ.dat`, flags); name matching stays as the fallback when the executable can't be read | Name matching can't get there: the action table isn't state-ordered (Fox's `KneeBend` plays `Landing`, `Wait1` appears twice) and the specials (341+) have no public names that match the files. The DOL addresses and state counts are offsets from melee-3d-viewer's `dol.ts` (`DOL_TABLES`), **possibly decompilation-informed** (open provenance question for the owner); they are kept in one place (`crates/render3d/src/motion.rs`) and nothing read from the DOL is stored or shipped |
+| 2026-12-09 | 3D **animation frame = Slippi's `state_age`**, clamped to the animation's length (hold the last frame, never wrap); a stand-in animation (Wait/Fall) keeps looping | The game scales the counter by the animation rate and restarts it itself when a looping animation loops (checked on the FoD fixture: `LandingAirLw` counts 0, 3.34, 6.69…); melee-3d-viewer `animtime.ts` does the same. The old `state_age − 1` with wrap-around was off by one and restarted one-shot animations |
+| 2026-12-09 | 3D **root motion**: when the action-table entry has flag `0x80000000`, `TransN` (joint 1; 2 for Mewtwo and Game & Watch) gets no translation (melee-3d-viewer `fighter.ts` `applyAnim`) | Rolls, dashes, ledge getups and the like move the fighter in the animation and in the replay's position; without this they move twice. The `0x04000000` second-root flag isn't handled |
+| 2026-12-09 | 3D **starting mesh parts per fighter** (`fighter::starting_parts`, from melee-3d-viewer's `DEFAULT_PART`/`PEACH_PARTS`/`PICHU_PARTS`) on top of HSDLib's default visibility | HSDLib's default shows each high-detail group's first option, which shows Ganondorf's sword and other parts the game hides until a move brings them out; subaction scripts that show them again aren't interpreted |
+| 2026-12-09 | 3D **thrown/held states use our own stand-in**: `Thrown*`, `Shouldered*` and the character-specific `Capture*` states without an animation show `CaptureWaitHi` (the held pose) | The game plays the thrower's animation retargeted onto the victim by named parts (needs `PlCo.dat`'s part table and more of melee-3d-viewer's `parts.ts`); the held pose is much closer than standing |
+| 2026-12-09 | 3D **item type → model is our own matching**: the common items (ids 0x00–0x2A) are their index in `ItCo.dat`'s `itPublicData` item list (HSDLib's script editor loads items by that index); fighters' projectiles are an index into the fighter's article list (`ftData` +0x48). The indices agree with melee-3d-viewer's (MIT) article table and were checked by dumping every article (joints, meshes, states) and by screenshots of replays with lasers, blasters, missiles, Samus's charge shot, Sheik's needles, Dr. Mario's pill, Mario's fireball, Peach's parasol and Mr. Game & Watch's turtle and parachute | Item ids are the Slippi spec's public list; HSDLib (MIT) describes `SBM_Article` / `SBM_ItemState` / `SBM_ItemModel`. Kirby's copy items (0x82–0x99), Fox/Falco's illusion shadows, the capes, Disable and Toad's spores have no mapping (not drawn, logged) |
+| 2026-12-09 | 3D **item state → animation is the identity**: the replay's item state indexes the article's own `SBM_ItemState` list (its `HSD_AnimJoint` plays from the state's first frame, looping when its AOBJ says so); a state past the list or without an animation is the rest pose. melee-3d-viewer's `item-animations.generated.ts` (from the decompilation) is never read | Our own matching from the file's data. The game maps some states to other list entries; where that differs the wrong (or no) animation shows. The state's age isn't in the replay: it is counted by spawn id |
+| 2026-12-09 | 3D **item joint visibility from HSDLib**: joints with `JOBJ_HIDDEN` start hidden and the state's `HSD_A_J_BRANCH` track (HSDLib's `JointTrackType`) shows or hides them (value ≥ 0.5 shown); a joint's own flag decides for its meshes | Mr. Game & Watch's props switch their pictures this way; without it most of them drew nothing |
 
 ---
 
@@ -761,6 +769,8 @@ Goal: at frame N of a replay, hand control of port X to a real controller with t
   - [x] Fighter model in bind pose (envelope / single-bind skinning at rest).
   - [x] Joint animation (figatree tracks) posed by action state + frame from a replay read through `crates/replay`.
   - [ ] Materials / TEV, more stages, effects, HUD (melee-3d-viewer's feature list).
+  - [x] Items and projectiles from the replay's item frames, models from `ItCo.dat` / the fighters' article lists,
+        animated by state where the article has animations (first version: see "6.6 items" in the notes).
   - [x] Viewer source "3D" in the app, driven by the playback controller (first version: see the notes; not yet
         checked on Windows, and the branch still needs `main` merged in).
 - **Rules:** no game data (ISO, `.dat`, anything derived: meshes, textures, tables, screenshots) in the repo; tests needing game files
@@ -1500,3 +1510,59 @@ _(Append here: gotchas, deviations from the plan, things the next agent must kno
   - The panel is **always shown in the library** (a hint when nothing is selected): when it only appeared on the
     first selection, the filter bar wrapped and the list moved down a row under the pointer, so the second click of
     a double-click could open a different replay.
+- **2026-12-09 · 6.6 animation coverage** — branch `step/6.6-3d-anim` (from `step/6.6-3d-port`).
+  - `motion.rs`: `MotionTables::{from_dol, load}` reads the common motion-state table (341 states) and the 27
+    per-fighter tables (Nana's `Nn` is her own) from `main.dol` (`GameFiles::read_dol`): DOL sections from the header,
+    0x20-byte entries (HSDLib `MEX_MoveLogic`, first word = action-table index, `-1` = none). Addresses and counts
+    (`COMMON_TABLE`, `FIGHTER_TABLES`) are melee-3d-viewer `dol.ts`'s (possibly decomp-informed; see the decision log).
+    A disc whose state 0/1 aren't `-1` is "not 1.02" and falls back to name matching.
+  - `actions.rs`: `ActionTable::parse(archive, ftData root)` (+0x0C, 0x18-byte `SBM_FighterAction` entries, the
+    count from `Archive::extent`), `ActionMap::build(code, motion, anims, sources)` → per state `StateAnimation
+    { animation, flags }` (`AnimationFile::index_at`/`Animation::offset` joins the entry's AJ offset to the parsed
+    animation). Nana: her own table first, then Popo's at the same index with Popo's animations. The victim side of
+    a throw (`PlyTaro_Share_ACTION_T<Fighter>Throw…`) counts as unmapped. `stand_in(state)` = `CaptureWaitHi` for
+    `Thrown*`/`Shouldered*`/`Capture*`. Name matching (`animation_for`) remains when the map is empty.
+  - `FighterAssets::load` reads the DOL once per fighter; `load_with(files, code, Some(&motion))` reuses tables.
+    `pose` clamps the frame (no wrap), zeroes `TransN` for `ROOT_MOTION` entries. Callers (app `threed/mod.rs`,
+    `replay_view.rs`) pass `state_age` (no `− 1`).
+  - Coverage (`coverage_when_available` prints it per fighter): before, by name, 4318 of 9207 common states
+    (27 fighters × 341, ~160 each) and 0 specials; now 6942 of 9207 common (252–264 each) and 861 of 882 specials.
+    Unmapped with an index (the entry has no animation): angles/jabs the fighter doesn't have (`AttackS4Hi`,
+    `Attack13`, `Attack100*`; never entered), one of `DownSpotU/D`, `CaptureNeck/Foot`, the throw victims and
+    character captures (stand-in), Kirby/Puff `JumpAerialF/B` (they use their own states). States with index `-1`
+    (deaths, `Sleep`, `Rebirth`, …) fall back to Wait/Fall; melee-3d-viewer keeps the previous pose there.
+  - Ganondorf's sword was a bug: his data file's second high-detail group (the sword) has one option, so HSDLib's
+    default shows it, but the game starts him without it (only his taunt shows it). `fighter::starting_parts(code)`
+    (melee-3d-viewer `DEFAULT_PART`/`PEACH_PARTS`/`PICHU_PARTS`, costume 0) + `Visibility::hidden_from(start)` fix
+    it for Ganondorf, Sheik, Roy, Game & Watch, Peach and Pichu; other costumes are the costume work's. `dump_actions` (svr-render3d example) prints a data file's
+    action table.
+  - Not done: the victim's retargeted throw animation (`parts.ts`, `PlCo.dat`), Kirby's copy hats (more tracks than
+    joints), the `0x04000000` second root, keeping the previous pose for `-1` states.
+- **2026-12-09 · 6.6 items** — Items and projectiles in the 3D view (branch `step/6.6-3d-items`).
+  - `svr_replay::items` (`crates/replay/src/items.rs`): every 0x3B field as a plain `Item` (`misc` and the
+    missile / turnip face / charge helpers, `owner`, `instance_id` as `Option`s for older replays),
+    `items_in_row` and `Replay::items(frame)`. `examples/item_kinds.rs` lists the item types of replays
+    (`ITEM_FRAME=n` prints one frame's items).
+  - `svr_render3d::animjoint`: `HSD_AnimJoint` → `AOBJ` → `FOBJDesc` trees as a `FigaTree` (node i = joint i in
+    preorder), with looping or clamping. `svr_render3d::item`: `Article` (HSDLib's `SBM_Article`), `source(kind)`
+    (item id → `ItCo.dat` index or fighter article), `ItemModel::{srt, visible, pose}` and
+    `ItemLibrary::load(files, kinds) -> (lib, skipped)`: a missing file or model is skipped and reported, never an
+    error. `cargo test -p svr-render3d real_items -- --nocapture` with `SVR_MELEE_ISO` dumps every mapped article.
+  - App: `twod/frames.rs` `ItemState` gained `state, state_age, facing, vel, spawn_id, misc` (read through
+    `svr_replay::items`; the age counts frames in the same state by spawn id). `threed/items.rs` loads the models
+    on the loader thread (opening the disc a second time, to keep `threed::load` unchanged), poses each frame's
+    items (position, facing turn when the article's attributes say it turns, the article's scale, tilt along the
+    velocity for arrows, thrown needles and the missile) and draws them with a pool of `StageRenderer`s per item
+    type. `ThreeDSource::set_show_items` follows the side panel's switch (called in `tab/mod.rs` `paint_3d`).
+  - Checked in screenshots: Falco's laser and blaster, Samus's missile and charge shot, Sheik's needles, Dr.
+    Mario's pill, Mario's fireball, Peach's parasol, Game & Watch's turtle and parachute. Not checked (no replay):
+    Link's and Young Link's items, Ness, Pikachu, Peach's turnip, Ice Climbers, Luigi, Mewtwo, Yoshi's egg, the
+    common items. Game & Watch's other props draw but sit inside his own model, which shows all its props at
+    once (fighter area), so they weren't judged.
+  - Open: the state → animation identity is our own guess (see the decision log); the charge shot is drawn at
+    full size whatever its charge (no public rule for the scale); the turnip's face and material animations
+    (`HSD_MatAnimJoint`, texture swaps, colour flashes) aren't read; held items are drawn at the replay's item
+    position, not attached to the hand joint (`SBM_ItemModel` +8 is read as `held_by` but unused); Kirby's copy
+    items (0x82–0x99, in `PlKbCp*.dat`), Fox/Falco's illusion shadows, the capes, Disable, Toad's spores and
+    the stage / Pokémon items have no model mapping and are logged as not drawn. Each new item instance compiles
+    a `StageRenderer` (its own shader program); fine for a handful, could share one program later.
