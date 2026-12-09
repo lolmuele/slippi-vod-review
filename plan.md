@@ -63,7 +63,7 @@ It is written so that independent agents can each pick up one step, finish it, a
 | 4.1 | Session file format + save/load/autosave | 3.4, 2.6 | done |
 | 4.2 | Missing-replay relinking + portability hooks | 4.1 | done |
 | 5.0 | Stats library (port of slippi-js stats: conversions, combos, actions, overall) | 0.4 | done |
-| 5.1 | Game event detection library | 5.0 | in progress |
+| 5.1 | Game event detection library | 5.0 | done |
 | 5.2 | Event tracks in the timeline + toggles | 5.1, 2.5 | todo |
 | 5.3 | Event navigation + "event → marker" | 5.2, 3.3 | todo |
 | 6.1 | Dolphin + ISO locator and isolated Dolphin config | R1, 0.2 | done |
@@ -488,7 +488,7 @@ Goal: at frame N of a replay, hand control of port X to a real controller with t
   - [x] Stock timeline: when each stock was lost, with the killing move (links into the viewer at that frame).
         _The link opens 2 s before the killing hit, so the lead-up shows._
   - [ ] Event summary from 5.1 once it exists (counts of edgeguards, long punishes, …).
-        _Not done: 5.1 doesn't exist yet (soft dependency). See the implementer notes._
+        _Not done: 5.1 didn't exist then (soft dependency). It does now (`svr_analysis::events`); see 5.1's notes._
 - **Done when:** clicking a replay shows stats within ~1 s and every number matches slippi-js output on the fixtures (5.0 provides the reference files).
 
 ---
@@ -701,8 +701,11 @@ Goal: at frame N of a replay, hand control of port X to a real controller with t
 ### 5.1 Game event detection library (requirement 5)
 - **Touches:** `crates/analysis/src/events/` (pure, no UI), `crates/core/src/types.rs` (`GameEvent`)
 - **Do:**
-  - [ ] `GameEvent { type, frameStart, frameEnd?, actorPort, targetPort, label, data }`.
-  - [ ] Detectors (each a separate module with tunable thresholds in settings):
+  - [x] `GameEvent { type, frameStart, frameEnd?, actorPort, targetPort, label, data }`.
+        _`svr_core::types::GameEvent`; JSON keys are snake_case like the session file (`type`, `frame_start`, …)._
+  - [x] Detectors (each a separate module with tunable thresholds in settings):
+        _Modules group detectors that share a scan (`edge.rs`: edgeguard + recovery). New thresholds:
+        `tech_chase_frames` (60), `shield_pressure_min_hits` (3); the rest are constants, see the notes._
     - `stockTaken`: frame of death, killer, killing move (from the last conversion).
     - `punish` / `longPunish`: conversions from 5.0; "long" = ≥ N moves or ≥ X % (defaults 4 hits / 40 %).
     - `edgeguard`: target is offstage (beyond ledge x, or below the stage) with no double jump or in
@@ -713,10 +716,14 @@ Goal: at frame N of a replay, hand control of port X to a real controller with t
     - `ledgeOption` (the getup option chosen from ledge: roll, getup attack, jump, drop, …).
     - `shieldPressure` (a sequence of hits on shield), `shieldBreak`.
     - `recovery` (back onstage after being offstage), `selfDestruct`.
-  - [ ] Event type registry with display name, default color, and default enabled state.
-  - [ ] Runs on a background thread; results are cached by replay hash.
+  - [x] Event type registry with display name, default color, and default enabled state.
+  - [x] Runs on a background thread; results are cached by replay hash.
+        _`svr_analysis::events::Worker` (in memory, 32 replays); nothing in the app calls it yet (5.2)._
 - **Done when:** every detector has unit tests on fixtures with hand-verified frames
   (document them in `test/fixtures/README.md`).
+  _Done for every detector whose situation is in a fixture. The fixtures have no tech chase, shield
+  pressure or trade: those have hand-built-game tests and were checked by hand on the owner's library
+  (not committed). See the implementer notes._
 
 ### 5.2 Event tracks + toggles
 - **Touches:** `crates/app/src/viewer/timeline/tracks/events/`, side panel "Events" section

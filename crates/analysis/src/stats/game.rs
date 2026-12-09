@@ -45,6 +45,14 @@ pub struct Post {
     pub l_cancel: Option<u8>,
     /// Internal character id.
     pub character: u8,
+    /// In the air (5.1); missing before Slippi 2.0.
+    pub airborne: Option<bool>,
+    /// Jumps left, the ground jump included (5.1); missing before Slippi 2.0.
+    pub jumps_left: Option<u8>,
+    /// Shield health, 60 when full (5.1).
+    pub shield: f32,
+    /// Port index of the player who last hit this one (5.1); `None` when nobody did.
+    pub last_hit_by: Option<u8>,
 }
 
 /// One player (the port's leader; Nana is ignored, like slippi-js) on one frame.
@@ -72,6 +80,8 @@ impl GameFrame {
 pub struct Game {
     pub players: Vec<Player>,
     pub is_teams: bool,
+    /// Stage id (Slippi's, as in slippi-js `settings.stageId`) (5.1).
+    pub stage: u16,
     /// Every frame from [`FIRST_FRAME`] on, in order, up to the first frame that is missing or
     /// lacks a player (slippi-js only computes stats on completely received frames, in order).
     pub frames: Vec<GameFrame>,
@@ -132,6 +142,10 @@ fn read_player(data: &Data, row: usize) -> Option<PlayerFrame> {
             direction: at!(post.direction, row),
             l_cancel: opt_at!(post.l_cancel, row),
             character: at!(post.character, row),
+            airborne: opt_at!(post.airborne, row).map(|a: u8| a != 0),
+            jumps_left: opt_at!(post.jumps, row),
+            shield: at!(post.shield, row),
+            last_hit_by: Some(at!(post.last_hit_by, row)).filter(|&p: &u8| p < 4),
         },
     })
 }
@@ -171,6 +185,7 @@ impl Game {
         Self {
             players,
             is_teams: start.is_teams,
+            stage: start.stage,
             frames,
             latest_frame: replay.last_frame().unwrap_or(FIRST_FRAME),
             complete: replay.summary.end.is_some(),
