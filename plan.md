@@ -74,7 +74,7 @@ It is written so that independent agents can each pick up one step, finish it, a
 | 5.0 | Stats library (port of slippi-js stats: conversions, combos, actions, overall) | 0.4 | done |
 | 5.1 | Game event detection library | 5.0 | done |
 | 5.2 | Event tracks in the timeline + toggles | 5.1, 2.5 | done |
-| 5.3 | Event navigation + "event → marker" | 5.2, 3.3 | todo |
+| 5.3 | Event navigation + "event → marker" | 5.2, 3.3 | done |
 | 6.1 | Dolphin + ISO locator and isolated Dolphin config | R1, 0.2 | done |
 | 6.2 | HQ render jobs (frame dump → video) | 6.1 | todo |
 | 6.3 | Video playback source with frame sync | 6.2, 2.3 | todo |
@@ -226,6 +226,7 @@ but they aren't tested), live spectating of games in progress.
 | 2026-12-09 | **Deeper analysis (milestone 9) is explainable and coach-confirmed**: every verdict (execution / decision / outplayed / trade / unclear) carries its frames, inputs and a sentence of evidence; rules before any learned model; the coach confirms or overrides and that is saved in the session. R4 labels real openings with the owner first | A wrong verdict shown as fact in a live lesson does more harm than none; the ground truth tells us which classes the replay data can really separate |
 | 2026-12-09 | **A tab's event types are saved only once the user picks them**: an empty `enabled_event_types` means "the settings' defaults" (which is also what tabs saved before 5.2 have); `display.no_event_types` marks a tab with every type switched off; ids this version doesn't know are kept. Failed attempts (`result: fail`) are drawn fainter on the timeline | Changing the defaults reaches every tab that never chose; old sessions open with the defaults and don't show as unsaved; round trips stay exact |
 | 2026-12-09 | **One event-detection worker for the whole app** (`viewer/events/service.rs`), started on first use, results kept by replay path; a timeline click on an event seeks `event_lead_in_frames` before it | Tabs of the same replay share the cache; detection never runs on the UI thread; the lead-in shows what led to the event |
+| 2026-12-09 | **A marker made from an event sits on the event's first frame** (not the lead-in frame), with the event's text as label and its type's colour; a frame that already has a marker gets no second one. `E` / `Shift+E` and the list's rows go to the lead-in frame, like timeline clicks | The marker marks the moment; playing into it from the lead-in (or a pause action) shows what led to it. One marker per frame keeps bulk runs safe to repeat (a punish and its neutral win start on the same frame) |
 
 ---
 
@@ -766,10 +767,12 @@ Goal: at frame N of a replay, hand control of port X to a real controller with t
 ### 5.3 Event navigation + "event → marker"
 - **Touches:** events side panel, markers
 - **Do:**
-  - [ ] `E` / `Shift+E` jump between enabled events.
-  - [ ] An events list in the side panel (filterable); right-click → "create marker here"
+  - [x] `E` / `Shift+E` jump between enabled events.
+        _Like a timeline click, they land a lead-in (`event_lead_in_frames`) before the event._
+  - [x] An events list in the side panel (filterable); right-click → "create marker here"
         (pre-filled label, optional pause action).
-  - [ ] "Create markers for all X" bulk action (e.g. every stock taken).
+  - [x] "Create markers for all X" bulk action (e.g. every stock taken).
+        _Two ways: right-click a type's checkbox, or "Create markers for these N" under the (filtered) list._
 - **Done when:** a session can be prepared almost entirely from detected events.
 
 ### 6.1 Dolphin + ISO locator and isolated config
@@ -2100,3 +2103,27 @@ _(Append here: gotchas, deviations from the plan, things the next agent must kno
   - **For 5.3:** `TimelineAction::ItemClicked { track, index }` for an event track: `events::is_event_track(track)`,
     and the item's event is the `index`-th event of that type (per-type tracks) or of the shown types (combined) in
     `TabEvents::events()` order; a helper returning the shown events in track order would make that direct.
+- **2026-12-09 · 5.3** — Event navigation and markers from events.
+  - `TabEvents::shown` (the shown types' events by start frame), `next_after` / `previous_before` (`E` / `Shift+E`, on
+    the lead-in frames: a moment into an event, `Shift+E` goes back to its start), `events::watch_from`,
+    `events::matches` (the list's filter: every word in the label or type name, ignoring case) and
+    `events::marker_for` (a marker on `frame_start`, label = the event's text, the type's colour, optional pause).
+  - `Markers::insert` adds a ready-made marker unless its frame has one; `Markers::has_frame`.
+  - The Events section's list (`events/ui.rs`): rows of the shown types, filter field, "you are here" highlight (the last
+    event whose lead-in frame is at or before the playhead), click = watch, right-click = watch / "Create marker
+    here…" (opens the marker editor to rename it). Under it: "Markers made here pause playback" and "Create markers
+    for these N" (the filtered list); a type's checkbox has "Create markers for all N (type)" on right-click. The
+    result ("Made 3 markers (1 already had one on their frame)") shows under the list. The filter and the pause
+    switch aren't saved.
+  - The list sits inside the side panel's scroll area: a nested `ScrollArea` takes only the height left on screen,
+    so it sets `min_scrolled_height` (up to ten rows) to stay usable.
+  - The markers list now cuts long labels short (`Button::truncate`) so Edit / × stay visible; the full label is in
+    the tooltip. Event labels are long.
+  - Keybindings: `E` / `Shift+E` (`event.next` / `event.previous`) are no longer marked "later".
+  - The tab test harness now lays out five passes after loading: when detection finished last, one pass left the
+    timeline rows unsettled and a test clicking a row failed when run alone (it passed in the full suite).
+  - Checked in the real app (Xvfb, release, FD fixture): `E` twice went to 0:33.54 then 0:38.25 (a second before the
+    first stock and the first long punish); right-click → "Create marker here…" made a marker at 0:55.35 and opened
+    the editor; typing "stock" in Find left the 5 stock events (the typed letters didn't trigger shortcuts); with
+    "pause" ticked, "Create markers for these 5" made 5 pausing markers on the Markers row.
+  - Not done: right-clicking an event on the timeline itself (the timeline has no context menus yet).

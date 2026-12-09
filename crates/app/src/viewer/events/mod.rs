@@ -1,5 +1,6 @@
-//! Game events in the viewer (plan 5.2): the events 5.1 detects, as timeline tracks the user
-//! switches per type, and the "Events" section of the side panel.
+//! Game events in the viewer (plan 5.2, 5.3): the events 5.1 detects, as timeline tracks the
+//! user switches per type, the "Events" section of the side panel (switches and a filterable list
+//! that turns events into markers), and `E` / `Shift+E` to go from event to event.
 //!
 //! [`TabEvents`] is a tab's choice of types and layout plus its detected events (pure, tested
 //! without egui); [`service`] runs detection for all tabs on one background thread
@@ -17,7 +18,8 @@ use svr_analysis::events::{EVENT_TYPES, EventType, event_type};
 use svr_core::Frame;
 use svr_core::consts::format_frame_time;
 use svr_core::settings::{EventThresholds, Settings};
-use svr_core::types::{GameEvent, Rgba};
+use svr_core::types::{GameEvent, Marker, Rgba};
+use uuid::Uuid;
 
 /// Ids of the event tracks start with this (`events.edgeguard`, or `events` for the combined one).
 pub const TRACK_PREFIX: &str = "events";
@@ -80,6 +82,12 @@ pub struct TabEvents {
     /// One combined track instead of one per type.
     pub combined: bool,
     pub detection: Detection,
+    /// The list's filter text (not saved).
+    pub filter: String,
+    /// Whether markers made from events pause playback (not saved).
+    pub pause_markers: bool,
+    /// What the last "create markers" did, shown under the list.
+    pub note: Option<String>,
 }
 
 impl TabEvents {
@@ -88,7 +96,7 @@ impl TabEvents {
         Self {
             chosen,
             combined,
-            detection: Detection::Idle,
+            ..Self::default()
         }
     }
 
@@ -165,6 +173,52 @@ impl TabEvents {
         out
     }
 
+    /// The events of the shown types, by start frame (detection's order is kept for ties).
+    pub fn shown(&self, prefs: &EventPrefs) -> Vec<&GameEvent> {
+        let enabled = self.enabled(prefs);
+        let mut out: Vec<&GameEvent> = self
+            .events()
+            .map(|e| e.as_slice())
+            .unwrap_or_default()
+            .iter()
+            .filter(|e| enabled.contains(&e.kind))
+            .collect();
+        out.sort_by_key(|e| e.frame_start);
+        out
+    }
+
+    /// Where `E` goes from `frame`: the nearest shown event watched from after `frame` (see
+    /// [`watch_from`]).
+    pub fn next_after(
+        &self,
+        prefs: &EventPrefs,
+        frame: Frame,
+        lead_in: Frame,
+        first: Frame,
+    ) -> Option<Frame> {
+        self.shown(prefs)
+            .into_iter()
+            .map(|e| watch_from(e, lead_in, first))
+            .filter(|&f| f > frame)
+            .min()
+    }
+
+    /// Where `Shift+E` goes from `frame`: the last shown event watched from before `frame` (a
+    /// moment into an event, that's its own start, like a media player's "previous").
+    pub fn previous_before(
+        &self,
+        prefs: &EventPrefs,
+        frame: Frame,
+        lead_in: Frame,
+        first: Frame,
+    ) -> Option<Frame> {
+        self.shown(prefs)
+            .into_iter()
+            .map(|e| watch_from(e, lead_in, first))
+            .filter(|&f| f < frame)
+            .max()
+    }
+
     /// The timeline tracks for the enabled types (empty until events are detected). A click on
     /// an item seeks `lead_in` frames before the event, but not before `first_frame`.
     pub fn tracks(&self, prefs: &EventPrefs, lead_in: Frame, first_frame: Frame) -> Vec<Track> {
@@ -173,13 +227,7 @@ impl TabEvents {
         };
         let enabled = self.enabled(prefs);
         let shown = |e: &&GameEvent| enabled.contains(&e.kind);
-        let item = |e: &GameEvent| {
-            item(
-                e,
-                event_type(&e.kind),
-                (e.frame_start - lead_in.max(0)).max(first_frame),
-            )
-        };
+        let item = |e: &GameEvent| item(e, event_type(&e.kind), watch_from(e, lead_in, first_frame));
         if self.combined {
             if enabled.is_empty() {
                 return Vec::new();
@@ -199,6 +247,37 @@ impl TabEvents {
             })
             .collect()
     }
+}
+
+/// Where watching an event starts: `lead_in` frames before it, but not before `first`.
+pub fn watch_from(e: &GameEvent, lead_in: Frame, first: Frame) -> Frame {
+    (e.frame_start - lead_in.max(0)).max(first)
+}
+
+/// Whether an event fits the list's filter: every word of `query` is in its label or its
+/// type's name, ignoring case ("puff edge" finds Puff's edgeguards).
+pub fn matches(e: &GameEvent, query: &str) -> bool {
+    let kind = event_type(&e.kind).map_or(e.kind.as_str(), |t| t.name);
+    let text = format!("{} {kind}", e.label).to_lowercase();
+    query.to_lowercase().split_whitespace().all(|w| text.contains(w))
+}
+
+/// A marker on an event's first frame, labelled and coloured like it; with `pause`, playback
+/// stops there.
+pub fn marker_for(e: &GameEvent, pause: bool) -> Marker {
+    let color = event_type(&e.kind).map_or(Rgba([160, 160, 160, 255]), |t| t.color);
+    let mut m = Marker {
+        id: Uuid::new_v4(),
+        frame: e.frame_start,
+        label: e.label.clone(),
+        color,
+        note: None,
+        actions: Vec::new(),
+    };
+    if pause {
+        crate::viewer::markers::actions::ensure_pause(&mut m);
+    }
+    m
 }
 
 /// The known ids of `list`, in registry order, once each.
@@ -388,6 +467,66 @@ mod tests {
             ..t
         };
         assert!(e.needs_request(&changed));
+    }
+
+    #[test]
+    fn e_and_shift_e_go_between_shown_events_with_the_lead_in() {
+        let prefs = EventPrefs {
+            defaults: vec!["stock-taken".into(), "edgeguard".into()],
+            ..EventPrefs::default()
+        };
+        let e = ready(sample());
+        let starts: Vec<_> = e.shown(&prefs).iter().map(|e| e.frame_start).collect();
+        assert_eq!(starts, [500, 1000, 2000, 3000], "punish isn't shown");
+        assert_eq!(e.next_after(&prefs, -123, 60, -123), Some(440));
+        assert_eq!(e.next_after(&prefs, 440, 60, -123), Some(940));
+        assert_eq!(e.next_after(&prefs, 2950, 60, -123), None);
+        assert_eq!(
+            e.previous_before(&prefs, 1000, 60, -123),
+            Some(940),
+            "into an event: its start"
+        );
+        assert_eq!(e.previous_before(&prefs, 940, 60, -123), Some(440));
+        assert_eq!(e.previous_before(&prefs, 440, 60, -123), None);
+        // With a long lead-in the first event starts at the first frame (not after it): the next is 1000 − 1000.
+        assert_eq!(e.next_after(&prefs, -123, 1000, -123), Some(0));
+        assert_eq!(
+            TabEvents::default().next_after(&prefs, 0, 60, -123),
+            None,
+            "not detected yet"
+        );
+    }
+
+    #[test]
+    fn the_filter_wants_every_word_in_label_or_type() {
+        let mut e = ev("edgeguard", 0, None, None);
+        e.label = "Fox edgeguards Marth — success, 2 hits, 38%".into();
+        assert!(matches(&e, ""));
+        assert!(matches(&e, "marth"));
+        assert!(matches(&e, "FOX  success"));
+        assert!(matches(&e, "edgeguard"), "the type's name");
+        assert!(!matches(&e, "fox fail"));
+        let s = ev("stock-taken", 0, None, None);
+        assert!(matches(&s, "stock taken"), "type name: Stock taken");
+    }
+
+    #[test]
+    fn markers_from_events() {
+        let mut e = ev("edgeguard", 1000, Some(1200), Some("success"));
+        e.label = "Fox edgeguards Marth — success".into();
+        let m = marker_for(&e, false);
+        assert_eq!(
+            (m.frame, m.label.as_str()),
+            (1000, "Fox edgeguards Marth — success")
+        );
+        assert_eq!(m.color, event_type("edgeguard").unwrap().color);
+        assert!(m.actions.is_empty());
+        let p = marker_for(&e, true);
+        assert!(matches!(
+            p.actions[..],
+            [svr_core::types::MarkerAction::Pause { .. }]
+        ));
+        assert_ne!(m.id, p.id);
     }
 
     #[test]

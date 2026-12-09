@@ -110,6 +110,22 @@ impl Markers {
         id
     }
 
+    /// Add a marker made elsewhere (from an event, 5.3) and return its id; `None` if there
+    /// already is a marker on its frame (nothing is added then).
+    pub fn insert(&mut self, marker: Marker) -> Option<Uuid> {
+        if self.list.iter().any(|m| m.frame == marker.frame) {
+            return None;
+        }
+        let id = marker.id;
+        self.list.push(marker);
+        Some(id)
+    }
+
+    /// Whether a marker sits on `frame`.
+    pub fn has_frame(&self, frame: Frame) -> bool {
+        self.list.iter().any(|m| m.frame == frame)
+    }
+
     /// Remove a marker; returns whether there was one.
     pub fn remove(&mut self, id: Uuid) -> bool {
         let before = self.list.len();
@@ -215,6 +231,22 @@ mod tests {
             "Marker 2",
             "no number: after the count"
         );
+    }
+
+    #[test]
+    fn insert_keeps_the_marker_and_skips_taken_frames() {
+        let mut m = Markers::default();
+        m.add(100);
+        let mut made = m.all()[0].clone();
+        made.id = Uuid::new_v4();
+        made.label = "Roy takes a stock".into();
+        assert_eq!(m.insert(made.clone()), None, "frame 100 has one");
+        made.frame = 200;
+        assert_eq!(m.insert(made.clone()), Some(made.id));
+        assert_eq!(m.get(made.id), Some(&made));
+        assert!(m.has_frame(200) && !m.has_frame(300));
+        let next = m.add(300);
+        assert_eq!(m.get(next).unwrap().label, "Marker 2", "numbering goes on");
     }
 
     #[test]

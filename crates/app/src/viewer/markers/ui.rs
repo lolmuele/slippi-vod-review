@@ -24,6 +24,9 @@ fn remember(ui: &Ui, key: Id, r: &egui::Response) {
     ui.ctx().data_mut(|d| d.insert_temp(key, r.rect));
 }
 
+/// Room the Edit and × buttons of a row take.
+const BUTTONS_W: f32 = 64.0;
+
 /// The side panel's list: markers sorted by frame, each with jump, edit and delete. `layers`
 /// (id, name) name the layers in the hover text's actions.
 pub fn list(
@@ -48,13 +51,16 @@ pub fn list(
             let (r, _) = ui.allocate_exact_size(egui::vec2(10.0, 10.0), Sense::hover());
             ui.painter().circle_filled(r.center(), 5.0, color32(m.color));
             let text = format!("{}  {}", format_frame_time(m.frame), m.label);
-            let jump = ui.selectable_label(false, text);
+            // Leave room for Edit and ×: long labels (made from events) are cut short.
+            let width = (ui.available_width() - BUTTONS_W).max(40.0);
+            let jump = ui
+                .allocate_ui(egui::vec2(width, ui.spacing().interact_size.y), |ui| {
+                    ui.add(egui::Button::selectable(false, text).truncate())
+                })
+                .inner;
             remember(ui, row_id(id, m.id, "jump"), &jump);
-            let mut tip = m
-                .note
-                .clone()
-                .filter(|n| !n.is_empty())
-                .unwrap_or_else(|| "Jump here".into());
+            let note = m.note.clone().filter(|n| !n.is_empty());
+            let mut tip = format!("{}\n{}", m.label, note.as_deref().unwrap_or("Jump here"));
             if !m.actions.is_empty() {
                 let name = |l: Uuid| layers.iter().find(|(i, _)| *i == l).map(|(_, n)| n.clone());
                 let what = super::actions::summary(&m.actions, name);
