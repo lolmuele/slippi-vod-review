@@ -105,6 +105,11 @@ pub struct EventThresholds {
     pub long_punish_min_percent: f32,
     /// Clicking an event seeks this many frames before it.
     pub event_lead_in_frames: i32,
+    /// A tech or missed tech is a tech chase when the opponent hits or grabs the player within
+    /// this many frames of it.
+    pub tech_chase_frames: i32,
+    /// Hits on a shield in a row (each within half a second of the last) that count as shield pressure.
+    pub shield_pressure_min_hits: u32,
 }
 
 impl Default for EventThresholds {
@@ -113,6 +118,8 @@ impl Default for EventThresholds {
             long_punish_min_hits: 4,
             long_punish_min_percent: 40.0,
             event_lead_in_frames: 60,
+            tech_chase_frames: 60,
+            shield_pressure_min_hits: 3,
         }
     }
 }
@@ -168,6 +175,16 @@ impl Settings {
                 field: "event_lead_in_frames",
             });
         }
+        if !(1..=600).contains(&e.tech_chase_frames) {
+            issues.push(SettingsIssue::ThresholdOutOfRange {
+                field: "tech_chase_frames",
+            });
+        }
+        if !(1..=100).contains(&e.shield_pressure_min_hits) {
+            issues.push(SettingsIssue::ThresholdOutOfRange {
+                field: "shield_pressure_min_hits",
+            });
+        }
         for (command, key) in &self.keybind_overrides {
             if key.trim().is_empty() {
                 issues.push(SettingsIssue::EmptyKeybind {
@@ -205,6 +222,10 @@ impl Settings {
                     "long_punish_min_hits" => self.events.long_punish_min_hits = def.long_punish_min_hits,
                     "long_punish_min_percent" => {
                         self.events.long_punish_min_percent = def.long_punish_min_percent;
+                    }
+                    "tech_chase_frames" => self.events.tech_chase_frames = def.tech_chase_frames,
+                    "shield_pressure_min_hits" => {
+                        self.events.shield_pressure_min_hits = def.shield_pressure_min_hits;
                     }
                     _ => self.events.event_lead_in_frames = def.event_lead_in_frames,
                 }
@@ -380,6 +401,8 @@ mod tests {
         s.events.long_punish_min_hits = 0;
         s.events.long_punish_min_percent = f32::NAN;
         s.events.event_lead_in_frames = -5;
+        s.events.tech_chase_frames = 0;
+        s.events.shield_pressure_min_hits = 0;
         s.keybind_overrides.insert("x".into(), " ".into());
         let issues = s.validate();
         assert!(issues.contains(&SettingsIssue::DuplicateReplayDir("/a".into())));
@@ -389,7 +412,7 @@ mod tests {
                 .iter()
                 .filter(|i| matches!(i, SettingsIssue::ThresholdOutOfRange { .. }))
                 .count(),
-            3
+            5
         );
         assert!(issues.contains(&SettingsIssue::EmptyKeybind { command: "x".into() }));
 

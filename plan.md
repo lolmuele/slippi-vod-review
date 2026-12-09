@@ -72,7 +72,7 @@ It is written so that independent agents can each pick up one step, finish it, a
 | 4.1 | Session file format + save/load/autosave | 3.4, 2.6 | done |
 | 4.2 | Missing-replay relinking + portability hooks | 4.1 | done |
 | 5.0 | Stats library (port of slippi-js stats: conversions, combos, actions, overall) | 0.4 | done |
-| 5.1 | Game event detection library | 5.0 | todo |
+| 5.1 | Game event detection library | 5.0 | done |
 | 5.2 | Event tracks in the timeline + toggles | 5.1, 2.5 | todo |
 | 5.3 | Event navigation + "event → marker" | 5.2, 3.3 | todo |
 | 6.1 | Dolphin + ISO locator and isolated Dolphin config | R1, 0.2 | done |
@@ -208,6 +208,10 @@ but they aren't tested), live spectating of games in progress.
 | 2026-12-09 | 3D **follow camera's smallest box 112 × 64** (was 140 × 80) | Our own camera (not ported); with fighters close together the game in Dolphin shows them about 1.25× bigger (FD, Yoshi's Story, Battlefield, FoD compared at the same frames) |
 | 2026-12-09 | 3D **merged into main with five decompilation-cited facts kept**: DOL offsets (`dol.ts`), starting parts + root motion, item article indices/drawing, G&W offsets, Kirby hats groundwork | The owner chose to keep them for the merge rather than drop the features; they are facts restated in our own code, no decompilation code or game data in the repo. Step 6.7 tracks re-deriving them by observation |
 | 2026-12-09 | **Claims are made on GitHub, not locally**: a step is taken if `origin/main` marks it `in progress`, an open PR names it, or a `step/<id>-*` branch is unmerged; the claim is a pushed branch with a draft PR opened before any code; merged branches are deleted | Several agents work in parallel. A claim commit kept on one machine until the PR (as 4.2 and 6.6 did on the same day) is invisible to the others, so two of them could build the same step |
+| 2026-12-09 | **Game events**: `GameEvent.kind` is a registry id string (`"edgeguard"`, kebab-case, the same ids as `ViewState.enabled_event_types`); ports are port indexes; `label` is built by the detector; type-specific details go in a free `data` map. JSON keys are snake_case like the rest of the session file | The core doesn't need to know the detectors; new types need no schema change; 5.2's tooltips and 5.3's marker labels use `label` as is |
+| 2026-12-09 | **Punish vs long punish are exclusive**: each conversion (from 5.0, so 1v1 only) is either a `long-punish` (≥ N moves or ≥ X %), a `punish` (≥ 2 moves or a kill) or neither; every conversion also gives one opening event (`neutral-win` / `counter-hit` / one `trade` per pair) | A conversion shows up once on the timeline; single pokes would drown the punish track but are exactly what openings count |
+| 2026-12-09 | **Who took a stock**: the opponent who last damaged the player, unless the player was *safe* after that hit (standing, on the ledge or the respawn platform, not in hitstun, teching or lying after a missed tech): then it's a self-destruct, except when an opponent hung on the ledge in the last second (ledgehog → that opponent). A shield break counts as the breaker's hit | Matches slippi-js's conversions on the checked case (a missed tech at the edge, slide off, die = the hitter's kill); intentional run-offs and Rollouts off the stage come out as self-destructs |
+| 2026-12-09 | **Edgeguard** = an offstage span (in the air past a ledge or > 10 units below the stage, until standing, holding the ledge or dying) in which the target used their double jump or a recovery move (special fall or a character-specific state) and an opponent hit them, or held the ledge as they died; success = died. Ledge x of the 6 legal stages is duplicated in `svr-analysis` (`events/geometry.rs`) from the 2D renderer's measurements; other stages get no edgeguards or recoveries | The spec's conditions with a concrete "offstage"; a hit that only launched them (onstage) isn't an edgeguard. The analysis crate can't depend on the app |
 
 ---
 
@@ -498,7 +502,7 @@ Goal: at frame N of a replay, hand control of port X to a real controller with t
   - [x] Stock timeline: when each stock was lost, with the killing move (links into the viewer at that frame).
         _The link opens 2 s before the killing hit, so the lead-up shows._
   - [ ] Event summary from 5.1 once it exists (counts of edgeguards, long punishes, …).
-        _Not done: 5.1 doesn't exist yet (soft dependency). See the implementer notes._
+        _Not done: 5.1 didn't exist then (soft dependency). It does now (`svr_analysis::events`); see 5.1's notes._
 - **Done when:** clicking a replay shows stats within ~1 s and every number matches slippi-js output on the fixtures (5.0 provides the reference files).
 
 ---
@@ -711,8 +715,11 @@ Goal: at frame N of a replay, hand control of port X to a real controller with t
 ### 5.1 Game event detection library (requirement 5)
 - **Touches:** `crates/analysis/src/events/` (pure, no UI), `crates/core/src/types.rs` (`GameEvent`)
 - **Do:**
-  - [ ] `GameEvent { type, frameStart, frameEnd?, actorPort, targetPort, label, data }`.
-  - [ ] Detectors (each a separate module with tunable thresholds in settings):
+  - [x] `GameEvent { type, frameStart, frameEnd?, actorPort, targetPort, label, data }`.
+        _`svr_core::types::GameEvent`; JSON keys are snake_case like the session file (`type`, `frame_start`, …)._
+  - [x] Detectors (each a separate module with tunable thresholds in settings):
+        _Modules group detectors that share a scan (`edge.rs`: edgeguard + recovery). New thresholds:
+        `tech_chase_frames` (60), `shield_pressure_min_hits` (3); the rest are constants, see the notes._
     - `stockTaken`: frame of death, killer, killing move (from the last conversion).
     - `punish` / `longPunish`: conversions from 5.0; "long" = ≥ N moves or ≥ X % (defaults 4 hits / 40 %).
     - `edgeguard`: target is offstage (beyond ledge x, or below the stage) with no double jump or in
@@ -723,10 +730,14 @@ Goal: at frame N of a replay, hand control of port X to a real controller with t
     - `ledgeOption` (the getup option chosen from ledge: roll, getup attack, jump, drop, …).
     - `shieldPressure` (a sequence of hits on shield), `shieldBreak`.
     - `recovery` (back onstage after being offstage), `selfDestruct`.
-  - [ ] Event type registry with display name, default color, and default enabled state.
-  - [ ] Runs on a background thread; results are cached by replay hash.
+  - [x] Event type registry with display name, default color, and default enabled state.
+  - [x] Runs on a background thread; results are cached by replay hash.
+        _`svr_analysis::events::Worker` (in memory, 32 replays); nothing in the app calls it yet (5.2)._
 - **Done when:** every detector has unit tests on fixtures with hand-verified frames
   (document them in `test/fixtures/README.md`).
+  _Done for every detector whose situation is in a fixture. The fixtures have no tech chase, shield
+  pressure or trade: those have hand-built-game tests and were checked by hand on the owner's library
+  (not committed). See the implementer notes._
 
 ### 5.2 Event tracks + toggles
 - **Touches:** `crates/app/src/viewer/timeline/tracks/events/`, side panel "Events" section
@@ -1873,3 +1884,32 @@ _(Append here: gotchas, deviations from the plan, things the next agent must kno
     absolute path, `replays/b.slp` and kept the missing one's hash. Moving the missing replay into the library folder
     while the app ran relinked it within seconds (message, dot). The Locate… file dialog wasn't tried (no portal on
     Xvfb); `locate` is tested end to end without it.
+- **2026-12-09 · 5.1** — Event detection: `svr_analysis::events` (`crates/analysis/src/events/`).
+  - Use: `events::detect_replay(&replay, &settings.events)` → `Vec<GameEvent>` sorted by start frame, or
+    `events::detect(&game, &stats, &thresholds)` when the stats are already computed. `EVENT_TYPES` is the registry
+    (id, name, description, colour, enabled by default); `event_type(id)`, `default_enabled()` (stock taken, long
+    punish, edgeguard, tech chase, shield break, self-destruct) for a new tab's `enabled_event_types`.
+  - `events::Worker::start(notify)` runs detection on its own thread: `request(path, thresholds)`, results from
+    `try_recv()` as `Done { path, thresholds, result: Ok((sha256, Arc<Vec<GameEvent>>)) }`. It hashes the file's bytes
+    (same lower-case hex as the indexer) and keeps the last 32 results by hash + thresholds, so a renamed or moved
+    replay isn't analysed again; panics in detection come back as errors. Not used by the app yet: 5.2 should start
+    one (or share 1.4's details worker) and call `request` when a tab opens or the thresholds change.
+  - What each type counts is in each module's doc and in the registry's descriptions. Constants that aren't settings:
+    ledgehog window 60 frames, recovery needs a jump/recovery move or 30 frames offstage, shield-pressure gap 30
+    frames, ledgedash within 20 frames of letting go, "below the stage" = 10 units under the surface.
+  - Data added to `stats::Game` / `stats::Post` (additive, outside `events/`): `stage`, `airborne`, `jumps_left`,
+    `shield`, `last_hit_by`. `crates/core`: `GameEvent` in `types.rs`; `EventThresholds` gains `tech_chase_frames`
+    (60) and `shield_pressure_min_hits` (3), validated and sanitized like the others (old settings files keep loading).
+    There is no settings UI for the thresholds yet.
+  - Doubles: conversions (so punishes and openings) are 1v1 only, as in slippi-js; the other detectors work for any
+    player count (the actor of a shield hit or grab is the closest opponent). Needs Slippi ≥ 2.0 for airborne/jumps:
+    older replays get no edgeguards/recoveries, and their self-destructs are only judged from ledge holds.
+  - Tests: hand-checked fixture frames (listed in `test/fixtures/README.md`) for stocks, self-destructs, edgeguards,
+    recoveries, missed techs, ledge options, punishes, openings and the shield break; hand-built games for every
+    detector, including tech chases, shield pressure, trades and ledgedashes, which no fixture has. Also checked by hand
+    on 200 replays of the owner's library (not committed): no failures, ~58 ms per replay in release including reading;
+    a tech chase (missed tech, dash attack 4 frames later), a Fox drill + shine shield pressure, a drop jump and a
+    platform missed tech that slid off matched the frames. The 8-minute fixture takes 0.14 s from file to events.
+  - `cargo run -p svr-analysis --example events -- <file.slp>…` prints every event of replays (handy for checking a
+    detector on a new replay).
+  - **For 1.4:** its event summary can now count `detect` results; compute them in the details worker next to the stats.

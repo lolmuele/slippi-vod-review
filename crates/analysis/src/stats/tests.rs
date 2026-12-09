@@ -144,6 +144,7 @@ fn game(frames: &[(Post, Post)]) -> Game {
     Game {
         players: vec![Player { index: 0, team: None }, Player { index: 1, team: None }],
         is_teams: false,
+        stage: 32,
         frames: frames
             .iter()
             .enumerate()

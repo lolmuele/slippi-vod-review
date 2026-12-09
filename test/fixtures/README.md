@@ -40,8 +40,33 @@ Character and stage IDs below are Slippi's external IDs (as in slippi-js `getSet
 
 - **No replay older than 3.0:** the owner's folder only has 3.19.0–3.20.0. Add one if an old replay
   turns up (anonymize it first).
-- Frame numbers of interesting moments (edgeguards, long punishes, …) are added by step 5.1 when its
-  detectors get hand-verified tests.
+- **No tech chase, shield pressure or trade** in any fixture (one tech in place, one shield hit in
+  all of them): step 5.1 tests those detectors on hand-built games only. A short anonymized replay
+  with these would close the gap.
+
+## Hand-checked event frames (step 5.1)
+
+Checked frame by frame in the post-frame data (action state, position, percent, last hit by);
+`crates/analysis/src/events/tests.rs` asserts them. Ports: P1 = port 0. Print every event of a
+replay with `cargo run -p svr-analysis --example events -- <file.slp>`.
+
+| File | Frames | Event | What happens |
+|---|---|---|---|
+| `ko-fd-puff-falcon-v3.20.slp` | 190 | ledge option | Puff hangs until 189, ledge attack (`0x101`) from 190: get-up attack |
+| | 977…1218 | recovery | Puff knocked off (23%), floats back with her jumps, ledge catch at 1218 |
+| | 1255, 2326 | counter hit | First hits of conversions slippi-js calls counter-attacks |
+| | 2055 | stock taken | Falcon Punch (state `0x15b`, move 18) launches Puff at 2010; right blast zone at 2055 |
+| | 2326…2791 | long punish | Falcon: down throw, bair, down throw, uair (4 hits, 39%) |
+| | 4506…4566 | missed tech | Puff misses (face up), rolls backward with the face-down roll |
+| | 5170 / 5260 | missed tech / stock taken | Puff's bair hits Falcon at 5145; he misses the tech at the edge, slides off, air-dodges offstage, dies at 5260: Puff's kill, not a self-destruct |
+| | 5690…5840 | edgeguard (success) | Puff knocked past the ledge; Falcon jumps out, dair at 5797 (44 → 60%); bottom blast zone at 5840 |
+| `ko-ps-roy-puff-v3.19.1.slp` | 134, 833, 1495, 2352 | stock taken | Roy's up-B (move 20) star-KOs Puff at ~5%, four times |
+| `lras-fod-fox-puff-v3.19.0.slp` | 932…974, 1147, 1344 | self-destruct | Quitting: Puff rolls out off the right side at 0%, then Fox and Puff again |
+| `timeout-dl-puff-ditto-v3.19.1.slp` | 8389 / 8412 | shield break / stock taken | P1's shield breaks, Jigglypuff flies off the top: P2's stock ("Shield Break") |
+| | 25315…25499 | self-destruct | P2 jumps off and Rollouts (`0x16c`, `0x172`) under the ledge |
+
+`broken-peppi-panic.slp`'s frames are corrupt (states jump back and forth), so its events mean
+nothing; the tests only check that it and the other broken files and the doubles game don't fail.
 
 ## Adding a fixture
 

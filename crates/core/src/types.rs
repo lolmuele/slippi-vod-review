@@ -221,9 +221,64 @@ pub struct SessionFile {
     pub updated_at: String,
 }
 
+/// Something that happened in a game, found by an event detector (5.1, `svr_analysis::events`).
+/// Shown as timeline tracks (5.2) and turned into markers (5.3).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct GameEvent {
+    /// The event type's id in the registry (`svr_analysis::events::EVENT_TYPES`), e.g. `"edgeguard"`;
+    /// the same ids as [`ViewState::enabled_event_types`].
+    #[serde(rename = "type")]
+    pub kind: String,
+    pub frame_start: Frame,
+    /// Last frame of an event that lasts (a punish, an edgeguard); `None` for a moment (a death).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub frame_end: Option<Frame>,
+    /// Port index (0 = P1) of the player who did it, if anyone did.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub actor_port: Option<u8>,
+    /// Port index of the player it happened to.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target_port: Option<u8>,
+    /// A short description for tooltips and marker labels, e.g. "Fox edgeguards Marth — success".
+    pub label: String,
+    /// Details that depend on the type (`result`, `hits`, `damage`, `move`, …).
+    #[serde(default, skip_serializing_if = "serde_json::Map::is_empty")]
+    pub data: serde_json::Map<String, serde_json::Value>,
+}
+
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+
+    #[test]
+    fn game_event_json_is_compact_and_round_trips() {
+        let moment = GameEvent {
+            kind: "stock-taken".into(),
+            frame_start: 1234,
+            frame_end: None,
+            actor_port: Some(1),
+            target_port: Some(0),
+            label: "Falcon takes a stock from Puff".into(),
+            data: serde_json::Map::new(),
+        };
+        let json = serde_json::to_string(&moment).unwrap();
+        assert_eq!(
+            json,
+            r#"{"type":"stock-taken","frame_start":1234,"actor_port":1,"target_port":0,"label":"Falcon takes a stock from Puff"}"#
+        );
+        assert_eq!(serde_json::from_str::<GameEvent>(&json).unwrap(), moment);
+
+        let mut data = serde_json::Map::new();
+        data.insert("result".into(), "success".into());
+        let span = GameEvent {
+            kind: "edgeguard".into(),
+            frame_end: Some(1300),
+            data,
+            ..moment
+        };
+        let back: GameEvent = serde_json::from_str(&serde_json::to_string(&span).unwrap()).unwrap();
+        assert_eq!(back, span);
+    }
 
     pub(crate) fn sample_tab() -> ViewerTabState {
         let marker_id = Uuid::new_v4();
