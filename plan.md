@@ -186,6 +186,9 @@ but they aren't tested), live spectating of games in progress.
 | 2026-12-09 | 3D **effects: melee-3d-viewer's effect code is not ported** | Every one of its effect files (`effects3d.ts`, `hitlag.ts`, `shadow.ts`, `illusion.ts`, and in `fx/`: `appsrt`, `bgflash`, `charges`, `colanim`, `contact`, `dispatch`, `drawn`, `draw`, `gamemath`, `invincible`, `launchsmoke`, `native-callbacks`, `particles`, `script`, `swordtrail`, `world`) says in its header that it was written from the decompilation or names game functions as its source; `bank.ts` and `checkpoints.ts` don't, but they only serve those. Effect files are read from HSDLib's layouts (`SBM_EffectTable`, `SBM_EffectModel`) |
 | 2026-12-09 | 3D **blast-zone explosion** = `EfCoData.dat` effect model 25, from the first frame of `DeadDown`/`DeadLeft`/`DeadRight`/`DeadUp` (states 0-3), for its table's 50.1 frames, at the fighter's position on that frame, its +y turned towards the stage (down 0, right +90°, up 180°, left −90° about z). Star and screen KOs (states 4-10) have none | Watched in Dolphin on the FD fixture's three blast deaths (2055 right, 3296 bottom, 5260 bottom): the model's dome, column and green flames are there from the death's first frame, where the replay puts the fighter, and match the model's own animation over ages 0-7. The game's red/blue port-coloured column, star, sparkles and smoke after it are particles, not drawn (see the 6.6 effects notes) |
 | 2026-12-09 | 3D **effect blending**: an effect mesh without a PE description of its own is blended additively (`SRCALPHA`, `ONE`, depth-tested, no depth write) | The blast's materials have no PE; drawn with ordinary alpha blending, its dark texels grey out the stage behind it, which the game never does (Dolphin, FD frame 3300). Done in `svr_render3d::effects` by giving those materials a PE, so the GL crate is unchanged |
+| 2026-12-09 | 3D **thrown fighters** play the thrower's victim animation (`PlyTaro_Share_ACTION_T<Thrower>Throw…`, one node per named part) laid on the victim's joints through `PlCo.dat`'s per-fighter part tables, minus the parts a model leaves out (`svr_render3d::thrown`). The replay doesn't name the thrower: of the other shown fighters with an animation for that state, one in a grab/throw state (212–222) first, then the nearest (our own rule; only matters with more than two fighters) | HSDLib (MIT) `SBM_BoneLookupTable`, `BoneTables`, `SBM_PlCoFighterBoneExt`, `ScriptRenderer`'s throw dummy. melee-3d-viewer's `parts.ts` says it comes from the decompilation and isn't used. Checked against Dolphin (Falcon's down throw on Puff) |
+| 2026-12-09 | 3D **states without an animation** (motion index `-1`): `DeadDown/Left/Right/Up`, `Sleep` and `Entry` hide the fighter; any other (e.g. `EntryEnd`) keeps the pose of the latest earlier frame that had an animation, up to 600 frames back (`svr_render3d::still`) | Observed in the playback Dolphin (`ko-fd-puff-falcon-v3.20.slp` frames -120, -70, 2080). Replaces the Wait/Fall fallback for those states |
+| 2026-12-09 | 3D **not ported, decompilation-derived in melee-3d-viewer**: Rollout's spin (`rollout.ts`), the `0x04000000` second root (`fighter.ts applyAnim`, cites game functions), the hand's hold pose and item attachment (`itemhold.ts`, `parts.ts`) | Provenance rules; left for the owner (see the 6.6 anim gaps notes) |
 
 ---
 
@@ -1711,3 +1714,26 @@ _(Append here: gotchas, deviations from the plan, things the next agent must kno
     `fx/script.ts` contain. Options: identify each one by eye in Dolphin (slow, and the choice by element/size
     stays guesswork), accept those tables, or leave particles out. Sword trails (Marth, Roy, Link) likewise: their
     shape and colours are game code (melee-3d-viewer `fx/swordtrail.ts`, decompilation-derived).
+- **2026-12-09 · 6.6 anim and item gaps** — branch `step/6.6-3d-anim2` (from `step/6.6-3d-port`).
+  - `svr_render3d::thrown`: `PartMap` (PlCo.dat's named-part → joint table per internal character id, minus the
+    parts a model leaves out), `Throws` (per state, the animation this fighter's throw plays on a victim) and
+    `FighterAssets::pose_thrown(state, age, place, &thrower)`. App `threed/fighters.rs` `thrower()` picks the thrower
+    (decision log). Checked against Dolphin: Falcon's down throw on Puff (`ko-fd-puff-falcon-v3.20.slp` 1432, 1440).
+  - `svr_render3d::still`: states without an animation hide the fighter (`DeadDown/Left/Right/Up`, `Sleep`, `Entry`)
+    or keep the pose of the latest animated frame (`EntryEnd`, `Bury`, the boss/Koopa captures, …); `FallF`/`FallB`
+    keep the Fall fallback. Checked in Dolphin at frames -120, -70, 2080.
+  - Compared with Dolphin (`ko-fd-puff-falcon-v3.20.slp` 702, 752, 808, 1055, 1110, 1620, 2500, 3940, 4540; pictures
+    not in git): poses match. Differences outside animation: Puff's costume hat (her `Re`/`Bu`/`Gr`/`Ye` files have a
+    second root, `PlyPurin<Col>Hat_TopN_joint`, the flower/bow/…, which we don't draw; the joint it follows is only
+    known from a decompilation-citing melee-3d-viewer comment, so it needs the owner or an observation-based fit);
+    the status tints (`status.rs`) tint Puff pale blue in Rest and other intangible frames, where the game shows no
+    tint.
+  - `CaptureWaitKirby` (inhaled) and `BarrelWait` keep the held pose; the game likely hides the fighter there, not
+    checked (no replay).
+  - Not done, needs the owner: Rollout's spin, the `0x04000000` second root and the held item's hand pose are only
+    known from melee-3d-viewer files that cite the decompilation (`rollout.ts`, `fighter.ts applyAnim`,
+    `itemhold.ts`, `parts.ts`). The charge shot's size per charge (replay misc byte 4 is the power; the scale rule
+    isn't public), the turnip face and item MatAnims, Kirby's copy items and hats and item 0x38 (6 frames under FoD
+    in `lras-fod-fox-puff-v3.19.0.slp`, off camera in Dolphin) have no replay on this machine to check against.
+  - Entry: the game draws both fighters as a white glow while `EntryStart`/`EntryEnd` play; ours draws them plain
+    (an effect, not an animation).
