@@ -48,6 +48,8 @@ uniform sampler2D u_tex;
 // x: colour map (0 none, 3 blend, 5 replace, else modulate), y: alpha map (0 none),
 // z: the blending factor, w: the alpha below which a fragment is dropped
 uniform vec4 u_tex_mode;
+// a flat colour over everything: rgb, amount (0 = none)
+uniform vec4 u_tint;
 out vec4 o_color;
 void main() {
     vec3 n = normalize(v_nrm);
@@ -63,6 +65,7 @@ void main() {
         if (u_tex_mode.y > 0.5) c.a *= t.a;
     }
     if (c.a < u_tex_mode.w) discard;
+    c.rgb = mix(c.rgb, u_tint.rgb, u_tint.a);
     o_color = c;
 }
 "#;
@@ -103,6 +106,7 @@ pub struct StageRenderer {
     u_point_size: Option<glow::UniformLocation>,
     u_tex: Option<glow::UniformLocation>,
     u_tex_mode: Option<glow::UniformLocation>,
+    u_tint: Option<glow::UniformLocation>,
     meshes: Vec<GpuMesh>,
     /// One texture per (image, wrap S, wrap T, linear) the meshes use.
     textures: Vec<glow::Texture>,
@@ -134,6 +138,7 @@ impl StageRenderer {
             u_point_size: loc("u_point_size"),
             u_tex: loc("u_tex"),
             u_tex_mode: loc("u_tex_mode"),
+            u_tint: loc("u_tint"),
             meshes: Vec::new(),
             textures: Vec::new(),
         };
@@ -206,6 +211,12 @@ impl StageRenderer {
     /// Draw into the current viewport: opaque meshes first, then see-through ones without
     /// depth writes. Leaves depth testing and blending off and depth writes on.
     pub fn paint(&self, gl: &glow::Context, frame: &Frame) {
+        self.paint_tinted(gl, frame, [0.0; 4]);
+    }
+
+    /// [`StageRenderer::paint`] with a flat colour mixed over everything: `[r, g, b, amount]`
+    /// (amount 0 draws it as it is).
+    pub fn paint_tinted(&self, gl: &glow::Context, frame: &Frame, tint: [f32; 4]) {
         let light = frame.light.normalize_or(Vec3::Y);
         // SAFETY: every object used was created on `gl` by `new` and is still alive (`destroy`
         // takes `self`); the uniform data are plain arrays of the right length.
@@ -231,6 +242,8 @@ impl StageRenderer {
             gl.uniform_3_f32(self.u_light.as_ref(), light.x, light.y, light.z);
             gl.uniform_1_f32(self.u_point_size.as_ref(), 3.0);
             gl.uniform_1_i32(self.u_tex.as_ref(), 0);
+            let [r, g, b, a] = tint;
+            gl.uniform_4_f32(self.u_tint.as_ref(), r, g, b, a.clamp(0.0, 1.0));
             gl.active_texture(glow::TEXTURE0);
             gl.disable(glow::BLEND);
             for m in self.meshes.iter().filter(|m| !m.translucent) {

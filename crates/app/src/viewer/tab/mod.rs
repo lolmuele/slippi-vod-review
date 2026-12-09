@@ -463,6 +463,10 @@ impl ViewerTab {
             return false;
         }
         t.paint(ui, view, &l.game, self.source.frame());
+        if self.source.options.show_hud && t.error().is_none() && !t.is_loading() {
+            let hud = ui.painter_at(view);
+            crate::viewer::sources::twod::paint::paint_hud(&hud, view, &l.game, self.source.frame());
+        }
         true
     }
 

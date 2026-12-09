@@ -8,16 +8,17 @@
 //! Each character is posed from its position, facing, action state and state age; see
 //! `svr_render3d::actions` for how action states find their animations.
 
+mod fighters;
+
 use super::twod::frames::GameFrames;
 use crossbeam_channel::{Receiver, TryRecvError};
 use eframe::egui::{self, Align2, Color32, FontId, Painter, Rect, Sense, Ui};
 use eframe::egui_glow;
-use glam::{Mat4, Vec3};
+use glam::Vec3;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use svr_core::Frame;
 use svr_render3d::camera::{Bounds, Camera, follow};
-use svr_render3d::fighter::{FighterAssets, NANA, character_code};
 use svr_render3d::iso::GameFiles;
 use svr_render3d::model::{Textures, WorldMesh};
 use svr_render3d::stage::{StageFile, stage_file};
@@ -28,12 +29,11 @@ pub struct Scene {
     stage: Vec<WorldMesh>,
     stage_textures: Textures,
     bounds: Bounds,
-    /// Index into [`GameFrames::players`] and that character's assets.
-    fighters: Vec<(usize, FighterAssets)>,
+    /// Every character model (see [`fighters`]).
+    fighters: Vec<fighters::Fighter>,
 }
 
-/// Which characters to load: `(index into players, external character id, follower)`.
-type Cast = Vec<(usize, u8, bool)>;
+use fighters::Cast;
 
 /// Read the disc and build the scene (runs on the loader thread).
 pub fn load(iso: &Path, stage: u16, cast: &Cast) -> Result<Scene, String> {
@@ -44,17 +44,7 @@ pub fn load(iso: &Path, stage: u16, cast: &Cast) -> Result<Scene, String> {
     let stage: Vec<WorldMesh> = meshes.into_iter().map(|(_, m)| m).collect();
     let all: Vec<f32> = stage.iter().flat_map(|m| m.pos.iter().copied()).collect();
     let bounds = Bounds::of_points(&all).ok_or("the stage has nothing to draw")?;
-    let mut fighters = Vec::new();
-    for &(i, character, follower) in cast {
-        let Some(code) = character_code(character) else {
-            continue;
-        };
-        let code = if follower { NANA } else { code };
-        fighters.push((
-            i,
-            FighterAssets::load(&mut files, code).map_err(|e| e.to_string())?,
-        ));
-    }
+    let fighters = fighters::load(&mut files, cast)?;
     Ok(Scene {
         stage,
         stage_textures,
@@ -73,12 +63,12 @@ enum Load {
 #[derive(Default)]
 struct Gpu {
     stage: Option<StageRenderer>,
-    fighters: Vec<StageRenderer>,
+    fighters: Option<fighters::FighterGpu>,
     failed: Option<String>,
 }
 
-/// New vertices for each fighter's renderer (`None`: unchanged; empty: not in the game now).
-type Pending = Arc<Mutex<Vec<Option<Vec<WorldMesh>>>>>;
+/// The fighters' looks for a newly shown frame (`None`: unchanged).
+type Pending = Arc<Mutex<Option<Vec<fighters::Look>>>>;
 
 pub struct ThreeDSource {
     iso: PathBuf,
@@ -96,12 +86,7 @@ impl ThreeDSource {
     /// Start reading `iso` for `game`'s stage and characters on a background thread; `wake` is
     /// called when it's done.
     pub fn open(iso: PathBuf, game: &GameFrames, wake: impl Fn() + Send + 'static) -> Self {
-        let cast: Cast = game
-            .players
-            .iter()
-            .enumerate()
-            .filter_map(|(i, t)| t.first_state().map(|s| (i, s.character, t.follower)))
-            .collect();
+        let cast = fighters::cast(game);
         let stage = game.stage;
         let (tx, rx) = crossbeam_channel::bounded(1);
         let path = iso.clone();
@@ -189,20 +174,9 @@ impl ThreeDSource {
         let i = usize::try_from(frame - game.first).unwrap_or(0);
         if self.shown != Some(frame) {
             self.shown = Some(frame);
-            let posed: Vec<Option<Vec<WorldMesh>>> = scene
-                .fighters
-                .iter()
-                .map(|(p, assets)| {
-                    let s = game.players.get(*p).and_then(|t| t.at(i));
-                    Some(s.map_or_else(Vec::new, |s| {
-                        let place = Mat4::from_translation(Vec3::new(s.x, s.y, 0.0))
-                            * Mat4::from_rotation_y(s.facing * std::f32::consts::FRAC_PI_2);
-                        assets.pose(s.state, s.state_age - 1.0, s.airborne, place).meshes
-                    }))
-                })
-                .collect();
+            let posed = fighters::pose(&scene.fighters, game, i, frame);
             if let Ok(mut p) = self.pending.lock() {
-                *p = posed;
+                *p = Some(posed);
             }
         }
         let window: Vec<Vec<[f32; 2]>> = (i.saturating_sub(19)..=i)
@@ -240,19 +214,9 @@ impl ThreeDSource {
                 f.clear = None;
                 f.clear_depth = false;
             }
-            let mut new = pending
-                .lock()
-                .map(|mut p| std::mem::take(&mut *p))
-                .unwrap_or_default();
-            for (k, r) in g.fighters.iter().enumerate() {
-                match new.get_mut(k).and_then(Option::take) {
-                    Some(m) if m.is_empty() => continue,
-                    Some(m) => r.update_vertices(gl, &m),
-                    None => {}
-                }
-                r.paint(gl, &f);
-                f.clear = None;
-                f.clear_depth = false;
+            let new = pending.lock().ok().and_then(|mut p| p.take());
+            if let Some(fg) = &mut g.fighters {
+                fg.paint(gl, &mut f, new);
             }
         });
         ui.painter().add(egui::PaintCallback {
@@ -270,12 +234,7 @@ fn upload(gl: &eframe::glow::Context, g: &mut Gpu, scene: &Scene) {
             &scene.stage,
             &scene.stage_textures.images,
         )?);
-        // each fighter's layout comes from one pose; later frames only move its vertices
-        let rest = Mat4::IDENTITY;
-        for (_, a) in &scene.fighters {
-            let m = a.pose(14, 0.0, false, rest).meshes;
-            g.fighters.push(StageRenderer::new(gl, &m, &a.textures.images)?);
-        }
+        g.fighters = Some(fighters::FighterGpu::new(gl, &scene.fighters)?);
         Ok(())
     })();
     if let Err(e) = made {
@@ -334,13 +293,7 @@ mod tests {
         let p = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
             .join("../../test/fixtures/lras-fod-fox-puff-v3.19.0.slp");
         let l = super::super::twod::load(&p).unwrap();
-        let cast: Cast = l
-            .game
-            .players
-            .iter()
-            .enumerate()
-            .filter_map(|(i, t)| t.first_state().map(|s| (i, s.character, t.follower)))
-            .collect();
+        let cast: Cast = fighters::cast(&l.game);
         let s = load(Path::new(&iso), l.game.stage, &cast).unwrap();
         assert_eq!(s.fighters.len(), 2);
         assert!(!s.stage.is_empty());

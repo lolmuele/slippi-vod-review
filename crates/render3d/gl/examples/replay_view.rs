@@ -384,11 +384,16 @@ fn run() -> Result<(), String> {
         }
         for (code, data, label) in sides {
             let Some(data) = data else { continue };
-            let assets = FighterAssets::load(&mut files, code).map_err(|e| e.to_string())?;
+            let assets =
+                FighterAssets::load_costume(&mut files, code, sp.costume).map_err(|e| e.to_string())?;
             let states = (first..=last)
                 .map(|f| replay.row(f).map(|r| read_state(data, r)).unwrap_or_default())
                 .collect();
-            println!("{label}: Pl{code}, {} animations", assets.anims.animations.len());
+            println!(
+                "{label}: Pl{code} costume {}, {} animations",
+                sp.costume,
+                assets.anims.animations.len()
+            );
             tracks.push(Track {
                 label,
                 assets,

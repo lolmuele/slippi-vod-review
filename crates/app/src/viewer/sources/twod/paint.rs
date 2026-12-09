@@ -315,7 +315,9 @@ fn paint_offscreen(painter: &Painter, t: &Transform, track: &PlayerTrack, s: &Pl
     }
 }
 
-fn paint_hud(painter: &Painter, rect: Rect, game: &GameFrames, frame: Frame) {
+/// The HUD: time and frame at the top left, each player's percent, stocks and name at the bottom
+/// (the 3D view draws it too).
+pub(crate) fn paint_hud(painter: &Painter, rect: Rect, game: &GameFrames, frame: Frame) {
     painter.text(
         rect.left_top() + vec2(8.0, 6.0),
         Align2::LEFT_TOP,

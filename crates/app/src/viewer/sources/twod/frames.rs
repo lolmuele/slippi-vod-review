@@ -42,6 +42,8 @@ pub struct PlayerState {
     pub hitlag: f32,
     /// External character id; changes when Zelda/Sheik transform.
     pub character: u8,
+    /// The five state bit-flag bytes (Slippi ≥ 2.0).
+    pub flags: Option<[u8; 5]>,
 }
 
 /// Every frame of one character: a port's player, or the Ice Climbers' follower (Nana).
@@ -53,6 +55,8 @@ pub struct PlayerTrack {
     pub cpu: bool,
     /// Online display name or name tag, if any.
     pub name: Option<String>,
+    /// The replay's costume index (in team battles already the team's costume).
+    pub costume: u8,
     states: Vec<PlayerState>,
 }
 
@@ -136,6 +140,15 @@ fn read_state(data: &Data, row: usize) -> PlayerState {
         },
         hitlag: opt_at!(post.hitlag, row).unwrap_or_default(),
         character: melee::external_character(internal).unwrap_or(u8::MAX),
+        flags: post.state_flags.as_ref().and_then(|f| {
+            Some([
+                at!(f.0, row)?,
+                at!(f.1, row)?,
+                at!(f.2, row)?,
+                at!(f.3, row)?,
+                at!(f.4, row)?,
+            ])
+        }),
     }
 }
 
@@ -192,6 +205,7 @@ impl GameFrames {
                 follower: false,
                 cpu: matches!(sp.r#type, PlayerType::Cpu),
                 name,
+                costume: sp.costume,
                 states: Vec::with_capacity(len),
             };
             tracks.push((ci, false, base.clone()));

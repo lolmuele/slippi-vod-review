@@ -176,8 +176,10 @@ impl FighterData {
         (s.is_finite() && s > 0.0 && s < 1000.0).then_some(s)
     }
 
-    /// The joint the shield sits on (`SBM_PlayerModelLookupTables` +0x11, HSDLib's `ShieldBone`;
-    /// a joint index, preorder over the model's joints); `None` when the file has no tables.
+    /// The joint the shield sits on (`SBM_PlayerModelLookupTables` +0x11, HSDLib's `ShieldBone`);
+    /// `None` when the file has no tables. Not used: it doesn't index our preorder joint list
+    /// (Captain Falcon's lands at his feet, Kirby's is past his model's last joint), so the 3D
+    /// view centres the shield on the posed body instead.
     pub fn shield_joint(&self) -> Option<usize> {
         let a = &self.archive;
         let tables = a.ptr(self.root + 0x08).ok()??;
@@ -297,9 +299,6 @@ pub struct FighterAssets {
     pub scale: f32,
     /// The costume index the model file was picked by (see [`crate::costume`]).
     pub costume: u8,
-    /// The joint the shield sits on ([`FighterData::shield_joint`]); `None` when the file
-    /// doesn't say or names a joint the model doesn't have (Kirby).
-    pub shield_joint: Option<usize>,
     /// The full-health shield size ([`FighterData::shield_size`]; [`DEFAULT_SHIELD_SIZE`] when
     /// the file doesn't say).
     pub shield_size: f32,
@@ -352,7 +351,6 @@ impl FighterAssets {
         };
         let hidden = visibility.map(|v| v.hidden()).unwrap_or_default();
         let scale = data.model_scale().unwrap_or(1.0);
-        let shield_joint = data.shield_joint().filter(|&j| j < model.tree.joints.len());
         let shield_size = data.shield_size().unwrap_or(DEFAULT_SHIELD_SIZE);
         let aj = files.read(&aj_name).map_err(|e| LoadError::read(&aj_name, e))?;
         let mut anims = AnimationFile::parse(&aj);
@@ -382,7 +380,6 @@ impl FighterAssets {
             anims,
             scale,
             costume,
-            shield_joint,
             shield_size,
         })
     }
@@ -590,7 +587,7 @@ mod tests {
         }
     }
 
-    /// Every character loads in every costume, with a shield joint and size; skipped (passes)
+    /// Every character loads in every costume; skipped (passes)
     /// without `SVR_MELEE_ISO`.
     #[test]
     fn every_costume_loads_when_available() {
@@ -606,17 +603,10 @@ mod tests {
                 assert_eq!(f.costume, c);
                 let p = f.pose(14, 0.0, false, Mat4::IDENTITY);
                 assert_eq!(p.joints.len(), f.model.tree.joints.len());
-                let size = f.shield_size;
-                // Kirby's table names joint 57 of a 46-joint model: no shield joint for him
-                let Some(joint) = f.shield_joint else {
-                    eprintln!("{code}: no shield joint in range, size {size}");
-                    continue;
-                };
                 if c == 0 {
-                    let at = p.joints[joint].w_axis;
                     eprintln!(
-                        "{code}: {n} costumes, scale {}, shield joint {joint} size {size} at ({:.1}, {:.1})",
-                        f.scale, at.x, at.y
+                        "{code}: {n} costumes, scale {}, shield size {}",
+                        f.scale, f.shield_size
                     );
                 }
             }

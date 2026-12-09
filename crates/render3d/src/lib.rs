@@ -19,7 +19,9 @@ pub mod gx;
 pub mod hsd;
 pub mod model;
 pub mod pose;
+pub mod shapes;
 pub mod stage;
+pub mod status;
 
 use std::fmt;
 
