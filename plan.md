@@ -194,6 +194,7 @@ but they aren't tested), live spectating of games in progress.
 | 2026-12-09 | 3D **GX colour channel**: lit colour = material colour x clamp(ambient register x ambient + lights, 0, 1); a vertex-coloured material uses the vertex colour as its material colour, not the diffuse | GX's channel rules (public GX docs); the unclamped sum washed out bright stages |
 | 2026-12-09 | 3D **Pokémon Stadium transformations**: the fields are `GrPs1.dat` fire (type 3), `GrPs2.dat` grass (4), `GrPs3.dat` water (9), `GrPs4.dat` rock (6, by elimination: no replay here has one); the normal field is `GrPs.dat` part 2 joint 2 + part 5. A field moves as a whole: height `h` drawn at `scale × h + lift`; lowering (event 4) scale 1 → 0.05 over 120 frames; rising (event 5) scale 0.05 → 1 over 120 frames and lift -10 → 0 over the first 60; the lowered old field shows until event 6 | Fields by looking at the files and the game in Dolphin (slippi-js' `stadiumTransformations.slp`, used in place). Motion measured from that replay: fighters standing still ride the fields' ground, and their recorded heights fit this to 1e-3 for every transformation in it (grass, fire, water, back to normal). When the game drops the old field can't be seen (it's under the new ground by then) |
 | 2026-12-09 | 3D **follow camera's smallest box 112 × 64** (was 140 × 80) | Our own camera (not ported); with fighters close together the game in Dolphin shows them about 1.25× bigger (FD, Yoshi's Story, Battlefield, FoD compared at the same frames) |
+| 2026-12-09 | 3D **merged into main with five decompilation-cited facts kept**: DOL offsets (`dol.ts`), starting parts + root motion, item article indices/drawing, G&W offsets, Kirby hats groundwork | The owner chose to keep them for the merge rather than drop the features; they are facts restated in our own code, no decompilation code or game data in the repo. Step 6.7 tracks re-deriving them by observation |
 
 ---
 
@@ -840,6 +841,10 @@ Goal: at frame N of a replay, hand control of port X to a real controller with t
         turnip faces and item material animations, Kirby's copy items (0x82–0x99), capes, Disable, Toad's spores, Pokémon and stage
         items, whether inhaled (`CaptureWaitKirby`) or barrelled (`BarrelWait`) fighters are hidden.
   - [ ] Windows: build and run the app with the 3D view on Windows (so far only the render3d crates were checked with `cargo check`).
+- **Kept for now, re-derive later by observation** (owner's decision 2026-12-09, see the decision log): DOL data offsets (`dol.ts`),
+  a fighter's starting parts and the root-motion rule, item article indices and article drawing, Game & Watch's offsets, the Kirby
+  hats groundwork. They came from melee-3d-viewer files that cite the decompilation.
+  - [ ] Re-derive each from Dolphin observation (RAM reads at public addresses, frame dumps) or public facts, and replace it.
 - **Needs the owner's decision first** (the only written source is melee-3d-viewer code that its own headers say came from the
   decompilation; options per item: re-derive by observation, accept that source, or leave it out):
   - [ ] Sword trails (Marth, Roy, Link): `fx/swordtrail.ts`.
