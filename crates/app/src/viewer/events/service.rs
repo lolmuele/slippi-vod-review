@@ -12,13 +12,17 @@ use svr_core::types::GameEvent;
 
 /// Results kept for tabs to collect; old ones are dropped past this (the worker's cache still has them).
 const KEEP: usize = 64;
+/// Results kept per replay, one per set of thresholds asked for (newest last).
+const KEEP_PER_PATH: usize = 4;
 
 #[derive(Default)]
 struct Shared {
     worker: Option<Result<Worker, String>>,
     /// Repainted when a result comes in (every tab lives in the same egui context).
     wake: Option<egui::Context>,
-    done: HashMap<PathBuf, Done>,
+    /// By path, then by thresholds: tabs of one replay may wait for different thresholds for a
+    /// moment (one tab already sees new settings), and one answer mustn't hide the other.
+    done: HashMap<PathBuf, Vec<Done>>,
 }
 
 fn shared() -> MutexGuard<'static, Shared> {
@@ -72,9 +76,14 @@ pub fn result(path: &Path, thresholds: &EventThresholds) -> Option<Outcome> {
         if s.done.len() >= KEEP && !s.done.contains_key(&done.path) {
             s.done.clear();
         }
-        s.done.insert(done.path.clone(), done);
+        let kept = s.done.entry(done.path.clone()).or_default();
+        kept.retain(|d| d.thresholds != done.thresholds);
+        if kept.len() >= KEEP_PER_PATH {
+            kept.remove(0);
+        }
+        kept.push(done);
     }
-    let done = s.done.get(path).filter(|d| d.thresholds == *thresholds)?;
+    let done = s.done.get(path)?.iter().find(|d| d.thresholds == *thresholds)?;
     Some(done.result.as_ref().map(|(_, e)| e.clone()).map_err(Clone::clone))
 }
 
@@ -107,6 +116,14 @@ mod tests {
             result(&path, &other).is_none(),
             "other thresholds are another request"
         );
+        // An answer for other thresholds doesn't hide the first one.
+        request(&ctx, &path, &other).unwrap();
+        let start = Instant::now();
+        while result(&path, &other).is_none() {
+            assert!(start.elapsed() < Duration::from_secs(30));
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(result(&path, &t).is_some());
 
         let missing = path.with_file_name("no-such-replay.slp");
         request(&ctx, &missing, &t).unwrap();

@@ -2089,6 +2089,10 @@ _(Append here: gotchas, deviations from the plan, things the next agent must kno
     and `no_event_types`; `viewer/tab/saved.rs` (the tab's event state in sessions); `main.rs` (prefs in, default
     request out); the registry's descriptions in `svr-analysis` reworded for the tooltips.
   - The tab test harness now waits for the events too, so the timeline's rows are final before it clicks.
+  - The service keeps answers by path *and* thresholds (a few per replay): with one per path, an answer for other
+    thresholds (a second tab, or a parallel test) hid the one a tab was waiting for, and it waited forever.
+  - `SettingsCommand` allows `clippy::large_enum_variant`: `Settings` passed 200 bytes on Windows (bigger paths)
+    with `default_event_types`; boxing `Update` would have changed core's API.
   - Checked in the real app (Xvfb, release, the FD fixture): the default rows with the 5.1 events, the tooltip
     "Falcon edgeguards Puff — success, 1 hit, 16%", clicking it went to frame 2872 (60 before 2932), ticking Punish
     added its row at once, the combined track, and "Save as default" wrote `default_event_types` to settings.json.

@@ -25,6 +25,8 @@ pub enum Event {
     Dolphin(DolphinEvent),
 }
 
+// Sent once per settings change, so the size of `Update` doesn't matter (and boxing would change the API).
+#[allow(clippy::large_enum_variant)]
 #[derive(Clone, Debug, PartialEq)]
 pub enum SettingsCommand {
     /// Ask for the current settings; answered with [`SettingsEvent::Loaded`].
