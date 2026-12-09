@@ -20,6 +20,9 @@ pub mod model;
 pub mod pose;
 pub mod stage;
 
+pub mod animjoint;
+pub mod item;
+
 use std::fmt;
 
 /// A game file the 3D view needs that is missing, unreadable or not what it should be.
