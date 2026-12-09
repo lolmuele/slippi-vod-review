@@ -22,7 +22,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use svr_render3d::anim::{AnimationFile, FigaTree};
 use svr_render3d::camera::{Bounds, Camera};
-use svr_render3d::fighter::{FighterData, FighterModel};
+use svr_render3d::fighter::{FighterData, FighterModel, starting_parts};
 use svr_render3d::iso::GameFiles;
 use svr_render3d::model::PreparedModel;
 use svr_render3d::model::{Textures, WorldMesh};
@@ -240,9 +240,18 @@ fn main() -> ExitCode {
         let hidden = match args.file.get(..4).map(|f| format!("{f}.dat")) {
             Some(data) if !args.all_meshes => match FighterData::load(&mut files, &data)
                 .map_err(|e| e.to_string())
-                .and_then(|d| d.visibility(0).map_err(|e| e.to_string()))
-            {
-                Ok(v) => v.map(|v| v.hidden()).unwrap_or_default(),
+                .and_then(|d| {
+                    // Mr. Game & Watch's outline shells are never drawn (see `FighterData::outline_meshes`)
+                    let outline = d.outline_meshes().unwrap_or_default();
+                    d.visibility(0).map(|v| (v, outline)).map_err(|e| e.to_string())
+                }) {
+                Ok((v, outline)) => {
+                    let mut h: std::collections::HashSet<usize> = v
+                        .map(|v| v.hidden_from(starting_parts(args.file.get(2..4).unwrap_or(""))))
+                        .unwrap_or_default();
+                    h.extend(outline);
+                    h
+                }
                 Err(e) => {
                     eprintln!("{e}: drawing every mesh");
                     Default::default()

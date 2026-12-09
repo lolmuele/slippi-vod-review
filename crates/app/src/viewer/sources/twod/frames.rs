@@ -57,6 +57,9 @@ pub struct PlayerTrack {
     pub name: Option<String>,
     /// The replay's costume index (in team battles already the team's costume).
     pub costume: u8,
+    /// The team shade of a team battle (0 normal, 1 light, 2 dark: told apart teammates with
+    /// the same character and costume); 0 outside team battles.
+    pub shade: u8,
     states: Vec<PlayerState>,
 }
 
@@ -227,6 +230,7 @@ impl GameFrames {
                 cpu: matches!(sp.r#type, PlayerType::Cpu),
                 name,
                 costume: sp.costume,
+                shade: sp.team.as_ref().map_or(0, |t| t.shade),
                 states: Vec::with_capacity(len),
             };
             tracks.push((ci, false, base.clone()));

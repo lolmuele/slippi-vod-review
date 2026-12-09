@@ -104,6 +104,16 @@ impl Status {
     }
 }
 
+/// Our own tint for a team battle's shade (`1` light, `2` dark; the Slippi spec's Game Start
+/// "team shade"), which tells teammates with the same character and costume apart; none for `0`.
+pub fn shade_tint(shade: u8) -> [f32; 4] {
+    match shade {
+        1 => [1.0, 1.0, 1.0, 0.3],
+        2 => [0.0, 0.0, 0.0, 0.35],
+        _ => [0.0; 4],
+    }
+}
+
 /// The port colours (P1 red, P2 blue, P3 yellow, P4 green), as the 2D view draws them.
 pub fn port_rgb(port: u8) -> [f32; 3] {
     let c = |r: u8, g: u8, b: u8| [f32::from(r) / 255.0, f32::from(g) / 255.0, f32::from(b) / 255.0];
@@ -198,5 +208,13 @@ mod tests {
         assert!(s(12).on_platform() && s(13).on_platform());
         assert!(!s(14).on_platform() && !s(11).on_platform());
         assert_eq!(port_rgb(9), port_rgb(200));
+    }
+
+    #[test]
+    fn team_shades_lighten_or_darken() {
+        assert_eq!(shade_tint(0), [0.0; 4]);
+        assert_eq!(shade_tint(7), [0.0; 4]);
+        assert!(shade_tint(1)[0] == 1.0 && shade_tint(1)[3] > 0.0);
+        assert!(shade_tint(2)[0] == 0.0 && shade_tint(2)[3] > 0.0);
     }
 }

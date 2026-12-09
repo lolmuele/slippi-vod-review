@@ -11,7 +11,7 @@ use svr_render3d::fighter::{FighterAssets, NANA, character_code};
 use svr_render3d::iso::GameFiles;
 use svr_render3d::model::WorldMesh;
 use svr_render3d::shapes::{placed, platform, sphere};
-use svr_render3d::status::{Status, port_rgb};
+use svr_render3d::status::{Status, port_rgb, shade_tint};
 use svr_render3d_gl::{Frame as GlFrame, StageRenderer};
 
 /// External character ids of Zelda and Sheik (each can become the other mid-game).
@@ -164,7 +164,10 @@ pub fn pose(fighters: &[Fighter], game: &GameFrames, i: usize, frame: Frame) -> 
             });
             Look {
                 body: Some(posed.meshes),
-                tint: st.tint(),
+                // a status tint over the team shade
+                tint: Some(st.tint())
+                    .filter(|t| t[3] > 0.0)
+                    .unwrap_or_else(|| shade_tint(track.map_or(0, |t| t.shade))),
                 shield,
                 platform,
             }

@@ -20,6 +20,8 @@ use crate::pose::{bind_pose, pose};
 use glam::Mat4;
 use std::collections::HashSet;
 
+mod gamewatch;
+
 #[derive(Clone, Debug)]
 pub struct FighterModel {
     pub archive: Archive,
@@ -98,6 +100,9 @@ pub struct Visibility {
     pub high: Vec<Vec<Vec<u8>>>,
     /// Low-detail groups (`LowPoly`): hidden by default.
     pub low: Vec<Vec<Vec<u8>>>,
+    /// The metal model's groups (`MetalMainModel`, the fourth table): hidden by default, as
+    /// melee-3d-viewer's `fighter.ts` hides its lookup 3 (MIT, see `THIRD_PARTY_NOTICES`).
+    pub metal: Vec<Vec<Vec<u8>>>,
 }
 
 impl Visibility {
@@ -111,6 +116,10 @@ impl Visibility {
     /// first when `start` doesn't say): a fighter's starting parts, see [`starting_parts`].
     pub fn hidden_from(&self, start: &[i8]) -> HashSet<usize> {
         let mut state: std::collections::HashMap<usize, bool> = std::collections::HashMap::new();
+        // the metal model's meshes first, so that a high-detail option showing one wins
+        for &d in self.metal.iter().flatten().flatten() {
+            state.insert(usize::from(d), false);
+        }
         for (g, group) in self.high.iter().enumerate() {
             let shown = start.get(g).copied().unwrap_or(0);
             for (i, option) in group.iter().enumerate() {
@@ -247,15 +256,22 @@ impl FighterData {
         else {
             return Ok(None);
         };
-        let high = match a.ptr(entry)? {
+        // a costume without a table of its own uses the first costume's (melee-3d-viewer's
+        // `fighter.ts` does the same; most fighters fill in only the first costume's tables)
+        let table = |off: u32| -> Result<Option<u32>> { Ok(a.ptr(entry + off)?.or(a.ptr(costumes + off)?)) };
+        let high = match table(0)? {
             Some(at) => self.groups(at, Some(groups))?,
             None => Vec::new(),
         };
-        let low = match a.ptr(entry + 0x04)? {
+        let low = match table(0x04)? {
             Some(at) => self.groups(at, None)?,
             None => Vec::new(),
         };
-        Ok(Some(Visibility { high, low }))
+        let metal = match table(0x0c)? {
+            Some(at) => self.groups(at, None)?,
+            None => Vec::new(),
+        };
+        Ok(Some(Visibility { high, low, metal }))
     }
 
     /// An array of `SBM_LookupTable`s: `count` of them, or (no count stored) as many as fit before
@@ -315,6 +331,9 @@ pub fn character_code(external: u8) -> Option<&'static str> {
 
 /// Nana's file code.
 pub const NANA: &str = "Nn";
+
+/// Mr. Game & Watch's file code.
+pub const GAME_WATCH: &str = "Gw";
 
 /// One fighter ready to pose: model (default colours), visible meshes decoded once, animations.
 #[derive(Clone, Debug)]
@@ -407,9 +426,12 @@ impl FighterAssets {
             None => data.visibility(0).map_err(damaged(&data_name))?,
         };
         // the starting parts are given for costume 0; other costumes have the same groups
-        let hidden = visibility
+        let mut hidden = visibility
             .map(|v| v.hidden_from(starting_parts(code)))
             .unwrap_or_default();
+        if code == GAME_WATCH {
+            hidden.extend(data.outline_meshes().map_err(damaged(&data_name))?);
+        }
         let scale = data.model_scale().unwrap_or(1.0);
         let shield_size = data.shield_size().unwrap_or(DEFAULT_SHIELD_SIZE);
         let aj = files.read(&aj_name).map_err(|e| LoadError::read(&aj_name, e))?;
@@ -446,9 +468,16 @@ impl FighterAssets {
             });
         }
         let mut textures = Textures::default();
-        let prepared = model
+        let mut prepared = model
             .prepare(&hidden, &mut textures)
             .map_err(damaged(&model_name))?;
+        if code == GAME_WATCH
+            && let Some(colour) = data.flat_colour(costume)
+        {
+            for m in &mut prepared.meshes {
+                m.material.diffuse = colour;
+            }
+        }
         Ok(FighterAssets {
             code: code.to_owned(),
             model,
@@ -582,6 +611,34 @@ mod tests {
         assert_eq!(d.model_scale(), Some(0.9));
         assert_eq!(d.shield_size(), Some(13.5));
         assert_eq!(d.shield_joint(), Some(7));
+    }
+
+    #[test]
+    fn a_costume_without_tables_takes_the_first_costumes() {
+        let mut b = Builder::default();
+        let root = b.alloc(0x60);
+        b.public("ftDataTest", root);
+        let tables = b.alloc(0x18);
+        b.put_ptr(root + 0x08, tables);
+        b.put_u32(tables, 1);
+        // two costumes: the second has no tables
+        let costumes = b.alloc(0x20);
+        b.put_ptr(tables + 4, costumes);
+        let high = b.alloc(8);
+        b.put_ptr(costumes, high);
+        let options = b.alloc(16);
+        b.put_u32(high, 2);
+        b.put_ptr(high + 4, options);
+        for (i, d) in [3u8, 4].iter().enumerate() {
+            let bytes = b.alloc(1);
+            b.put_bytes(bytes, &[*d]);
+            b.put_u32(options + i as u32 * 8, 1);
+            b.put_ptr(options + i as u32 * 8 + 4, bytes);
+        }
+        let d = FighterData::parse(&b.build()).unwrap();
+        let first = d.visibility(0).unwrap().unwrap();
+        assert_eq!(first.high, vec![vec![vec![3], vec![4]]]);
+        assert_eq!(d.visibility(1).unwrap(), Some(first));
     }
 
     #[test]
