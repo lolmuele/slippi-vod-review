@@ -3,6 +3,7 @@
 
 use super::ViewerTab;
 use crate::session::state::{Baseline, Camera, TabContent, TabDisplay, unsaved};
+use crate::viewer::events::TabEvents;
 use crate::viewer::markers::Markers;
 use crate::viewer::sources::twod::camera::CameraMode;
 use eframe::egui;
@@ -19,8 +20,6 @@ pub(super) struct TabSession {
     pub saved: Option<Box<Baseline>>,
     /// The replay's size and hash from the session, kept for saving while the file is missing.
     pub replay: Option<ReplayRef>,
-    /// Event types shown in the timeline (5.2 will use them; kept as they were until then).
-    pub event_types: Vec<String>,
     /// The display options as read, including keys this version doesn't know.
     pub display_base: Map<String, Value>,
     /// Speed to set once the replay is loaded.
@@ -33,7 +32,6 @@ impl TabSession {
             uuid: Uuid::new_v4(),
             saved: None,
             replay: None,
-            event_types: Vec::new(),
             display_base: Map::new(),
             start_speed: None,
         }
@@ -43,7 +41,6 @@ impl TabSession {
     pub fn duplicate(&self) -> Self {
         Self {
             replay: self.replay.clone(),
-            event_types: self.event_types.clone(),
             display_base: self.display_base.clone(),
             ..Self::new()
         }
@@ -60,12 +57,17 @@ impl ViewerTab {
         }
         tab.markers = Markers::from_list(state.markers.clone());
         tab.overlay.set_layers(state.layers.clone());
-        tab.set_display(TabDisplay::from_map(&state.view.display));
+        let display = TabDisplay::from_map(&state.view.display);
+        tab.set_display(display);
+        // An empty list means the defaults (and is what tabs saved before 5.2 have), unless
+        // the user switched every type off.
+        let types = &state.view.enabled_event_types;
+        let chosen = (display.no_event_types || !types.is_empty()).then(|| types.clone());
+        tab.events = TabEvents::new(chosen, display.combined_events);
         tab.session = TabSession {
             uuid: state.id,
             saved: Some(Box::new(Baseline::new(state.clone()))),
             replay: Some(state.replay.clone()),
-            event_types: state.view.enabled_event_types.clone(),
             display_base: state.view.display.clone(),
             start_speed: Some(state.view.speed),
         };
@@ -102,7 +104,7 @@ impl ViewerTab {
                 frame,
                 speed,
                 source: SourceKind::TwoD,
-                enabled_event_types: self.session.event_types.clone(),
+                enabled_event_types: self.events.saved_list(&self.event_prefs),
                 display: self.display().merge_into(&self.session.display_base),
             },
         }
@@ -115,6 +117,7 @@ impl ViewerTab {
 
     /// Whether the tab has changes a save would keep (see [`unsaved`]).
     pub fn is_unsaved(&self) -> bool {
+        let event_types = self.events.saved_list(&self.event_prefs);
         let now = TabContent {
             replay: self.path(),
             custom_title: self.custom_title.as_deref(),
@@ -122,7 +125,7 @@ impl ViewerTab {
             layers: self.overlay.layers(),
             display: self.display(),
             source: SourceKind::TwoD,
-            event_types: &self.session.event_types,
+            event_types: &event_types,
         };
         unsaved(&now, self.session.saved.as_deref())
     }
@@ -171,6 +174,8 @@ impl ViewerTab {
             markers_armed: self.marker_rt.armed(),
             bind_drawings: self.marker_rt.bind_drawings(),
             captions: self.captions,
+            combined_events: self.events.combined,
+            no_event_types: self.events.chosen().is_some_and(<[String]>::is_empty),
         }
     }
 
@@ -187,5 +192,6 @@ impl ViewerTab {
         self.marker_rt.set_armed(d.markers_armed);
         self.marker_rt.set_bind_drawings(d.bind_drawings);
         self.captions = d.captions;
+        self.events.combined = d.combined_events;
     }
 }

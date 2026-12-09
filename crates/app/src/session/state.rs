@@ -32,6 +32,11 @@ pub struct TabDisplay {
     pub bind_drawings: bool,
     /// Marker notes are shown as captions while presenting (3.5).
     pub captions: bool,
+    /// Events on one combined timeline track instead of one per type (5.2).
+    pub combined_events: bool,
+    /// The user switched every event type off. Otherwise an empty `enabled_event_types` means
+    /// the tab shows the settings' defaults (as tabs saved before 5.2 do) (5.2).
+    pub no_event_types: bool,
 }
 
 impl Default for TabDisplay {
@@ -45,6 +50,8 @@ impl Default for TabDisplay {
             markers_armed: true,
             bind_drawings: false,
             captions: true,
+            combined_events: false,
+            no_event_types: false,
         }
     }
 }
