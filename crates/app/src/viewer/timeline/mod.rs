@@ -30,7 +30,7 @@ pub struct Playhead {
 #[derive(Clone, Debug, PartialEq)]
 pub enum TimelineAction {
     Seek(Frame),
-    /// An item was clicked (the timeline also seeks to its start). For markers and events
+    /// An item was clicked (the timeline also seeks to its start, or its `seek` frame). For markers and events
     /// (3.3, 5.3) to react to.
     ItemClicked {
         track: String,
@@ -253,7 +253,8 @@ impl Timeline {
                     track: tracks[t].id.clone(),
                     index,
                 });
-                push_seek(&mut actions, p.frame, tracks[t].items[index].start);
+                let item = &tracks[t].items[index];
+                push_seek(&mut actions, p.frame, item.seek.unwrap_or(item.start));
             } else if let Some(pos) = r.interact_pointer_pos().or(hover) {
                 push_seek(&mut actions, p.frame, pointer_frame(pos));
             }
@@ -683,6 +684,15 @@ mod tests {
         // Clicking an empty spot of the row seeks there instead.
         h.click(pos2(h.x(20_000), h.row_y(0)));
         assert!((h.frame - 20_000).abs() <= 30);
+    }
+
+    #[test]
+    fn an_item_can_seek_somewhere_else_than_its_start() {
+        let mut t = Track::new("events.edgeguard", "Edgeguard");
+        t.items = vec![TrackItem::range(9000, 9300, Color32::RED).seek_to(8940)];
+        let mut h = Harness::new(vec![t]);
+        h.click(pos2(h.x(9100), h.row_y(0)));
+        assert_eq!(h.frame, 8940);
     }
 
     #[test]

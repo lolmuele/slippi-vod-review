@@ -38,6 +38,7 @@ use std::time::{Duration, Instant};
 use svr_core::Frame;
 use svr_core::msg::{Command, Event, IndexEvent, SettingsCommand, SettingsEvent};
 use svr_core::settings::Settings;
+use viewer::events::EventPrefs;
 use viewer::sources::video::{GetProcAddress, VideoPlayer};
 use viewer::tab::ViewerTab;
 
@@ -553,7 +554,18 @@ impl eframe::App for SvrApp {
         }
         if let Some(v) = self.tabs.active_tab_mut() {
             v.iso = self.settings.as_ref().and_then(|s| s.iso_path.clone());
+            if let Some(s) = &self.settings {
+                v.event_prefs = EventPrefs::from_settings(s);
+            }
             v.show(ui, &self.keymap, &viewer_commands);
+            if let Some(types) = v.take_default_events_request()
+                && let Some(settings) = &mut self.settings
+            {
+                settings.default_event_types = Some(types);
+                if let Some(services) = &self.services {
+                    services.send(Command::Settings(SettingsCommand::Update(settings.clone())));
+                }
+            }
         } else {
             egui::CentralPanel::default().show(ui, |ui| {
                 for action in self.browser.show(ui, &self.library, self.settings.as_ref()) {

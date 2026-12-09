@@ -23,6 +23,9 @@ pub struct Settings {
     /// Where HQ renders go; `None` = the platform cache dir (6.2).
     pub render_cache_dir: Option<PathBuf>,
     pub events: EventThresholds,
+    /// Event type ids (5.1 registry) a new viewer tab shows in its timeline (5.2); `None` = the
+    /// registry's defaults.
+    pub default_event_types: Option<Vec<String>>,
     /// Players the browser offers as one-click filters (1.3): connect codes (`ABCD#123`) or names.
     pub pinned_players: Vec<String>,
 }
@@ -37,6 +40,7 @@ impl Default for Settings {
             keybind_overrides: BTreeMap::new(),
             render_cache_dir: None,
             events: EventThresholds::default(),
+            default_event_types: None,
             pinned_players: Vec::new(),
         }
     }
@@ -445,6 +449,10 @@ mod tests {
             }]
         );
         assert_eq!(s.events.long_punish_min_hits, 6);
+        assert_eq!(
+            s.default_event_types, None,
+            "settings from before 5.2 use the registry's defaults"
+        );
         assert_eq!(s.events.long_punish_min_percent, 40.0);
     }
 

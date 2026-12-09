@@ -15,6 +15,7 @@ mod saved;
 pub mod transport;
 
 use crate::app::keybinds::{CommandId, Keymap};
+use crate::viewer::events::{self, Detection, EventPrefs, TabEvents, ui::EventsAction};
 use crate::viewer::markers::actions::{self as marker_actions, MarkerRuntime};
 use crate::viewer::markers::{self, Markers, ui::MarkerAction};
 use crate::viewer::overlay::{self, Overlay};
@@ -63,7 +64,18 @@ pub struct ViewerTab {
     captions: bool,
     /// The tab's place in a session file (4.1).
     session: saved::TabSession,
+    /// Game events: the types shown and what was detected (5.2).
+    events: TabEvents,
+    /// The settings' event thresholds and default types (the app sets them before [`ViewerTab::show`]).
+    pub event_prefs: EventPrefs,
+    /// What the event tracks were last built from, so they're only rebuilt when it changes.
+    event_tracks_key: Option<EventTracksKey>,
+    /// "Save as default" was pressed: the types for the app to store in the settings.
+    default_events_request: Option<Vec<String>>,
 }
+
+/// What the event tracks depend on: the shown types, the layout, the events, the lead-in.
+type EventTracksKey = (Vec<String>, bool, usize, Frame);
 
 /// Behind the letterbox bars of the viewport box.
 const LETTERBOX: Color32 = Color32::from_gray(8);
@@ -95,6 +107,10 @@ impl ViewerTab {
             presenting: None,
             captions: true,
             session: saved::TabSession::new(),
+            events: TabEvents::default(),
+            event_prefs: EventPrefs::default(),
+            event_tracks_key: None,
+            default_events_request: None,
         }
     }
 
@@ -117,6 +133,8 @@ impl ViewerTab {
         copy.marker_rt = self.marker_rt.duplicate();
         copy.captions = self.captions;
         copy.session = self.session.duplicate();
+        copy.events = self.events.duplicate();
+        copy.event_prefs = self.event_prefs.clone();
         copy.session.start_speed = self.playback.as_ref().map(PlaybackController::speed);
         copy
     }
@@ -223,9 +241,53 @@ impl ViewerTab {
     }
 
     /// Remove the timeline track with this id, if there is one.
-    #[allow(dead_code)] // first caller: 5.2
+    #[allow(dead_code)] // nothing removes a single track yet
     pub fn remove_track(&mut self, id: &str) {
         self.tracks.retain(|t| t.id != id);
+    }
+
+    /// The types to store as the default for new tabs, once per press of "Save as default".
+    pub fn take_default_events_request(&mut self) -> Option<Vec<String>> {
+        self.default_events_request.take()
+    }
+
+    /// Ask for the replay's events once it's loaded (again when the thresholds change), pick
+    /// them up, and rebuild the event tracks when what they show changed.
+    fn update_events(&mut self, ctx: &egui::Context) {
+        let Some(first) = self.playback.as_ref().map(PlaybackController::first_frame) else {
+            return;
+        };
+        let t = self.event_prefs.thresholds.clone();
+        if self.events.needs_request(&t) {
+            self.events.detection = match events::service::request(ctx, self.path(), &t) {
+                Ok(()) => Detection::Waiting(t),
+                Err(e) => Detection::Failed(t, e),
+            };
+        }
+        if let Detection::Waiting(t) = &self.events.detection
+            && let Some(outcome) = events::service::result(self.path(), t)
+        {
+            let t = t.clone();
+            self.events.detection = match outcome {
+                Ok(found) => Detection::Ready(t, found),
+                Err(e) => Detection::Failed(t, e),
+            };
+        }
+        let lead_in = self.event_prefs.thresholds.event_lead_in_frames;
+        let key = (
+            self.events.enabled(&self.event_prefs),
+            self.events.combined,
+            self.events
+                .events()
+                .map_or(0, |e| std::sync::Arc::as_ptr(e) as usize),
+            lead_in,
+        );
+        if self.event_tracks_key.as_ref() != Some(&key) {
+            self.tracks.retain(|t| !events::is_event_track(&t.id));
+            self.tracks
+                .extend(self.events.tracks(&self.event_prefs, lead_in, first));
+            self.event_tracks_key = Some(key);
+        }
     }
 
     /// Pause and show `frame` (a link from elsewhere in the app, like the details panel's
@@ -264,6 +326,7 @@ impl ViewerTab {
     pub fn show(&mut self, ui: &mut Ui, keys: &Keymap, commands: &[CommandId]) {
         let ctx = ui.ctx().clone();
         self.poll();
+        self.update_events(&ctx);
         let fullscreen = Self::is_fullscreen(&ctx);
         let mut actions = Vec::new();
         for &cmd in commands {
@@ -278,6 +341,7 @@ impl ViewerTab {
             }
         }
         let mut marker_actions = Vec::new();
+        let mut event_actions = Vec::new();
 
         if !fullscreen && !self.presenting() {
             let side = egui::Panel::right(self.id.with("side"))
@@ -310,7 +374,8 @@ impl ViewerTab {
                     ui.heading("Layers");
                     let scene = scene(self.playback.as_ref(), &self.markers, &self.marker_rt);
                     self.overlay.layers_panel(ui, keys, &scene);
-                    placeholders(ui);
+                    ui.separator();
+                    event_actions = events::ui::section(ui, &mut self.events, &self.event_prefs);
                 });
             });
         }
@@ -372,6 +437,14 @@ impl ViewerTab {
             }
             ui.add_space(2.0);
         });
+
+        for a in event_actions {
+            match a {
+                EventsAction::SaveAsDefault(list) => self.default_events_request = Some(list),
+            }
+        }
+        // The section's changes show on the timeline in this same frame.
+        self.update_events(&ctx);
 
         let names = layer_names(&self.overlay);
         marker_actions.extend(markers::ui::editor(
@@ -784,16 +857,6 @@ fn marker_switches(ui: &mut Ui, tab: Id, rt: &mut MarkerRuntime, bind_key: Optio
 }
 
 /// The side panel's section for what comes later (events, 5.2).
-fn placeholders(ui: &mut Ui) {
-    ui.separator();
-    ui.heading("Events");
-    ui.label(
-        egui::RichText::new("Game events (stocks, punishes, edgeguards) come in a later version.")
-            .weak()
-            .color(Color32::GRAY),
-    );
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -836,7 +899,10 @@ mod tests {
                 time: 0.0,
             };
             let start = Instant::now();
-            while h.tab.playback.as_ref().is_none() {
+            // Loaded, and the events found (they add timeline rows), so the layout is final.
+            while h.tab.playback.as_ref().is_none()
+                || matches!(h.tab.events.detection, Detection::Idle | Detection::Waiting(_))
+            {
                 assert!(h.tab.error().is_none(), "{:?}", h.tab.error());
                 assert!(start.elapsed() < Duration::from_secs(30), "loading timed out");
                 std::thread::sleep(Duration::from_millis(5));
@@ -1078,7 +1144,7 @@ mod tests {
     #[test]
     fn timeline_shows_stock_losses_and_seeks() {
         let mut h = Harness::new(fixture("ko-ps-roy-puff-v3.19.1.slp"));
-        let ids: Vec<_> = h.tab.tracks.iter().map(|t| t.id.as_str()).collect();
+        let ids: Vec<_> = h.tab.tracks.iter().map(|t| t.id.as_str()).take(3).collect();
         assert_eq!(ids, ["stocks.p1", "stocks.p2", markers::TRACK_ID]);
         let pb = h.tab.playback.as_ref().unwrap();
         let (first, last) = (pb.first_frame(), pb.last_frame());
@@ -1097,6 +1163,104 @@ mod tests {
         let y = scrub.top() + timeline::RULER_H + 1.5 * timeline::ROW_H;
         h.click_at(pos2(x, y));
         assert_eq!(h.frame_no(), tick);
+    }
+
+    #[test]
+    fn events_show_as_tracks_that_follow_the_switches_and_seek_before_the_event() {
+        let mut h = Harness::new(fixture("ko-ps-roy-puff-v3.19.1.slp"));
+        let ids = |h: &Harness| -> Vec<String> {
+            h.tab
+                .tracks
+                .iter()
+                .map(|t| t.id.clone())
+                .filter(|id| events::is_event_track(id))
+                .collect()
+        };
+        // The registry's defaults, one row each, after the stock and marker rows.
+        assert_eq!(
+            ids(&h),
+            [
+                "events.stock-taken",
+                "events.long-punish",
+                "events.edgeguard",
+                "events.tech-chase",
+                "events.shield-break",
+                "events.self-destruct"
+            ]
+        );
+        let row = h
+            .tab
+            .tracks
+            .iter()
+            .position(|t| t.id == "events.stock-taken")
+            .unwrap();
+        let stocks = &h.tab.tracks[row];
+        let starts: Vec<_> = stocks.items.iter().map(|i| i.start).collect();
+        assert_eq!(
+            starts,
+            [134, 833, 1495, 2352],
+            "Roy's four up-B kills (5.1 fixture frames)"
+        );
+        assert_eq!(stocks.items[1].seek, Some(833 - 60), "a second of lead-in");
+
+        // Clicking the second kill watches it from a second before.
+        let pb = h.tab.playback.as_ref().unwrap();
+        let (first, last) = (pb.first_frame(), pb.last_frame());
+        let scrub = h
+            .ctx
+            .read_response(h.tab.id.with("timeline").with("scrub"))
+            .expect("timeline")
+            .rect;
+        let x = scrub.left() + (833 - first) as f32 / (last - first) as f32 * scrub.width();
+        let y = scrub.top() + timeline::RULER_H + (row as f32 + 0.5) * timeline::ROW_H;
+        h.click_at(pos2(x, y));
+        assert_eq!(h.frame_no(), 833 - 60);
+
+        // Switching types and the layout changes the rows at once; the choice is the tab's.
+        h.tab.events.set_enabled(&h.tab.event_prefs, "edgeguard", false);
+        h.tab.events.set_enabled(&h.tab.event_prefs, "trade", true);
+        h.frame(Vec::new());
+        assert!(!ids(&h).contains(&"events.edgeguard".to_string()));
+        assert!(ids(&h).contains(&"events.trade".to_string()));
+        h.tab.events.combined = true;
+        h.frame(Vec::new());
+        assert_eq!(ids(&h), ["events"]);
+        let state = h.tab.state();
+        assert!(state.view.enabled_event_types.contains(&"trade".to_string()));
+        assert_eq!(state.view.display.get("combined_events"), Some(&true.into()));
+
+        // Switching everything off is saved as such (not as "the defaults").
+        h.tab.events.set_all(Vec::new());
+        h.frame(Vec::new());
+        assert!(ids(&h).is_empty());
+        let state = h.tab.state();
+        assert!(state.view.enabled_event_types.is_empty());
+        let reopened = ViewerTab::from_state(&state, &h.ctx);
+        assert_eq!(reopened.events.chosen(), Some(&[][..]));
+        assert!(!reopened.is_unsaved());
+
+        // "Save as default" hands the choice to the app once.
+        h.tab.events.set_all(vec!["punish".into()]);
+        h.tab.default_events_request = Some(h.tab.events.enabled(&h.tab.event_prefs));
+        assert_eq!(
+            h.tab.take_default_events_request(),
+            Some(vec!["punish".to_string()])
+        );
+        assert_eq!(h.tab.take_default_events_request(), None);
+    }
+
+    #[test]
+    fn new_thresholds_detect_again() {
+        let mut h = Harness::new(fixture("ko-ps-roy-puff-v3.19.1.slp"));
+        assert!(matches!(h.tab.events.detection, Detection::Ready(..)));
+        h.tab.event_prefs.thresholds.long_punish_min_hits = 9;
+        h.frame(Vec::new());
+        let start = Instant::now();
+        while !matches!(&h.tab.events.detection, Detection::Ready(t, _) if t.long_punish_min_hits == 9) {
+            assert!(start.elapsed() < Duration::from_secs(30));
+            std::thread::sleep(Duration::from_millis(5));
+            h.frame(Vec::new());
+        }
     }
 
     /// Keys still work after the pointer showed a tooltip (on the timeline) and moved on.

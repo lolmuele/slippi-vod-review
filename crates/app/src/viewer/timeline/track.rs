@@ -22,6 +22,8 @@ pub struct TrackItem {
     /// Can be dragged to another frame (markers); the timeline reports
     /// [`TimelineAction::ItemMoved`](super::TimelineAction::ItemMoved).
     pub draggable: bool,
+    /// Where a click seeks to; `None` = the item's start (events seek a little before it, 5.2).
+    pub seek: Option<Frame>,
 }
 
 impl TrackItem {
@@ -33,10 +35,10 @@ impl TrackItem {
             label: None,
             tooltip: None,
             draggable: false,
+            seek: None,
         }
     }
 
-    #[allow(dead_code)] // for markers (3.3) and events (5.2)
     pub fn range(start: Frame, end: Frame, color: Color32) -> Self {
         Self {
             start: start.min(end),
@@ -45,6 +47,7 @@ impl TrackItem {
             label: None,
             tooltip: None,
             draggable: false,
+            seek: None,
         }
     }
 
@@ -60,6 +63,12 @@ impl TrackItem {
 
     pub fn draggable(mut self) -> Self {
         self.draggable = true;
+        self
+    }
+
+    /// Make a click seek to `frame` instead of the start.
+    pub fn seek_to(mut self, frame: Frame) -> Self {
+        self.seek = Some(frame);
         self
     }
 
