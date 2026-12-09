@@ -160,6 +160,7 @@ but they aren't tested), live spectating of games in progress.
 | 2026-12-09 | 3D **action state → animation from the game's own tables**, read at run time: the motion-state tables in the user's `main.dol` give each state an index into the fighter's action table in `PlXx.dat` (HSDLib `SBM_FighterAction`: animation offset in `PlXxAJ.dat`, flags); name matching stays as the fallback when the executable can't be read | Name matching can't get there: the action table isn't state-ordered (Fox's `KneeBend` plays `Landing`, `Wait1` appears twice) and the specials (341+) have no public names that match the files. The DOL addresses and state counts are offsets from melee-3d-viewer's `dol.ts` (`DOL_TABLES`), **possibly decompilation-informed** (open provenance question for the owner); they are kept in one place (`crates/render3d/src/motion.rs`) and nothing read from the DOL is stored or shipped |
 | 2026-12-09 | 3D **animation frame = Slippi's `state_age`**, clamped to the animation's length (hold the last frame, never wrap); a stand-in animation (Wait/Fall) keeps looping | The game scales the counter by the animation rate and restarts it itself when a looping animation loops (checked on the FoD fixture: `LandingAirLw` counts 0, 3.34, 6.69…); melee-3d-viewer `animtime.ts` does the same. The old `state_age − 1` with wrap-around was off by one and restarted one-shot animations |
 | 2026-12-09 | 3D **root motion**: when the action-table entry has flag `0x80000000`, `TransN` (joint 1; 2 for Mewtwo and Game & Watch) gets no translation (melee-3d-viewer `fighter.ts` `applyAnim`) | Rolls, dashes, ledge getups and the like move the fighter in the animation and in the replay's position; without this they move twice. The `0x04000000` second-root flag isn't handled |
+| 2026-12-09 | 3D **starting mesh parts per fighter** (`fighter::starting_parts`, from melee-3d-viewer's `DEFAULT_PART`/`PEACH_PARTS`/`PICHU_PARTS`) on top of HSDLib's default visibility | HSDLib's default shows each high-detail group's first option, which shows Ganondorf's sword and other parts the game hides until a move brings them out; subaction scripts that show them again aren't interpreted |
 | 2026-12-09 | 3D **thrown/held states use our own stand-in**: `Thrown*`, `Shouldered*` and the character-specific `Capture*` states without an animation show `CaptureWaitHi` (the held pose) | The game plays the thrower's animation retargeted onto the victim by named parts (needs `PlCo.dat`'s part table and more of melee-3d-viewer's `parts.ts`); the held pose is much closer than standing |
 
 ---
@@ -1525,7 +1526,10 @@ _(Append here: gotchas, deviations from the plan, things the next agent must kno
     `Attack13`, `Attack100*`; never entered), one of `DownSpotU/D`, `CaptureNeck/Foot`, the throw victims and
     character captures (stand-in), Kirby/Puff `JumpAerialF/B` (they use their own states). States with index `-1`
     (deaths, `Sleep`, `Rebirth`, …) fall back to Wait/Fall; melee-3d-viewer keeps the previous pose there.
-  - Ganondorf's sword: not checked yet. `dump_actions` (svr-render3d example) prints a data file's
+  - Ganondorf's sword was a bug: his data file's second high-detail group (the sword) has one option, so HSDLib's
+    default shows it, but the game starts him without it (only his taunt shows it). `fighter::starting_parts(code)`
+    (melee-3d-viewer `DEFAULT_PART`/`PEACH_PARTS`/`PICHU_PARTS`, costume 0) + `Visibility::hidden_from(start)` fix
+    it for Ganondorf, Sheik, Roy, Game & Watch, Peach and Pichu; other costumes are the costume work's. `dump_actions` (svr-render3d example) prints a data file's
     action table.
   - Not done: the victim's retargeted throw animation (`parts.ts`, `PlCo.dat`), Kirby's copy hats (more tracks than
     joints), the `0x04000000` second root, keeping the previous pose for `-1` states.

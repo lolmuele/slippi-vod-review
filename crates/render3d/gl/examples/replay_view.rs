@@ -1,6 +1,6 @@
 //! Dev example: a replay in 3D. The stage and every character from the user's disc, each posed
 //! per frame from the replay's position, facing, action state and state age (action state →
-//! animation by name, see `svr_render3d::actions`). Play/pause and a frame slider; drag to turn,
+//! animation from the game's tables, see `svr_render3d::actions`). Play/pause and a frame slider; drag to turn,
 //! scroll to zoom. The replay is read only through `svr-replay`.
 //!
 //! `SVR_MELEE_ISO=<image.iso> cargo run -p svr-render3d-gl --example replay_view -- <replay.slp>

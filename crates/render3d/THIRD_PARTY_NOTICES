@@ -20,7 +20,8 @@ offsets from melee-3d-viewer's src/render3d/dol.ts (DOL_TABLES), possibly decomp
 they are only used to read the user's own main.dol at run time and nothing read is shipped.
 Also from melee-3d-viewer: Nana's fallback to Popo's action table at the same index, the
 root-motion flag 0x80000000 and its TransN joint (fighter.ts applyAnim), and holding the last
-animation frame (animtime.ts).
+animation frame (animtime.ts), and the fighters' starting mesh parts in src/fighter.rs
+(fighter.ts DEFAULT_PART, PEACH_PARTS, PICHU_PARTS).
 Those projects' notices follow. The rest of this
 repository is GPL-3.0-or-later; the ported code is used under the MIT licences below.
 

@@ -104,11 +104,18 @@ impl Visibility {
     /// The DObjs hidden by default: HSDLib's `ResetModelState`, applied in the same order (a
     /// DObj named by more than one option ends up as the last one set it).
     pub fn hidden(&self) -> HashSet<usize> {
+        self.hidden_from(&[])
+    }
+
+    /// The DObjs hidden when high-detail group `g` shows option `start[g]` (none when `-1`; the
+    /// first when `start` doesn't say): a fighter's starting parts, see [`starting_parts`].
+    pub fn hidden_from(&self, start: &[i8]) -> HashSet<usize> {
         let mut state: std::collections::HashMap<usize, bool> = std::collections::HashMap::new();
-        for group in &self.high {
+        for (g, group) in self.high.iter().enumerate() {
+            let shown = start.get(g).copied().unwrap_or(0);
             for (i, option) in group.iter().enumerate() {
                 for &d in option {
-                    state.insert(usize::from(d), i == 0);
+                    state.insert(usize::from(d), usize::try_from(shown).ok() == Some(i));
                 }
             }
         }
@@ -124,6 +131,21 @@ impl Visibility {
             .filter(|&(_, shown)| !shown)
             .map(|(d, _)| d)
             .collect()
+    }
+}
+
+/// Which option of each high-detail mesh group a fighter starts with in a match, where it isn't
+/// the first (`-1`: none), for the default costume: Ganondorf's sword and Sheik's second part only
+/// show in moves that bring them out, and so on. melee-3d-viewer's `fighter.ts`
+/// (`DEFAULT_PART`, `PEACH_PARTS`, `PICHU_PARTS`; MIT, see `THIRD_PARTY_NOTICES`).
+pub fn starting_parts(code: &str) -> &'static [i8] {
+    match code {
+        "Gw" => &[0, -1, 0, 0, -1, -1, -1, -1, -1, -1, -1],
+        "Sk" | "Gn" => &[0, -1],
+        "Fe" => &[0, 0, -1],
+        "Pe" => &[0, 0, 0, -1, 0, -1, 0],
+        "Pc" => &[0, -1, -1, -1],
+        _ => &[],
     }
 }
 
@@ -330,7 +352,7 @@ impl FighterAssets {
         let hidden = data
             .visibility(0)
             .map_err(damaged(&data_name))?
-            .map(|v| v.hidden())
+            .map(|v| v.hidden_from(starting_parts(code)))
             .unwrap_or_default();
         let scale = data.model_scale().unwrap_or(1.0);
         let aj = files.read(&aj_name).map_err(|e| LoadError::read(&aj_name, e))?;
@@ -496,6 +518,11 @@ mod tests {
         let mut hidden: Vec<usize> = v.hidden().into_iter().collect();
         hidden.sort_unstable();
         assert_eq!(hidden, vec![1, 2, 4, 5, 6]);
+        // starting parts: group 0 shows its second option, group 1 none
+        let mut hidden: Vec<usize> = v.hidden_from(&[1, -1]).into_iter().collect();
+        hidden.sort_unstable();
+        assert_eq!(hidden, vec![0, 1, 3, 4, 5, 6]);
+        assert_eq!(starting_parts("Gn"), &[0, -1]);
         // costume 1 isn't in the file
         assert_eq!(d.visibility(1).unwrap(), None);
         assert_eq!(d.visibility(usize::MAX).unwrap(), None);
