@@ -8,7 +8,12 @@ Where noted, the .dat format handling was also checked against HSDLib
 (https://github.com/Ploaj/HSDLib). Some parts are written from HSDLib's description alone,
 not from melee-3d-viewer: the fighter data file's mesh visibility tables
 (SBM_FighterData, SBM_PlayerModelLookupTables, ScriptRenderer.ResetModelState) and the
-figatree / keyframe animation format (HSD_FigaTree, HSD_Track, FOBJ_Decoder, FOBJ_Player).
+figatree / keyframe animation format (HSD_FigaTree, HSD_Track, FOBJ_Decoder, FOBJ_Player), and
+the items' data in src/item.rs and src/animjoint.rs (SBM_Article, SBM_ItemCommonAttr,
+SBM_ItemState, SBM_ItemModel, SBM_ArticlePointer, itPublicData, HSD_AnimJoint, HSD_AOBJ,
+HSD_FOBJDesc, JointTrackType's branch track and LiveJObj's hidden flag). The item type ids are
+the Slippi replay spec's public list (as Slippi Lab's src/common/ids.ts, itemNamesById, names
+them); the fighters' article indices agree with melee-3d-viewer's article table.
 The public action-state names in src/actions.rs (the list the Slippi replay spec links to)
 are taken from Slippi Lab (https://github.com/frankborden/slippilab, commit 7ec0a2fe,
 src/common/ids.ts, actionNameById).

@@ -1,5 +1,6 @@
 //! Lists the item types in replays: for each, how many item-frames, the first frame and the
-//! states seen. `cargo run -p svr-replay --example item_kinds -- <file.slp>...`
+//! states seen. `cargo run -p svr-replay --example item_kinds -- <file.slp>...`; with
+//! `ITEM_FRAME=<n>` set, also every item on frame `n`.
 
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -26,6 +27,11 @@ fn main() {
             }
         }
         println!("{arg}:");
+        if let Some(f) = std::env::var("ITEM_FRAME").ok().and_then(|f| f.parse().ok()) {
+            for it in r.items(f) {
+                println!("  frame {f}: {it:?}");
+            }
+        }
         for (k, (n, f, states)) in kinds {
             println!("  {k:#04x}: {n} item-frames from frame {f}, states {states:?}");
         }

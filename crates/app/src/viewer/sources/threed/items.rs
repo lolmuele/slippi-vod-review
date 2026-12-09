@@ -44,11 +44,22 @@ pub fn load(iso: &Path, kinds: &[u16]) -> ItemLibrary {
     lib
 }
 
-/// Where an item is drawn: its position, turned to face the way it faces when its model turns.
+/// Items that point the way they fly: arrows, Sheik's thrown needles, Samus's missile (as
+/// melee-3d-viewer, MIT, draws them).
+const TILTS: [u16; 4] = [0x40, 0x41, 0x4f, 0x5f];
+
+/// Where an item is drawn: its position, turned to face the way it faces when its model turns,
+/// and for [`TILTS`] tipped to point along its velocity.
 fn place(it: &ItemState, turns: bool) -> Mat4 {
-    let at = Mat4::from_translation(Vec3::new(it.x, it.y, 0.0));
-    if turns && it.facing != 0.0 {
-        at * Mat4::from_rotation_y(it.facing.signum() * std::f32::consts::FRAC_PI_2)
+    let mut at = Mat4::from_translation(Vec3::new(it.x, it.y, 0.0));
+    let f = it.facing.signum();
+    let [vx, vy] = it.vel;
+    if TILTS.contains(&it.kind) && f != 0.0 && vx.hypot(vy) > 1e-3 {
+        // the model points +x (turned: the way it faces); tip it from there to the velocity
+        at *= Mat4::from_rotation_z((vy * f).atan2(vx * f));
+    }
+    if turns && f != 0.0 {
+        at * Mat4::from_rotation_y(f * std::f32::consts::FRAC_PI_2)
     } else {
         at
     }
@@ -162,6 +173,33 @@ mod tests {
         assert!((p - Vec3::new(1.0, 2.0, 1.0)).length() < 1e-5, "{p}");
         let p = place(&it, false).transform_point3(Vec3::X);
         assert!((p - Vec3::new(2.0, 2.0, 0.0)).length() < 1e-5, "{p}");
+    }
+
+    #[test]
+    fn arrows_point_along_their_velocity() {
+        let mut it = ItemState {
+            kind: 0x40,
+            x: 0.0,
+            y: 0.0,
+            owner: None,
+            state: 0,
+            state_age: 0,
+            facing: 1.0,
+            vel: [1.0, 1.0],
+            spawn_id: 0,
+            misc: None,
+        };
+        // without turning, +x is the way the arrow points
+        let d = place(&it, false).transform_vector3(Vec3::X);
+        assert!((d - Vec3::new(1.0, 1.0, 0.0).normalize()).length() < 1e-5, "{d}");
+        // facing left and flying down-left: its nose (−x before tipping) points down-left
+        it.facing = -1.0;
+        it.vel = [-1.0, -1.0];
+        let d = place(&it, false).transform_vector3(-Vec3::X);
+        assert!(
+            (d - Vec3::new(-1.0, -1.0, 0.0).normalize()).length() < 1e-5,
+            "{d}"
+        );
     }
 
     /// The lasers of a fixture pose from `SVR_MELEE_ISO`; skipped (passes) without it.
