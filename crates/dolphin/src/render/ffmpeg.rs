@@ -35,6 +35,8 @@ pub fn count_args(video: &Path) -> Vec<OsString> {
         [
             "-map",
             "0:v:0",
+            "-fps_mode",
+            "passthrough",
             "-f",
             "null",
             "-progress",
@@ -73,9 +75,15 @@ impl Encode {
             a.push(audio.clone().into());
         }
         let seconds = f64::from(self.frames) / f64::from(self.fps);
+        // Frames are placed by their position, not the dump's timestamps: Dolphin's AVI leaves a
+        // one-frame gap after its first frame, which a constant frame rate would fill with a
+        // copy, shifting the rest of the video by a frame (found in 6.2).
         let mut filter = format!(
-            "[0:v]tpad=start={}:start_mode=clone:stop={}:stop_mode=clone,trim=end_frame={},setpts=PTS-STARTPTS[v]",
-            self.head, self.tail, self.frames
+            "[0:v]setpts=N/({fps}*TB),tpad=start={}:start_mode=clone:stop={}:stop_mode=clone,trim=end_frame={},setpts=PTS-STARTPTS[v]",
+            self.head,
+            self.tail,
+            self.frames,
+            fps = self.fps
         );
         if self.audio.is_some() {
             // Exactly as long as the video.
@@ -194,6 +202,7 @@ mod tests {
         };
         let a = s(&e.args());
         let filter = &a[a.iter().position(|x| x == "-filter_complex").unwrap() + 1];
+        assert!(filter.starts_with("[0:v]setpts=N/(60*TB),"), "{filter}");
         assert!(
             filter.contains("tpad=start=2:start_mode=clone:stop=3:stop_mode=clone"),
             "{filter}"

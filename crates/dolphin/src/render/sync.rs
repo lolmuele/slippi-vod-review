@@ -3,11 +3,12 @@
 //!
 //! Dolphin is asked to start at [`REQUEST_START`], a little after the game's first frame: it
 //! fast-forwards there and dumps from the frame after it on (R1's rule, video frame k = replay
-//! frame `startFrame + 1 + k`; measured again in 6.2 by the game timer, also with a second
-//! Dolphin running). Asked to start before the game instead, its dump starts whenever it has
+//! frame `startFrame + 1 + k`; measured again in 6.2 by the game timer in six dumps: with a
+//! second Dolphin running, on a fresh Xvfb, with a short end frame and the game's). Asked to start before the game instead, its dump starts whenever it has
 //! booted: 2 frames late in one run, 4 in another, so that isn't used. Dolphin is given the game's
-//! last frame as its end frame and stopped once it shows it; the last 3–4 frames before the stop
-//! are never dumped (R1). The final video is the first dumped frame repeated for the
+//! last frame as its end frame and stopped once it shows it; the last few frames before the stop
+//! aren't dumped ([`TAIL_NOT_DUMPED`]). ffmpeg places the dumped frames by position, not by the
+//! AVI's timestamps (see `ffmpeg::Encode`). The final video is the first dumped frame repeated for the
 //! [`HEAD`] frames before it (the "Ready" zoom), the dump, and its last frame repeated for the
 //! missing tail (the frozen "GAME!" screen), so video frame `k` shows replay frame
 //! `FIRST_FRAME + k`.
@@ -22,8 +23,10 @@ pub const REQUEST_START: Frame = -110;
 /// Frames before the first dumped one (`REQUEST_START + 1`), filled with copies of it.
 pub const HEAD: u32 = (REQUEST_START + 1 - FIRST_FRAME) as u32;
 
-/// The frames before the stop that are never dumped: R1 saw 3 (six runs) or 4 (one).
-pub const TAIL_NOT_DUMPED: std::ops::RangeInclusive<u32> = 3..=4;
+/// The frames before the stop that weren't dumped: R1 saw 3 or 4, 6.2 saw 0 to 5 (it depends on
+/// how far Dolphin plays while it's being stopped). They're the frozen end of the game, so this
+/// doesn't move the rest of the video; more than this is treated as a broken dump.
+pub const TAIL_NOT_DUMPED: std::ops::RangeInclusive<u32> = 0..=8;
 
 /// More missing frames than this at the end, and the dump is treated as broken.
 const TAIL_LIMIT: u32 = 30;
@@ -157,8 +160,8 @@ mod tests {
             (info.verified, info.frame_count, info.padded_tail),
             (false, 154, 0)
         );
-        // One frame short or ten: padded, but not what Dolphin does.
-        assert!(!check(&log(-110, 30), 30, 138).unwrap().verified);
+        // A few frames short at the end is normal; ten isn't.
+        assert!(check(&log(-110, 30), 30, 140).unwrap().verified);
         let info = check(&log(-110, 30), 30, 130).unwrap();
         assert_eq!((info.verified, info.padded_tail), (false, 10));
     }
