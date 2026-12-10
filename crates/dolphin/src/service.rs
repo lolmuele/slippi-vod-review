@@ -413,6 +413,7 @@ pub fn run(config: DolphinConfig, commands: Receiver<DolphinCommand>, emit: &dyn
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(unix)]
     use std::sync::atomic::AtomicBool;
 
     #[cfg(unix)]
