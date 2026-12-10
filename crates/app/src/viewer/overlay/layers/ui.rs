@@ -104,6 +104,16 @@ pub fn panel(
                     if eye.on_hover_text("Show or hide this layer").changed() {
                         out.push(LayerAction::SetHidden(layer.id, !on));
                     }
+                    if let Some(tag) = other_view_tag(layer.source, state.scene.source) {
+                        let warn = ui.visuals().warn_fg_color;
+                        let r = ui.label(RichText::new(tag).small().color(warn));
+                        remember(ui, row_id(id, layer.id, "other-view"), &r);
+                        r.on_hover_text(format!(
+                            "Drawn over the {tag} view: hidden over this one (the camera differs, so it \
+                             wouldn't point at the same things). Switch views (V) or set \"Over\" to \
+                             \"any view\"."
+                        ));
+                    }
                     match renaming {
                         Some((rid, text)) if *rid == layer.id => {
                             let r = ui.add(egui::TextEdit::singleline(text).desired_width(140.0));
@@ -310,6 +320,11 @@ fn marker_text(m: &Marker) -> String {
     format!("{} ({})", m.label, format_frame_time(m.frame))
 }
 
+/// The tag for a layer drawn over another view than the one on screen (6.4), if it is.
+pub fn other_view_tag(layer: LayerSource, on_screen: LayerSource) -> Option<&'static str> {
+    (layer != LayerSource::Any && layer != on_screen).then(|| source_text(layer))
+}
+
 fn source_text(s: LayerSource) -> &'static str {
     match s {
         LayerSource::Any => "any view",
@@ -331,6 +346,15 @@ fn nearest_marker(markers: &[Marker], frame: Frame) -> Option<&Marker> {
 mod tests {
     use super::*;
     use svr_core::types::Rgba;
+
+    #[test]
+    fn layers_drawn_over_the_other_view_are_tagged() {
+        use LayerSource::{Any, TwoD, Video};
+        assert_eq!(other_view_tag(Video, TwoD), Some("video"));
+        assert_eq!(other_view_tag(TwoD, Video), Some("2D"));
+        assert_eq!(other_view_tag(TwoD, TwoD), None);
+        assert_eq!(other_view_tag(Any, Video), None);
+    }
 
     #[test]
     fn labels_have_glyphs() {

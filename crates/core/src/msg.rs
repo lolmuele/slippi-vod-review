@@ -115,6 +115,9 @@ pub enum DolphinCommand {
     RenderCacheUsage,
     /// Delete every rendered video (not one being made); answered with `RenderCache`.
     ClearRenderCache,
+    /// Whether the render cache has a video of `replay` (made in an earlier run): answered with
+    /// [`DolphinEvent::RenderLookup`] (6.4).
+    FindRender { replay: PathBuf },
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -133,6 +136,11 @@ pub enum DolphinEvent {
         state: RenderState,
     },
     RenderCache(RenderCacheUsage),
+    /// The answer to [`DolphinCommand::FindRender`]: the video and its sidecar, if there is one.
+    RenderLookup {
+        replay: PathBuf,
+        video: Option<(PathBuf, RenderInfo)>,
+    },
 }
 
 /// Where a render is (6.2).

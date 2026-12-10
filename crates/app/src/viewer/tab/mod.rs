@@ -32,7 +32,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use svr_core::Frame;
 use svr_core::consts::format_frame_time;
 use svr_core::melee;
-use svr_core::msg::RenderInfo;
+use svr_core::msg::{RenderInfo, RenderState};
+use svr_core::types::LayerSource;
 use transport::{BarState, TransportAction};
 
 pub struct ViewerTab {
@@ -47,6 +48,12 @@ pub struct ViewerTab {
     /// app sets both before [`ViewerTab::show`]).
     pub hq_video: Option<(PathBuf, RenderInfo)>,
     pub video_gl: Option<VideoGl>,
+    /// This replay's render while it's being made or after it failed (the app sets it too).
+    pub hq_state: Option<RenderState>,
+    /// "Render HQ" was pressed in the side panel: for the app to start the render.
+    render_request: bool,
+    /// `V` was pressed with no render yet: when, to show a note over the view for a moment.
+    no_video_note: Option<std::time::Instant>,
     /// The HQ video (6.3), made when first switched on; shown instead of the 2D / 3D view.
     video: Option<VideoSource>,
     show_video: bool,
@@ -88,6 +95,10 @@ pub struct ViewerTab {
 /// What the event tracks depend on: the shown types, the layout, the events, the lead-in.
 type EventTracksKey = (Vec<String>, bool, usize, Frame);
 
+/// How long the note for `V` without a render stays up, and what it says.
+const NO_VIDEO_NOTE: std::time::Duration = std::time::Duration::from_millis(2500);
+const NO_VIDEO_TEXT: &str = "No HQ video of this replay yet: \"Render HQ\" in the side panel makes one";
+
 /// Behind the letterbox bars of the viewport box.
 const LETTERBOX: Color32 = Color32::from_gray(8);
 
@@ -107,6 +118,9 @@ impl ViewerTab {
             iso: None,
             hq_video: None,
             video_gl: None,
+            hq_state: None,
+            render_request: false,
+            no_video_note: None,
             video: None,
             show_video: false,
             video_active: false,
@@ -344,6 +358,30 @@ impl ViewerTab {
         self.video.as_ref().and_then(VideoSource::error)
     }
 
+    /// "Render HQ" was pressed in the side panel (once per press): the app starts the render.
+    pub fn take_render_request(&mut self) -> bool {
+        std::mem::take(&mut self.render_request)
+    }
+
+    /// The view drawings are made over (layers drawn over the other one are hidden).
+    fn layer_source(&self) -> LayerSource {
+        if self.video_active {
+            LayerSource::Video
+        } else {
+            LayerSource::TwoD
+        }
+    }
+
+    /// `V`: 2D ⇄ HQ video at the same frame (playing goes on). Without a render, a note says how
+    /// to make one.
+    fn switch_source(&mut self) {
+        if self.hq_video.is_some() {
+            self.show_video = !self.show_video;
+        } else {
+            self.no_video_note = Some(std::time::Instant::now());
+        }
+    }
+
     /// Show the HQ video instead of the 2D / 3D view (when the replay has a render).
     pub fn set_show_video(&mut self, on: bool) {
         self.show_video = on;
@@ -410,6 +448,8 @@ impl ViewerTab {
                 self.set_presenting(false); // then presentation mode
             } else if self.presenting() && self.present_command(cmd) {
                 // ← / → went to a marker
+            } else if cmd == CommandId::SwitchSource {
+                self.switch_source();
             } else if !self.overlay.command(cmd)
                 && !self.marker_command(cmd, &mut actions)
                 && !self.event_command(cmd, &mut actions)
@@ -435,12 +475,21 @@ impl ViewerTab {
                 lead_in: self.event_prefs.thresholds.event_lead_in_frames,
             });
             let events_id = self.id.with("events");
+            let layer_source = self.layer_source();
             side.show_collapsible(ui, &mut self.side_panel, |ui| {
                 egui::ScrollArea::vertical().show(ui, |ui| {
                     side_panel(ui, &mut self.source);
                     three_d_switch(ui, &mut self.show_3d, self.three.as_ref(), self.iso.as_deref());
                     let video_error = self.video.as_ref().and_then(VideoSource::error);
-                    video_switch(ui, &mut self.show_video, self.hq_video.is_some(), video_error);
+                    let hq = HqView {
+                        available: self.hq_video.is_some(),
+                        state: self.hq_state.as_ref(),
+                        error: video_error,
+                        key: keys.label(CommandId::SwitchSource),
+                    };
+                    if video_section(ui, self.id, &mut self.show_video, &hq) {
+                        self.render_request = true;
+                    }
                     ui.separator();
                     ui.heading("Markers");
                     marker_switches(ui, self.id, &mut self.marker_rt, bind_key.as_deref());
@@ -457,7 +506,12 @@ impl ViewerTab {
                     ));
                     ui.separator();
                     ui.heading("Layers");
-                    let scene = scene(self.playback.as_ref(), &self.markers, &self.marker_rt);
+                    let scene = scene(
+                        self.playback.as_ref(),
+                        &self.markers,
+                        &self.marker_rt,
+                        layer_source,
+                    );
                     self.overlay.layers_panel(ui, keys, &scene);
                     ui.separator();
                     let markers = &self.markers;
@@ -600,13 +654,27 @@ impl ViewerTab {
                         }
                     }
                 }
-                let scene = scene(self.playback.as_ref(), &self.markers, &self.marker_rt);
+                let scene = scene(
+                    self.playback.as_ref(),
+                    &self.markers,
+                    &self.marker_rt,
+                    self.layer_source(),
+                );
                 self.overlay.show(ui, view, keys, &scene);
                 if self.presenting()
                     && self.captions
                     && let Some(text) = present::caption(scene.frame, scene.playing, scene.markers)
                 {
                     present::paint_caption(ui, view, text);
+                }
+                if let Some(at) = self.no_video_note {
+                    let left = NO_VIDEO_NOTE.saturating_sub(at.elapsed());
+                    if left.is_zero() {
+                        self.no_video_note = None;
+                    } else {
+                        present::paint_caption(ui, view, NO_VIDEO_TEXT);
+                        ui.ctx().request_repaint_after(left);
+                    }
                 }
                 let mut clicks = Vec::new();
                 let Some(response) = response else {
@@ -942,18 +1010,73 @@ fn tick(pb: &mut PlaybackController, twod: &mut TwoDSource, video: Option<&mut V
     }
 }
 
-/// "HQ video": offered once the replay has a render ("Render HQ" in the top bar makes one).
-fn video_switch(ui: &mut Ui, on: &mut bool, available: bool, error: Option<&str>) {
-    let r = ui.add_enabled(available, egui::Checkbox::new(on, "HQ video"));
-    if !available {
-        r.on_disabled_hover_text("No HQ render of this replay yet: use \"Render HQ\" in the top bar");
-    } else if let Some(e) = error {
-        ui.colored_label(
-            ui.visuals().warn_fg_color,
-            format!("Can't play the HQ video: {e}"),
-        );
-    } else {
-        r.on_hover_text("Show the replay's HQ render (Dolphin video) instead of the 2D / 3D view");
+/// What the side panel's HQ video row shows.
+struct HqView<'a> {
+    /// There is a render to show.
+    available: bool,
+    /// The render being made, or how the last try ended.
+    state: Option<&'a RenderState>,
+    /// The video couldn't be played.
+    error: Option<&'a str>,
+    /// The key that switches (`V`).
+    key: Option<String>,
+}
+
+/// The id of the side panel's "Render HQ" button (for tests).
+pub fn render_button_id(tab: Id) -> Id {
+    tab.with("render-hq")
+}
+
+/// "HQ video" once the replay has a render (`V` switches too); before, "Render HQ" and the
+/// render's progress. Returns true when "Render HQ" was pressed.
+fn video_section(ui: &mut Ui, tab: Id, on: &mut bool, hq: &HqView) -> bool {
+    use crate::app::render::{describe, in_progress, progress};
+    if hq.available {
+        let label = match &hq.key {
+            Some(k) => format!("HQ video ({k})"),
+            None => "HQ video".to_string(),
+        };
+        let r = ui.checkbox(on, label);
+        if let Some(e) = hq.error {
+            ui.colored_label(
+                ui.visuals().warn_fg_color,
+                format!("Can't play the HQ video: {e}"),
+            );
+        } else {
+            r.on_hover_text(
+                "Show the replay's HQ render (Dolphin video) instead of the 2D / 3D view, at the same frame",
+            );
+        }
+        return false;
+    }
+    match hq.state {
+        Some(s) if in_progress(s) => {
+            ui.horizontal(|ui| {
+                ui.label("HQ video");
+                let bar = egui::ProgressBar::new(progress(s).unwrap_or(0.0))
+                    .show_percentage()
+                    .desired_width(ui.available_width().min(160.0));
+                ui.add(bar).on_hover_text(describe(s));
+            });
+            false
+        }
+        state => {
+            if let Some(s @ RenderState::Failed(_)) = state {
+                ui.colored_label(ui.visuals().warn_fg_color, describe(s));
+            }
+            let text = if matches!(state, Some(RenderState::Failed(_))) {
+                "Render HQ again"
+            } else {
+                "Render HQ"
+            };
+            let b = ui.button(text);
+            ui.ctx()
+                .data_mut(|d| d.insert_temp(render_button_id(tab), b.rect));
+            b.on_hover_text(
+                "Make an HQ video of this game with Slippi's playback Dolphin (takes as long as the game); then V switches to it",
+            )
+            .clicked()
+        }
     }
 }
 
@@ -981,6 +1104,7 @@ fn scene<'a>(
     playback: Option<&PlaybackController>,
     markers: &'a Markers,
     rt: &'a MarkerRuntime,
+    source: LayerSource,
 ) -> overlay::layers::Scene<'a> {
     let frame = playback.map_or(svr_core::consts::FIRST_FRAME, PlaybackController::frame);
     let playing = playback.is_some_and(PlaybackController::is_playing);
@@ -988,7 +1112,7 @@ fn scene<'a>(
         frame,
         playing,
         markers: markers.all(),
-        source: svr_core::types::LayerSource::TwoD,
+        source,
         forced: rt.forced(),
         bind_to: rt.bind_target(frame, playing, markers.all()),
     }
@@ -1255,6 +1379,57 @@ mod tests {
     }
 
     /// Every default viewer key that is built does what the plan's table says.
+    #[test]
+    fn v_switches_to_the_hq_video_only_when_there_is_a_render() {
+        let mut h = Harness::new(fixture("ko-ps-roy-puff-v3.19.1.slp"));
+        let v = || key(egui::Key::V, Modifiers::NONE);
+        let button = |h: &Harness| h.ctx.data(|d| d.get_temp::<Rect>(render_button_id(h.tab.id)));
+        // No render: V only shows a note; "Render HQ" asks the app for one.
+        h.frame(vec![v()]);
+        assert!(!h.tab.show_video && h.tab.no_video_note.is_some());
+        let at = button(&h).expect("a Render HQ button");
+        h.click_at(at.center());
+        assert!(h.tab.take_render_request());
+        assert!(!h.tab.take_render_request(), "once per press");
+        // While it renders: its progress instead of the button.
+        h.tab.hq_state = Some(RenderState::Dumping { frame: 0, last: 100 });
+        h.ctx.data_mut(|d| d.remove::<Rect>(render_button_id(h.tab.id)));
+        h.frame(Vec::new());
+        assert!(button(&h).is_none());
+        // Failed: the button again.
+        h.tab.hq_state = Some(RenderState::Failed("no ISO".into()));
+        h.frame(Vec::new());
+        assert!(button(&h).is_some());
+
+        // Rendered: V switches back and forth; frame, playback and markers stay.
+        h.tab.hq_video = Some((
+            PathBuf::from("/nowhere/x.mp4"),
+            RenderInfo {
+                start_frame: -123,
+                frame_count: 2607,
+                fps: 60,
+                verified: true,
+                padded_head: 14,
+                padded_tail: 3,
+            },
+        ));
+        h.tab.hq_state = None;
+        h.frame(vec![key(egui::Key::M, Modifiers::NONE)]);
+        h.frame(vec![key(egui::Key::Period, Modifiers::NONE)]);
+        let frame = h.frame_no();
+        h.frame(vec![v()]);
+        assert!(h.tab.show_video);
+        assert_eq!(h.frame_no(), frame);
+        assert!(!h.playing());
+        h.frame(vec![key(egui::Key::Space, Modifiers::NONE)]);
+        h.frame(vec![v()]);
+        assert!(!h.tab.show_video);
+        assert!(h.playing(), "switching doesn't stop playback");
+        assert_eq!(h.tab.markers.all().len(), 1);
+        // (No GL here, so the video itself never shows: the scene stays 2D.)
+        assert!(!h.tab.video_active);
+    }
+
     #[test]
     fn default_keys_drive_playback() {
         let mut h = Harness::new(fixture("ko-ps-roy-puff-v3.19.1.slp"));
@@ -1920,7 +2095,12 @@ mod tests {
         );
 
         let shown = |h: &Harness| {
-            let s = scene(h.tab.playback.as_ref(), &h.tab.markers, &h.tab.marker_rt);
+            let s = scene(
+                h.tab.playback.as_ref(),
+                &h.tab.markers,
+                &h.tab.marker_rt,
+                LayerSource::TwoD,
+            );
             layers::shown(&h.tab.overlay.layers()[0], &s)
         };
         seek(&mut h, 570);

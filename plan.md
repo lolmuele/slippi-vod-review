@@ -79,7 +79,7 @@ It is written so that independent agents can each pick up one step, finish it, a
 | 6.1 | Dolphin + ISO locator and isolated Dolphin config | R1, 0.2 | done |
 | 6.2 | HQ render jobs (frame dump → video) | 6.1 | done (Linux; Windows untested) |
 | 6.3 | Video playback source with frame sync | 6.2, 2.3 | done (Linux, Xvfb; GPU window and Windows untested) |
-| 6.4 | Source switching (2D ⇄ video) | 6.3 | in progress |
+| 6.4 | Source switching (2D ⇄ video) | 6.3 | done |
 | 6.5 | HQ 3D render backend (melee-3d-viewer in a headless browser → video) | R2, 6.2 | todo |
 | 6.6 | Live 3D view (Rust port of melee-3d-viewer's renderer) | R2, 2.3 | done (first version; open work in 6.7) |
 | 6.7 | 3D view polish and missing pieces (follow-ups to 6.6) | 6.6 | todo |
@@ -233,6 +233,7 @@ but they aren't tested), live spectating of games in progress.
 | 2026-12-10 | Renders run in a **Dolphin user folder of their own** (`render-user`), with audio output off (the audio dump still works), and Dolphin is given the game's last frame as its end frame | A Watch Dolphin can be open meanwhile without its keys being overwritten; no game sound during a render; with no end frame Dolphin plays on (into the dump) while it's being stopped |
 | 2026-12-10 | HQ video is **copied into the view with a framebuffer blit** inside an `egui::PaintCallback`, not registered with egui as a native texture | Registering needs eframe's `Frame`, which only the app's `ui` has; with the blit a viewer tab makes its own mpv player from the GL context the app hands it (`VideoGl`). Overlays painted after the callback still show on top |
 | 2026-12-10 | **Video sync: mpv is the clock while playing, the controller when paused.** The controller asks the source every tick (`FrameSource::clock`, default: its own real time) and follows `SourceClock::At(frame)` forward; paused, every difference (steps both ways, seeks, marker pauses) is fixed with an exact seek. A picture rendered while mpv says it's seeking is never trusted; a seek with no picture after it within 50 ms is sent again (twice, then `time-pos` is believed) | Measured with a barcode render (`--video-check`): mpv sometimes renders a redraw of the old picture during the seek and then ends it without rendering the target. With the retries: seeks 20/20, ±1 steps 60/60, marker pause at 2× exact, in three runs. `time-pos` is the frame mpv has queued, so while playing the controller leads the picture by 1–3 frames; no mpv property gives the shown picture's timestamp |
+| 2026-12-10 | **Renders from earlier runs are found by a cache lookup** (`DolphinCommand::FindRender` → `DolphinEvent::RenderLookup`), once per replay shown in a tab; the Dolphin service hashes the replay and checks the cache | "Only offered when a render exists" has to hold after a restart too. The lookup is the same hash the render job uses for a cache hit, so there is one cache rule. A few ms of hashing on the Dolphin service thread, never on the UI thread |
 | 2026-12-10 | **Hiding Dolphin while rendering is an option (Xvfb, Linux), off by default** | Xvfb draws in software (~10–14 frames/s instead of 60); R1's nested KWin fails on NVIDIA (`wl_drm: invalid format`); a visible window keeps renders real time |
 
 ---
@@ -848,10 +849,13 @@ Goal: at frame N of a replay, hand control of port X to a real controller with t
 ### 6.4 Source switching
 - **Touches:** viewer source selection
 - **Do:**
-  - [ ] `V` toggles 2D ⇄ video at the same frame. Video is only offered when a render exists;
-        otherwise show "Render HQ" with progress.
-  - [ ] Layers whose `source` tag doesn't match the current source are dimmed or hidden (camera
-        framing differs between 2D and video), with a warning icon on the layer.
+  - [x] `V` toggles 2D ⇄ video at the same frame. Video is only offered when a render exists;
+        otherwise show "Render HQ" with progress. *(Renders from earlier runs are found through a cache
+        lookup; `V` without a render shows a note over the view.)*
+  - [x] Layers whose `source` tag doesn't match the current source are dimmed or hidden (camera
+        framing differs between 2D and video), with a warning icon on the layer. *(Hidden, as 3.2's rule
+        already did; the row gets an orange "video" / "2D" tag instead of an icon glyph, which the default
+        fonts may lack.)*
 - **Done when:** switching mid-review keeps frame, playback state and markers.
 
 ### 6.5 HQ 3D render backend (optional)
@@ -2261,3 +2265,20 @@ _(Append here: gotchas, deviations from the plan, things the next agent must kno
     instantly by pressing "Render HQ". The video has sound (Dolphin's audio dump); there is no mute switch yet.
   - `--smoke-test` fails most runs on the Xvfb display here (frames render, but the centre pixel is black), on main
     too: not from this step.
+- **2026-12-10 · 6.4** — Switching 2D ⇄ HQ video.
+  - `V` (`viewer.switchSource`, no longer "later") flips the tab's "HQ video" switch when the replay has a render;
+    without one a note shows over the view for 2.5 s. The switch keeps frame, playback (playing goes on) and markers:
+    the controller isn't touched, the new source is resynced (6.3). Checked in the real app (Xvfb, a barcode render):
+    V at frame 300 → picture 300; playing, V → 2D still playing, V → video, pause → frame 573 with picture 573;
+    the marker added on the way stayed.
+  - Side panel: "HQ video (V)" when there's a render; else "Render HQ" (or "Render HQ again" with the failure),
+    and a progress bar while it renders (the tab gets `hq_state`, and `take_render_request` tells the app to send
+    the render). The top bar's button says "HQ video ready" for found renders too.
+  - Earlier runs' renders: `Renders::find` asks the Dolphin service once per replay shown in a tab (`FindRender`,
+    answered with `RenderLookup { replay, video }`, found or not); `Renders::video` prefers a render made in this
+    run, and "Clear cache" forgets the lookups. Additive in `crates/core/src/msg.rs`; the service test covers it.
+  - Layers: the scene's source is `Video` while the video shows, so new layers are tagged with it and layers drawn
+    over the other view are hidden (3.2's rule), their panel row tagged in orange. The 3D view counts as `TwoD`
+    (its camera differs from 2D's too; a `ThreeD` tag would need a core change).
+  - Dev check without touching the real settings: `XDG_CACHE_HOME=… XDG_CONFIG_HOME=… XDG_DATA_HOME=…`, with a render
+    copied into `<cache>/slippi-vod-review/renders/<sha256 of the replay>.{mp4,json}`.
