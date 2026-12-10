@@ -149,11 +149,23 @@ pub struct StageView {
     /// (`HorizontalRotation`). The file's `VerticalRotation` isn't used: on Dream Land (0.15)
     /// the game's camera doesn't tilt any more than on Final Destination (0.05).
     pub hrot: f32,
+    /// How much room the camera leaves around the fighters (`BubbleMultiplier`: 1.5 on Final
+    /// Destination and Battlefield, 1 on the other legal stages; in Dolphin the camera is
+    /// farther out on the first).
+    pub bubble: f32,
+    /// How slowly the camera follows (`CameraSpeedSmoothness`: 1.8 on Final Destination and
+    /// Battlefield, else 1; the game's camera is slower there).
+    pub smooth: f32,
 }
 
 impl Default for StageView {
     fn default() -> Self {
-        StageView { fov: 30.0, hrot: 0.1 }
+        StageView {
+            fov: 30.0,
+            hrot: 0.1,
+            bubble: 1.0,
+            smooth: 1.0,
+        }
     }
 }
 
@@ -186,16 +198,35 @@ pub struct FollowTuning {
 }
 
 impl Default for FollowTuning {
+    /// For a stage with `bubble` and `smooth` 1.
     fn default() -> Self {
         FollowTuning {
             pitch: 0.27,
             turn_x: 0.05,
             turn_y: 0.005,
-            pan: 0.12,
-            zoom_out: 0.25,
-            zoom_in: 0.015,
-            min: Vec3::new(115.0, 82.0, 20.0),
-            margin: Vec3::new(15.0, 10.0, 10.0),
+            pan: 0.2,
+            zoom_out: 0.4,
+            zoom_in: 0.03,
+            min: Vec3::new(77.0, 55.0, 20.0),
+            margin: Vec3::new(10.0, 7.0, 10.0),
+        }
+    }
+}
+
+impl FollowTuning {
+    /// The tuning for a stage: room around the fighters times its `bubble`, speeds divided by
+    /// its `smooth` (both kept to a sane range).
+    pub fn for_stage(view: &StageView) -> FollowTuning {
+        let sane = |v: f32| if v.is_finite() { v.clamp(0.25, 4.0) } else { 1.0 };
+        let (bubble, smooth) = (sane(view.bubble), sane(view.smooth));
+        let t = FollowTuning::default();
+        FollowTuning {
+            pan: t.pan / smooth,
+            zoom_out: t.zoom_out / smooth,
+            zoom_in: t.zoom_in / smooth,
+            min: Vec3::new(t.min.x * bubble, t.min.y * bubble, t.min.z),
+            margin: Vec3::new(t.margin.x * bubble, t.margin.y * bubble, t.margin.z),
+            ..t
         }
     }
 }
@@ -555,7 +586,21 @@ mod tests {
         let odd = StageView {
             fov: f32::NAN,
             hrot: f32::INFINITY,
+            ..StageView::default()
         };
+        let wild = FollowTuning::for_stage(&StageView {
+            bubble: f32::NAN,
+            smooth: 0.0,
+            ..odd
+        });
+        assert!(wild.min.is_finite() && wild.zoom_in.is_finite() && wild.zoom_in <= 1.0);
+        // Final Destination's settings: more room, slower
+        let fd = FollowTuning::for_stage(&StageView {
+            bubble: 1.5,
+            smooth: 1.8,
+            ..StageView::default()
+        });
+        assert!(fd.min.x > t.min.x && fd.zoom_in < t.zoom_in);
         let c = Camera::following(&at(0.0), Vec3::ZERO, &odd, &t, &scene, 1.0);
         assert!(c.fov_y.is_finite() && c.pitch.is_finite() && c.eye().is_finite());
     }

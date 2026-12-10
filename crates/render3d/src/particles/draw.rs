@@ -41,6 +41,8 @@ pub struct Sprite {
     pub mirror: [bool; 2],
     /// Distance from the eye (for sorting, far first).
     pub distance: f32,
+    /// A prim colour per corner instead of `prim` (sword trails).
+    pub corner_prim: Option<[Rgba8; 4]>,
 }
 
 /// The corners' texture coordinates by flip (S, T): HSDLib's `TexFlipCoords`.
@@ -142,6 +144,7 @@ fn sprite(p: &Particle, bank: &ParticleBank, right: Vec3, up: Vec3, eye: Vec3, v
         nearest: p.has(kind::NEAREST_TEX),
         mirror,
         distance: (pos - eye).length(),
+        corner_prim: None,
     }
 }
 

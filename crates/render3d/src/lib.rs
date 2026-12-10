@@ -34,6 +34,7 @@ pub mod particles;
 pub mod script;
 pub mod still;
 pub mod thrown;
+pub mod trail;
 
 use std::fmt;
 

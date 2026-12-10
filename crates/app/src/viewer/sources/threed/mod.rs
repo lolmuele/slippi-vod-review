@@ -134,6 +134,8 @@ pub struct ThreeDSource {
     effects_shown: Option<Frame>,
     /// The particles of the frame shown (drawn as sprites for the camera of each paint).
     particles: Vec<svr_render3d::particles::sim::Particle>,
+    /// The sword trails of the frame shown.
+    trails: Vec<svr_render3d::particles::Sprite>,
     /// The side panel's "Items and projectiles" switch, and the frame and switch the items were
     /// last posed for.
     show_items: bool,
@@ -202,6 +204,7 @@ impl ThreeDSource {
             effect_pending: Arc::default(),
             effects_shown: None,
             particles: Vec::new(),
+            trails: Vec::new(),
             show_items: true,
             items_shown: None,
             yaw: 0.0,
@@ -301,6 +304,7 @@ impl ThreeDSource {
             self.effects_shown = Some(frame);
             let shown = effects::pose(&scene.effects, &scene.fighters, game, frame);
             self.particles = shown.particles;
+            self.trails = shown.trails;
             if let Ok(mut p) = self.effect_pending.lock() {
                 *p = Some(shown.models);
             }
@@ -328,7 +332,7 @@ impl ThreeDSource {
             })
             .collect();
         let rest = scene.limits.map_or(scene.bounds, |l| l.bounds(40.0));
-        let tuning = FollowTuning::default();
+        let tuning = FollowTuning::for_stage(&scene.view);
         let focus = follow_smooth(window.iter().map(Vec::as_slice), &tuning).unwrap_or(rest);
         let aspect = rect.width() / rect.height().max(1.0);
         let center = scene
@@ -344,6 +348,7 @@ impl ThreeDSource {
             Some(bank) => svr_render3d::particles::sprites(&self.particles, bank, camera.view(), view_proj),
             None => Vec::new(),
         };
+        let trails = self.trails.clone();
 
         let (gpu, pending) = (self.gpu.clone(), self.pending.clone());
         let item_pending = self.item_pending.clone();
@@ -376,6 +381,11 @@ impl ThreeDSource {
                 f.clear = None;
                 f.clear_depth = false;
             }
+            // particles before the fighters: they don't test depth (except some), and in the game
+            // a fighter covers the spark of a hit on it
+            if let Some(p) = &g.particles {
+                p.paint(gl, &f, &sprites);
+            }
             if let Some(fg) = &mut g.fighters {
                 fg.paint(gl, &mut f, new.fighters);
             }
@@ -387,8 +397,9 @@ impl ThreeDSource {
             }
             let new = effect_pending.lock().ok().and_then(|mut p| p.take());
             g.effects.paint(gl, &scene.effects, new, &f);
+            // sword trails after the fighters: depth-tested, so a swing in front of the body shows
             if let Some(p) = &g.particles {
-                p.paint(gl, &f, &sprites);
+                p.paint(gl, &f, &trails);
             }
         });
         ui.painter().add(egui::PaintCallback {

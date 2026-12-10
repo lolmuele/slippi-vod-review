@@ -149,7 +149,10 @@ impl ParticleRenderer {
                 verts.extend_from_slice(&s.corners[k].to_array());
                 verts.extend_from_slice(&s.uv[k]);
                 verts.push(s.alpha[k]);
-                verts.extend_from_slice(&prim);
+                match s.corner_prim {
+                    Some(c) => verts.extend(c[k].map(|v| f32::from(v) / 255.0)),
+                    None => verts.extend_from_slice(&prim),
+                }
                 verts.extend_from_slice(&env);
                 verts.extend_from_slice(&flags);
             }

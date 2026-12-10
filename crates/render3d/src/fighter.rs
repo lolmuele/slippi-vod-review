@@ -358,6 +358,8 @@ pub struct FighterAssets {
     pub scripts: Vec<crate::script::Script>,
     /// Each action state's action-table entry (empty without the executable's motion tables).
     pub state_entries: Vec<Option<usize>>,
+    /// The sword trail's look, for the fighters that have one ([`crate::trail`]).
+    pub trail: Option<crate::trail::TrailDesc>,
 }
 
 /// The shield size used when a data file has none (about the cast's middle; our own number).
@@ -482,6 +484,7 @@ impl FighterAssets {
             });
         }
         let scripts = crate::script::action_scripts(&data.archive, data.root());
+        let trail = crate::trail::TrailDesc::read(&data.archive, data.root(), code);
         let state_entries = motion.map_or_else(Vec::new, |m| {
             let n = usize::from(crate::motion::COMMON_STATES) + m.own_states(code);
             (0..n)
@@ -512,6 +515,7 @@ impl FighterAssets {
             throws,
             scripts,
             state_entries,
+            trail,
         })
     }
 

@@ -14,15 +14,18 @@ use std::path::Path;
 use std::sync::{Arc, Mutex};
 use svr_core::Frame;
 use svr_render3d::effects::events::{
-    DEATH_BLAST_MODEL, FighterFrame, StateFrame, last_death, script_events, state_left,
+    DEATH_BLAST_MODEL, FighterFrame, HIT_PARTICLES, StateFrame, damage_frames, hit_point, last_death,
+    script_events, state_left,
 };
 use svr_render3d::effects::ids::{Part, parts};
 use svr_render3d::effects::{EffectFile, PosedEffect, PreparedEffect};
 use svr_render3d::iso::GameFiles;
 use svr_render3d::model::Textures;
+use svr_render3d::particles::Sprite;
 use svr_render3d::particles::sim::Particle;
 use svr_render3d::particles::{ParticleBank, Rng, System};
 use svr_render3d::script::Event;
+use svr_render3d::trail::{self, Key, TRAIL_FRAMES};
 use svr_render3d_gl::{Frame as GlFrame, StageRenderer};
 
 /// How far back script effects are looked for: longer than any of them lasts.
@@ -70,11 +73,13 @@ pub fn load(iso: &Path) -> EffectLibrary {
     lib
 }
 
-/// The effects on one frame: posed models (by model index) and live particles.
+/// The effects on one frame: posed models (by model index), live particles and sword trails.
 #[derive(Clone, Debug, Default)]
 pub struct Shown {
     pub models: Vec<(usize, PosedEffect)>,
     pub particles: Vec<Particle>,
+    /// Sword trails as quads (world space, drawn with the particles).
+    pub trails: Vec<Sprite>,
 }
 
 /// The fighter of model `k` on frame `f` as its script sees it (`None`: not shown then).
@@ -125,6 +130,12 @@ fn script_effects(
                 _ => continue,
             };
             let shows = parts(id);
+            if std::env::var_os("SVR_FX_DEBUG").is_some() {
+                eprintln!(
+                    "fx: frame {frame} fighter {k} id {id} bone {bone} started {f0} parts {}",
+                    shows.len()
+                );
+            }
             if shows.is_empty() {
                 continue;
             }
@@ -162,21 +173,8 @@ fn script_effects(
                         out.models.push((i, model.pose(age as f32, place)));
                     }
                     Part::Particle(pid) => {
-                        let Some(bank) = lib.bank.as_ref().filter(|b| b.holds(pid)) else {
-                            continue;
-                        };
-                        let mut sys = System::new(bank, seed ^ u64::from(pid));
                         let orient = Mat3::from_diagonal(Vec3::new(facing, 1.0, 1.0));
-                        if sys.spawn(pid, pos, orient).is_none() {
-                            continue;
-                        }
-                        for _ in 0..=age {
-                            sys.step();
-                            if sys.is_empty() {
-                                break;
-                            }
-                        }
-                        out.particles.extend(sys.particles);
+                        particles(lib, pid, pos, orient, 1.0, seed, age, &mut out.particles);
                     }
                 }
             }
@@ -184,10 +182,160 @@ fn script_effects(
     }
 }
 
+/// Generator `id` started at `pos` `age` frames ago, its live particles (scaled by `scale`
+/// about `pos`) added to `out`.
+#[allow(clippy::too_many_arguments)]
+fn particles(
+    lib: &EffectLibrary,
+    id: u32,
+    pos: Vec3,
+    orient: Mat3,
+    scale: f32,
+    seed: u64,
+    age: i32,
+    out: &mut Vec<Particle>,
+) {
+    let Some(bank) = lib.bank.as_ref().filter(|b| b.holds(id)) else {
+        return;
+    };
+    let mut sys = System::new(bank, seed ^ u64::from(id));
+    if sys.spawn(id, pos, orient).is_none() {
+        return;
+    }
+    for _ in 0..=age {
+        sys.step();
+        if sys.is_empty() {
+            return;
+        }
+    }
+    for mut p in sys.particles {
+        p.position = pos + (p.position - pos) * scale;
+        p.velocity *= scale;
+        p.size *= scale;
+        out.push(p);
+    }
+}
+
+/// A fighter's middle on a frame (the mean of its joints), `None` when it isn't drawn.
+fn middle(f: &Fighter, track: &PlayerTrack, first: Frame, frame: Frame) -> Option<Vec3> {
+    let s = track.at(usize::try_from(frame - first).ok()?)?;
+    let place = Mat4::from_translation(Vec3::new(s.x, s.y, 0.0))
+        * Mat4::from_rotation_y(s.facing * std::f32::consts::FRAC_PI_2);
+    let (joints, _, _) = f.assets.pose_joints(s.state, s.state_age, s.airborne, place);
+    let points: Vec<Vec3> = joints
+        .iter()
+        .map(|m| m.transform_point3(Vec3::ZERO))
+        .filter(|p| p.is_finite())
+        .collect();
+    (!points.is_empty()).then(|| points.iter().sum::<Vec3>() / points.len() as f32)
+}
+
+/// How long a hit's spark shows (frames; its particles live shorter).
+const HIT_SHOWS: i32 = 40;
+
+/// The sparks of the hits in the last [`HIT_SHOWS`] frames (see [`HIT_PARTICLES`]).
+fn hits(lib: &EffectLibrary, fighters: &[Fighter], game: &GameFrames, frame: Frame, out: &mut Shown) {
+    let models: Vec<(usize, u8)> = fighters.iter().map(|f| (f.track, f.character)).collect();
+    for (k, f) in fighters.iter().enumerate() {
+        let Some(track) = game.players.get(f.track) else {
+            continue;
+        };
+        let percent = |n: Frame| {
+            let s = track.at(usize::try_from(n - game.first).ok()?)?;
+            shown(&models, k, s.character).then_some(s.percent)
+        };
+        for hit in damage_frames(percent, frame - HIT_SHOWS, frame) {
+            let Some(victim) = middle(f, track, game.first, hit) else {
+                continue;
+            };
+            let others = fighters
+                .iter()
+                .enumerate()
+                .filter(|(j, o)| *j != k && o.track != f.track);
+            let attackers =
+                others.filter_map(|(_, o)| middle(o, game.players.get(o.track)?, game.first, hit));
+            let pos = hit_point(victim, attackers, HIT_REACH);
+            let seed = (f.track as u64) << 48 ^ (hit as u64) << 8 ^ 0x4849;
+            let age = frame - hit;
+            for (id, lasts) in HIT_PARTICLES {
+                if lasts.is_none_or(|l| age < l) {
+                    let orient = Mat3::IDENTITY;
+                    particles(lib, id, pos, orient, HIT_SCALE, seed, age, &mut out.particles);
+                }
+            }
+        }
+    }
+}
+
+/// The hit sparks' size against the generators' own (by eye, against Dolphin; the game sizes
+/// them by the hitbox, which the replay doesn't have).
+const HIT_SCALE: f32 = 0.8;
+
+/// How far from the hit fighter's middle its spark can be (world units).
+const HIT_REACH: f32 = 7.0;
+
+/// How far back a sword trail's on and off are looked for (longer than any swing).
+const TRAIL_LOOKBACK: i32 = 60;
+
+/// The sword trails on `frame`: for each sword fighter, the sword's path over the last
+/// [`TRAIL_FRAMES`] frames on which its script had the trail on (the trail ends with the
+/// action, or when the script turns it off).
+fn trails(fighters: &[Fighter], game: &GameFrames, frame: Frame, out: &mut Shown) {
+    let models: Vec<(usize, u8)> = fighters.iter().map(|f| (f.track, f.character)).collect();
+    for (k, f) in fighters.iter().enumerate() {
+        let (Some(desc), Some(track)) = (f.assets.trail, game.players.get(f.track)) else {
+            continue;
+        };
+        let at = |n: Frame| state_at(fighters, &models, track, game.first, k, n);
+        let first = frame - TRAIL_FRAMES as i32 + 1;
+        let events = script_events(at, |st| f.assets.script(st), first - TRAIL_LOOKBACK, frame);
+        let ons: Vec<i32> = events
+            .iter()
+            .filter(|(_, e)| matches!(e, Event::SwordTrail { on: true, .. }))
+            .map(|(n, _)| *n)
+            .collect();
+        let offs: Vec<i32> = events
+            .iter()
+            .filter(|(_, e)| matches!(e, Event::SwordTrail { on: false, .. }))
+            .map(|(n, _)| *n)
+            .collect();
+        // on at `g`: turned on in the action it is in on `g`, and not off since
+        let on = |g: Frame| {
+            ons.iter()
+                .filter(|&&n| n <= g)
+                .max()
+                .is_some_and(|&n| state_left(at, n, g).is_none() && !offs.iter().any(|&o| o > n && o <= g))
+        };
+        let mut keys = Vec::new();
+        let mut scale = 1.0;
+        for g in first..=frame {
+            if !on(g) {
+                keys.clear();
+                continue;
+            }
+            let Some(s) = track.at(usize::try_from(g - game.first).unwrap_or(usize::MAX)) else {
+                keys.clear();
+                continue;
+            };
+            let place = Mat4::from_translation(Vec3::new(s.x, s.y, 0.0))
+                * Mat4::from_rotation_y(s.facing * std::f32::consts::FRAC_PI_2);
+            let (joints, _, _) = f.assets.pose_joints(s.state, s.state_age, s.airborne, place);
+            if let Some((key, sc)) = joints.get(desc.bone).and_then(Key::of_joint) {
+                keys.push(key);
+                scale = sc;
+            }
+        }
+        out.trails
+            .extend(trail::sprites(&trail::ribbon(&keys, &desc, scale)));
+    }
+}
+
 /// The effects shown on `frame`.
 pub fn pose(lib: &EffectLibrary, fighters: &[Fighter], game: &GameFrames, frame: Frame) -> Shown {
     let mut shown = Shown::default();
     script_effects(lib, fighters, game, frame, &mut shown);
+    hits(lib, fighters, game, frame, &mut shown);
+    trails(fighters, game, frame, &mut shown);
     shown.models.extend(deaths(lib, game, frame));
     shown
 }

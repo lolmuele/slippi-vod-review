@@ -159,9 +159,64 @@ pub fn state_left(at: impl Fn(i32) -> Option<StateFrame>, from: i32, to: i32) ->
     (from + 1..=to).find(|&f| at(f).is_none_or(|s| s.state != start))
 }
 
+/// The particle generators in `EfCoData.dat` the game shows where a hit lands (a fighter taking
+/// damage), found by watching it in Dolphin, with how many frames each shows (`None`: until it
+/// ends): a yellow flash (its generator goes on to give off white smoke the game doesn't show
+/// for a hit, so only its first frames), and the spark that turns from a red star to a blue
+/// burst to a green starburst. Hits of other elements (fire, electric, slash) have sparks of
+/// their own that aren't told apart yet.
+pub const HIT_PARTICLES: [(u32, Option<i32>); 2] = [(183, Some(1)), (2, None)];
+
+/// The frames in `from..=to` on which the fighter took damage: its percent (`at(f)`; `None`:
+/// not in the game) went up from the frame before. A respawn sets it back to 0, which isn't one.
+pub fn damage_frames(at: impl Fn(i32) -> Option<f32>, from: i32, to: i32) -> Vec<i32> {
+    (from..=to)
+        .filter(|&f| match (at(f - 1), at(f)) {
+            (Some(a), Some(b)) => b > a + 0.01,
+            _ => false,
+        })
+        .collect()
+}
+
+/// Where a hit's spark shows: between the hit fighter's middle and the nearest other fighter's,
+/// at most `reach` from the hit one.
+pub fn hit_point(victim: Vec3, attackers: impl IntoIterator<Item = Vec3>, reach: f32) -> Vec3 {
+    let nearest = attackers
+        .into_iter()
+        .filter(|a| a.is_finite())
+        .min_by(|a, b| a.distance_squared(victim).total_cmp(&b.distance_squared(victim)));
+    match nearest {
+        Some(a) => {
+            let d = (a - victim) * 0.5;
+            victim + d.clamp_length_max(reach)
+        }
+        None => victim,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn damage_is_a_rise_in_percent() {
+        let pc = [0.0, 0.0, 7.0, 7.0, 7.0, 23.0, 0.0, 0.0, 12.0];
+        let at = |f: i32| usize::try_from(f).ok().and_then(|i| pc.get(i).copied());
+        assert_eq!(damage_frames(at, 0, 20), vec![2, 5, 8]);
+        assert_eq!(damage_frames(at, 3, 7), vec![5]);
+        assert!(damage_frames(|_| None, 0, 10).is_empty());
+    }
+
+    #[test]
+    fn the_spark_is_between_the_fighters() {
+        let v = Vec3::new(0.0, 5.0, 0.0);
+        let p = hit_point(v, [Vec3::new(10.0, 5.0, 0.0), Vec3::new(100.0, 0.0, 0.0)], 8.0);
+        assert!((p - Vec3::new(5.0, 5.0, 0.0)).length() < 1e-5);
+        let far = hit_point(v, [Vec3::new(-40.0, 5.0, 0.0)], 8.0);
+        assert!((far - Vec3::new(-8.0, 5.0, 0.0)).length() < 1e-5);
+        assert_eq!(hit_point(v, [], 8.0), v);
+        assert_eq!(hit_point(v, [Vec3::NAN], 8.0), v);
+    }
 
     fn f(state: u16, x: f32) -> Option<FighterFrame> {
         Some(FighterFrame {

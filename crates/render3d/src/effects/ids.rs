@@ -20,8 +20,18 @@ pub enum Part {
     Particle(u32),
 }
 
-/// The matched effect ids (see the module notes).
-const TABLE: &[(u32, &[Part])] = &[];
+/// The matched effect ids (see the module notes), each found by putting candidates next to the
+/// game in Dolphin on the frames the scripts start them (`SVR_FX_PARTS`):
+/// - 1023, a dash's dust: the white puffs left behind (generator 63);
+/// - 1028, a normal landing: the white spikes splaying from the feet (model 24; the game adds a
+///   flat grey smoke ring we haven't matched);
+/// - 1031, the landing of a wavedash or an aerial: the white cloud along the ground
+///   (generator 60).
+const TABLE: &[(u32, &[Part])] = &[
+    (1023, &[Part::Particle(63)]),
+    (1028, &[Part::Model(24)]),
+    (1031, &[Part::Particle(60)]),
+];
 
 /// What effect `id` shows.
 pub fn parts(id: u32) -> Vec<Part> {
@@ -83,6 +93,8 @@ mod tests {
     fn low_ids_are_particles_and_unknown_ids_show_nothing() {
         assert_eq!(parts(298), vec![Part::Particle(298)]);
         assert!(parts(65000).is_empty());
+        assert_eq!(parts(1031), vec![Part::Particle(60)]);
+        assert_eq!(parts(1028), vec![Part::Model(24)]);
     }
 
     #[test]

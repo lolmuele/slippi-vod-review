@@ -64,7 +64,10 @@ behaviour is possibly decompilation-informed through HSDLib. Fighter action scri
 (src/script.rs): the command sizes and the fields of the graphic-effect, sword-trail and colour
 commands are HSDLib's subaction descriptions (HSDRawViewer's script command list). The stage
 camera settings (src/camera.rs StageView) are SBM_GroundParam's; the follow camera itself is our
-own, fitted to frames of the game in Dolphin.
+own, fitted to frames of the game in Dolphin. Sword trails (src/trail.rs): the trail description
+is HSDLib's SBM_AfterImageDesc (at SBM_ftDataMars +0x78 for Marth; the same layout found at our
+own search in the other sword fighters' files) and the ribbon is built as HSDLib's
+AfterImageRenderer builds it.
 
 Thrown fighters (src/thrown.rs): PlCo.dat's per-fighter named-part tables and the parts a model
 leaves out are read as HSDLib describes them (SBM_BoneLookupTable, BoneTables,

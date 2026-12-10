@@ -200,6 +200,8 @@ impl StageFile {
         Some(crate::camera::StageView {
             fov: f32::from(a.i16(g + 0x08).ok()?),
             hrot: a.f32(g + 0x1c).ok()?,
+            bubble: a.f32(g + 0x24).ok()?,
+            smooth: a.f32(g + 0x28).ok()?,
         })
     }
 
