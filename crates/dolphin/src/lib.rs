@@ -12,6 +12,7 @@ pub mod ini;
 pub mod iso;
 pub mod launch;
 pub mod locate;
+pub mod render;
 pub mod service;
 pub mod userdir;
 

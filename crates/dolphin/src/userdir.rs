@@ -16,7 +16,8 @@ const SEED_FILES: [&str; 2] = ["Dolphin.ini", "GFX.ini"];
 pub enum Profile {
     /// A window the user watches (6.1): no dumping, seekbar on.
     Watch,
-    /// Frame and audio dump for HQ renders (6.2), keys from R1.
+    /// Frame and audio dump for HQ renders (6.2), keys from R1. Renders use a user folder of
+    /// their own, so these never reach the Watch folder.
     Dump,
 }
 
@@ -35,6 +36,8 @@ impl Profile {
                 ("Dolphin.ini", "Movie", "DumpFramesSilent", "True"),
                 ("Dolphin.ini", "DSP", "DumpAudio", "True"),
                 ("Dolphin.ini", "DSP", "DumpAudioSilent", "True"),
+                // Renders are silent; the audio dump still works (checked in 6.2).
+                ("Dolphin.ini", "DSP", "Backend", "No audio output"),
                 ("Dolphin.ini", "Interface", "ShowSeekbar", "False"),
                 ("Dolphin.ini", "Interface", "ConfirmStop", "False"),
                 ("GFX.ini", "Settings", "InternalResolutionFrameDumps", "False"),

@@ -22,6 +22,8 @@ pub struct LaunchSpec {
     pub iso: PathBuf,
     pub comm: PathBuf,
     pub dump: Option<DumpTarget>,
+    /// Applied after the AppImage cleanup (6.2: `DISPLAY` of a virtual X server).
+    pub env: Vec<EnvChange>,
 }
 
 impl LaunchSpec {
@@ -60,7 +62,10 @@ impl LaunchSpec {
             } else {
                 Stdio::null()
             });
-        for change in appimage_env_cleanup(std::env::vars_os()) {
+        for change in appimage_env_cleanup(std::env::vars_os())
+            .into_iter()
+            .chain(self.env.clone())
+        {
             match change {
                 EnvChange::Remove(k) => cmd.env_remove(k),
                 EnvChange::Set(k, v) => cmd.env(k, v),
@@ -78,6 +83,30 @@ impl LaunchSpec {
             cmd.creation_flags(CREATE_NEW_PROCESS_GROUP);
         }
         cmd.spawn()
+    }
+}
+
+/// Ask a Dolphin started by [`LaunchSpec::spawn`] to stop, so it finishes its frame dump (R1:
+/// SIGINT to its process group; killing it leaves a broken AVI). On Windows the window is asked
+/// to close (`taskkill` without `/F`), which Dolphin treats like the user closing it (untested).
+pub fn interrupt(child: &Child) -> io::Result<()> {
+    #[cfg(unix)]
+    {
+        use rustix::process::{Pid, Signal, kill_process_group};
+        kill_process_group(Pid::from_child(child), Signal::INT).map_err(io::Error::from)
+    }
+    #[cfg(windows)]
+    {
+        let status = Command::new("taskkill")
+            .args(["/PID", &child.id().to_string(), "/T"])
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()?;
+        if status.success() {
+            Ok(())
+        } else {
+            Err(io::Error::other(format!("taskkill: {status}")))
+        }
     }
 }
 
@@ -146,6 +175,7 @@ mod tests {
             iso: "melee.iso".into(),
             comm: "comm.json".into(),
             dump: None,
+            env: Vec::new(),
         }
     }
 

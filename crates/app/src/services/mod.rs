@@ -43,6 +43,7 @@ impl ServiceConfig {
                 data_dir: dirs.data_dir().join("dolphin"),
                 config_dir,
                 launcher_settings: launcher,
+                render_cache: dirs.cache_dir().join("renders"),
             },
         })
     }
