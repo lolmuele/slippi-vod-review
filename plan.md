@@ -79,7 +79,7 @@ It is written so that independent agents can each pick up one step, finish it, a
 | 6.1 | Dolphin + ISO locator and isolated Dolphin config | R1, 0.2 | done |
 | 6.2 | HQ render jobs (frame dump → video) | 6.1 | done (Linux; Windows untested) |
 | 6.3 | Video playback source with frame sync | 6.2, 2.3 | done (Linux, Xvfb; GPU window and Windows untested) |
-| 6.4 | Source switching (2D ⇄ video) | 6.3 | todo |
+| 6.4 | Source switching (2D ⇄ video) | 6.3 | in progress |
 | 6.5 | HQ 3D render backend (melee-3d-viewer in a headless browser → video) | R2, 6.2 | todo |
 | 6.6 | Live 3D view (Rust port of melee-3d-viewer's renderer) | R2, 2.3 | done (first version; open work in 6.7) |
 | 6.7 | 3D view polish and missing pieces (follow-ups to 6.6) | 6.6 | todo |
