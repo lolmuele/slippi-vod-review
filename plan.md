@@ -919,6 +919,9 @@ Goal: at frame N of a replay, hand control of port X to a real controller with t
 - **Do (no owner decision needed; work them out by observation in Dolphin, the replay data, HSDLib or public facts):**
   - [ ] Status tints: match the game. Some of ours are invented (e.g. Puff tinted pale blue in Rest and other intangible frames, where
         the game shows no tint). Add the white glow on both fighters during the match entry (`EntryStart`/`EntryEnd`).
+        _Done (fitted to frame dumps): no tint for dodges, ledge, throws, Rest or hits; white in `EntryStart`/`EntryEnd`; a white pulse
+        every 11 frames for the 120 invulnerable frames after a respawn. Still open: the smash-charge flash, element hit flashes
+        (electric, fire; the replay doesn't record the element), the pulse pausing during hitlag._
   - [ ] Camera: during a KO ours zooms into the blast zone while the game stays wide on the stage; FoD's angle differs. The game's
         camera code isn't ported (melee-3d-viewer's `camera.ts` is excluded); fit the behaviour by observation.
   - [ ] Stage backgrounds: FD's galaxy and grid backgrounds are dark in ours; Battlefield's background is a bright swirl where the game

@@ -3,7 +3,7 @@
 //! flash, invulnerability and intangibility blinking, hitlag shake, respawn platform; see
 //! `svr_render3d::status` for what each one is made from).
 
-use super::super::twod::frames::{GameFrames, Hurtbox, PlayerState};
+use super::super::twod::frames::{GameFrames, Hurtbox, PlayerState, PlayerTrack};
 use eframe::glow;
 use glam::{Mat4, Vec3};
 use svr_core::Frame;
@@ -13,7 +13,7 @@ use svr_render3d::iso::GameFiles;
 use svr_render3d::material::Lighting;
 use svr_render3d::model::WorldMesh;
 use svr_render3d::shapes::{placed, platform, sphere};
-use svr_render3d::status::{Status, port_rgb, shade_tint};
+use svr_render3d::status::{self, Status, port_rgb, shade_tint};
 use svr_render3d::still;
 use svr_render3d_gl::{Frame as GlFrame, StageRenderer};
 
@@ -92,8 +92,12 @@ pub struct Look {
     pub platform: Option<WorldMesh>,
 }
 
-/// The recorded state the extras are drawn from.
-fn status(s: &PlayerState, frame: Frame) -> Status {
+/// The recorded state the extras are drawn from; `t` and `i` are its track and frame index.
+fn status(s: &PlayerState, frame: Frame, t: &PlayerTrack, i: usize) -> Status {
+    let (in_state, after_rebirth) = status::look_back(|n| {
+        let j = i.checked_sub(usize::try_from(n).ok()?)?;
+        t.at(j).map(|p| p.state)
+    });
     Status {
         frame,
         state: s.state,
@@ -105,6 +109,8 @@ fn status(s: &PlayerState, frame: Frame) -> Status {
             Hurtbox::Intangible => 2,
         },
         hitlag: s.hitlag,
+        in_state,
+        after_rebirth,
     }
 }
 
@@ -204,7 +210,7 @@ pub fn pose(fighters: &[Fighter], game: &GameFrames, i: usize, frame: Frame) -> 
                     held = p;
                 }
             }
-            let st = status(s, frame);
+            let st = track.map_or_else(Status::default, |t| status(s, frame, t, i));
             let place = Mat4::from_translation(Vec3::new(s.x + st.shake(), s.y, 0.0))
                 * Mat4::from_rotation_y(s.facing * std::f32::consts::FRAC_PI_2);
             // a throw's victim plays the thrower's animation for it (`svr_render3d::thrown`)
