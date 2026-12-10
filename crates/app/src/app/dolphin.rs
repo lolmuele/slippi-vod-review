@@ -175,7 +175,9 @@ impl DolphinWindow {
                 None
             }
             // Renders have their own window (`app::render`).
-            DolphinEvent::Render { .. } | DolphinEvent::RenderCache(_) => None,
+            DolphinEvent::Render { .. }
+            | DolphinEvent::RenderCache(_)
+            | DolphinEvent::RenderLookup { .. } => None,
         }
     }
 

@@ -175,7 +175,7 @@ pub const COMMANDS: &[CommandDef] = &[
     def(C::NormalSpeed, "viewer.normalSpeed", "Normal speed (1×)", G::Playback, S::Viewer, key(Key::Backslash)),
     def(C::Fullscreen, "viewer.fullscreen", "Fullscreen", G::View, S::Viewer, key(Key::F)),
     def(C::SidePanel, "viewer.sidePanel", "Show / hide the side panel", G::View, S::Viewer, None),
-    later(def(C::SwitchSource, "viewer.switchSource", "Switch 2D / HQ video", G::View, S::Viewer, key(Key::V))),
+    def(C::SwitchSource, "viewer.switchSource", "Switch 2D / HQ video", G::View, S::Viewer, key(Key::V)),
     def(C::Presentation, "viewer.presentation", "Presentation mode", G::View, S::Viewer, key(Key::P)),
     def(C::Back, "app.back", "Leave fullscreen, draw or presentation mode", G::View, S::Global, key(Key::Escape)),
     def(C::ToggleDrawMode, "draw.toggleMode", "Draw mode (pauses)", G::Drawing, S::Viewer, key(Key::D)),

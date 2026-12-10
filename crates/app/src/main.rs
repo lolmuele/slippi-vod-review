@@ -229,6 +229,9 @@ impl SvrApp {
                     self.renders.on_update(replay, state)
                 }
                 Event::Dolphin(DolphinEvent::RenderCache(usage)) => self.renders.on_usage(usage),
+                Event::Dolphin(DolphinEvent::RenderLookup { replay, video }) => {
+                    self.renders.on_found(replay, video)
+                }
                 Event::Dolphin(e) => {
                     if let Some(retry) = self.dolphin.on_event(e, self.settings.as_ref()) {
                         services.send(Command::Dolphin(retry));
@@ -680,6 +683,12 @@ impl eframe::App for SvrApp {
         if let Some(v) = self.tabs.active_tab_mut() {
             v.iso = self.settings.as_ref().and_then(|s| s.iso_path.clone());
             v.video_gl = self.video_gl.clone();
+            if self.hq_video.is_none()
+                && let Some(cmd) = self.renders.find(v.path())
+                && let Some(services) = &self.services
+            {
+                services.send(Command::Dolphin(cmd));
+            }
             v.hq_video = match &self.hq_video {
                 Some(given) => Some(given.clone()),
                 None => self
@@ -687,10 +696,17 @@ impl eframe::App for SvrApp {
                     .video(v.path())
                     .map(|(p, info)| (p.to_path_buf(), info.clone())),
             };
+            v.hq_state = self.renders.state(v.path()).cloned();
             if let Some(s) = &self.settings {
                 v.event_prefs = EventPrefs::from_settings(s);
             }
             v.show(ui, &self.keymap, &viewer_commands);
+            if v.take_render_request() {
+                let cmd = self.renders.request(self.settings.as_ref(), v.path());
+                if let Some(services) = &self.services {
+                    services.send(Command::Dolphin(cmd));
+                }
+            }
             if let Some(types) = v.take_default_events_request()
                 && let Some(settings) = &mut self.settings
             {

@@ -227,6 +227,15 @@ impl Service<'_> {
         (self.emit)(DolphinEvent::RenderCache(cache.usage()));
     }
 
+    /// Look `replay` up in the render cache (hashing it: a few ms for a replay file).
+    fn find_render(&self, replay: PathBuf) {
+        let cache = RenderCache::new(self.config.render_cache.clone());
+        let video = crate::render::cache::sha256_hex(&replay)
+            .ok()
+            .and_then(|hash| cache.lookup(&hash));
+        (self.emit)(DolphinEvent::RenderLookup { replay, video });
+    }
+
     fn clear_cache(&self) {
         let cache = RenderCache::new(self.config.render_cache.clone());
         let busy = self.renderer.as_ref().is_some_and(Renderer::busy);
@@ -393,6 +402,7 @@ pub fn run(config: DolphinConfig, commands: Receiver<DolphinCommand>, emit: &dyn
                         DolphinCommand::CancelRender { replay } => service.cancel_render(replay),
                         DolphinCommand::RenderCacheUsage => service.cache_usage(),
                         DolphinCommand::ClearRenderCache => service.clear_cache(),
+                        DolphinCommand::FindRender { replay } => service.find_render(replay),
                     }
                 }
             }
@@ -804,6 +814,29 @@ while true; do sleep 0.05; done
         );
         let _ = recv(&evt_rx);
 
+        // Found again by a later run (6.4); a replay never rendered isn't.
+        let lookup = |replay: &Path| {
+            cmd_tx
+                .send(DolphinCommand::FindRender {
+                    replay: replay.to_path_buf(),
+                })
+                .unwrap();
+            loop {
+                if let DolphinEvent::RenderLookup { replay: r, video } = recv(&evt_rx)
+                    && r == replay
+                {
+                    return video;
+                }
+            }
+        };
+        let found = lookup(&replay);
+        assert!(
+            matches!(&found, Some((v, i)) if v == video && i.frame_count == 184),
+            "{found:?}"
+        );
+        assert_eq!(lookup(&other), None);
+        assert_eq!(lookup(&dir.path().join("missing.slp")), None);
+
         // Cancelling: one that is running, and one waiting behind it.
         cmd_tx.send(render(&other, &slow)).unwrap();
         let missing = dir.path().join("missing.slp");
@@ -871,6 +904,7 @@ while true; do sleep 0.05; done
             }
         }
         assert!(!video.exists());
+        assert_eq!(lookup(&replay), None, "gone with the cache");
         drop(cmd_tx);
         thread.join().unwrap();
     }

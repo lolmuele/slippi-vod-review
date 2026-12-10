@@ -3,6 +3,7 @@
 //! The renders themselves run in the Dolphin service (`svr_dolphin::render`).
 
 use eframe::egui;
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use svr_core::consts::FIRST_FRAME;
 use svr_core::msg::{DolphinCommand, RenderCacheUsage, RenderInfo, RenderState};
@@ -88,6 +89,9 @@ pub struct Renders {
     usage: Option<RenderCacheUsage>,
     /// "Clear cache" was clicked and waits for its confirmation.
     confirm_clear: bool,
+    /// Renders from earlier runs, by replay (6.4): `None` while the cache is being asked, then
+    /// what it answered.
+    found: HashMap<PathBuf, Option<Option<(PathBuf, RenderInfo)>>>,
     was_open: bool,
 }
 
@@ -107,13 +111,33 @@ impl Renders {
         self.jobs.iter().find(|(r, _)| r == replay).map(|(_, s)| s)
     }
 
-    /// The finished video of `replay` (for 6.3), as far as this run knows.
-    #[allow(dead_code)]
+    /// The finished video of `replay`: made in this run, or found in the cache.
     pub fn video(&self, replay: &Path) -> Option<(&Path, &RenderInfo)> {
-        match self.state(replay)? {
-            RenderState::Done { video, info } => Some((video, info)),
-            _ => None,
+        match self.state(replay) {
+            Some(RenderState::Done { video, info }) => Some((video, info)),
+            // A new render replaces (or is replacing) a found one.
+            Some(_) => None,
+            None => match self.found.get(replay) {
+                Some(Some(Some((video, info)))) => Some((video, info)),
+                _ => None,
+            },
         }
+    }
+
+    /// Ask the cache about `replay` once (a render from an earlier run): the command to send.
+    pub fn find(&mut self, replay: &Path) -> Option<DolphinCommand> {
+        if self.found.contains_key(replay) || self.state(replay).is_some() {
+            return None;
+        }
+        self.found.insert(replay.to_path_buf(), None);
+        Some(DolphinCommand::FindRender {
+            replay: replay.to_path_buf(),
+        })
+    }
+
+    /// The cache's answer to [`Renders::find`].
+    pub fn on_found(&mut self, replay: PathBuf, video: Option<(PathBuf, RenderInfo)>) {
+        self.found.insert(replay, Some(video));
     }
 
     pub fn active(&self) -> usize {
@@ -136,7 +160,13 @@ impl Renders {
         settings: Option<&Settings>,
         replay: &Path,
     ) -> Option<DolphinCommand> {
-        let state = self.state(replay).cloned();
+        let state = match self.state(replay) {
+            None => self.video(replay).map(|(video, info)| RenderState::Done {
+                video: video.to_path_buf(),
+                info: info.clone(),
+            }),
+            s => s.cloned(),
+        };
         let (text, hover) = match &state {
             Some(s) if in_progress(s) => (
                 match progress(s) {
@@ -314,6 +344,7 @@ impl Renders {
                     self.usage = None;
                     commands.push(DolphinCommand::ClearRenderCache);
                     self.jobs.retain(|(_, s)| in_progress(s));
+                    self.found.clear();
                 }
                 if ui.button("Keep").clicked() {
                     self.confirm_clear = false;
@@ -371,6 +402,36 @@ mod tests {
             Some(1.0)
         );
         assert_eq!(progress(&RenderState::Encoding { done: 0, total: 0 }), Some(0.9));
+    }
+
+    #[test]
+    fn renders_from_earlier_runs_are_asked_for_once() {
+        let mut r = Renders::default();
+        let a = PathBuf::from("/r/a.slp");
+        let b = PathBuf::from("/r/b.slp");
+        assert_eq!(r.find(&a), Some(DolphinCommand::FindRender { replay: a.clone() }));
+        assert_eq!(r.find(&a), None, "asked already");
+        assert_eq!(r.video(&a), None, "no answer yet");
+        r.on_found(a.clone(), Some(("/c/a.mp4".into(), info())));
+        r.on_found(b.clone(), None);
+        assert_eq!(r.video(&a).map(|(v, _)| v), Some(Path::new("/c/a.mp4")));
+        assert_eq!(r.video(&b), None);
+        assert_eq!(r.find(&b), None);
+        // A new render of it hides the old video until it's done.
+        r.request(None, &a);
+        assert_eq!(r.video(&a), None);
+        r.on_update(
+            a.clone(),
+            RenderState::Done {
+                video: "/c/a2.mp4".into(),
+                info: info(),
+            },
+        );
+        assert_eq!(r.video(&a).map(|(v, _)| v), Some(Path::new("/c/a2.mp4")));
+        // A replay rendered in this run isn't looked up.
+        let c = PathBuf::from("/r/c.slp");
+        r.request(None, &c);
+        assert_eq!(r.find(&c), None);
     }
 
     #[test]
