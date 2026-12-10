@@ -27,6 +27,9 @@ const EV_WHISPY: u8 = 0x40;
 const EV_STADIUM: u8 = 0x41;
 
 const FIRST_FRAME: i32 = -123;
+/// Bytes added to every event by [`Scan::padded`]: more than any one Slippi version has added
+/// to an event so far.
+const PAD: usize = 16;
 /// External character id of the Ice Climbers (the only character with a follower).
 const ICE_CLIMBERS: u8 = 14;
 /// Game-end methods peppi 2.1 understands.
@@ -47,6 +50,11 @@ pub struct Scan {
     pub last_complete_frame: Option<i32>,
     /// Stocks and percent of each port's leader at `last_complete_frame`.
     pub final_state: [Option<PortEnd>; 4],
+    /// Stage events in a replay older than v3.18 (made by a Slippi development build, like
+    /// slippi-js's test replays): the offset of the Game Start's minor version. peppi only keeps
+    /// stage events from v3.18 on (and panics on them before), and v3.18 changed nothing else
+    /// it reads, so [`Scan::cleaned`] claims v3.18 there; the caller restores the real version.
+    pub early_stage_events: Option<usize>,
 }
 
 /// A player's state on the last complete frame.
@@ -77,6 +85,11 @@ struct Player {
 fn be_i32(b: &[u8], at: usize) -> Option<i32> {
     b.get(at..at + 4)
         .map(|s| i32::from_be_bytes([s[0], s[1], s[2], s[3]]))
+}
+
+fn be_u32(b: &[u8], at: usize) -> Option<u32> {
+    b.get(at..at + 4)
+        .map(|s| u32::from_be_bytes([s[0], s[1], s[2], s[3]]))
 }
 
 fn be_u16(b: &[u8], at: usize) -> Option<u16> {
@@ -209,6 +222,7 @@ pub fn scan(b: &[u8]) -> Result<Scan, String> {
         has_game_end: false,
         last_complete_frame: None,
         final_state: [None; 4],
+        early_stage_events: None,
     };
     // Post-frame state of the frame being read, committed when the frame completes.
     let mut pending: [Option<PortEnd>; 4] = [None; 4];
@@ -263,7 +277,10 @@ pub fn scan(b: &[u8]) -> Result<Scan, String> {
                 } else {
                     // Before v2.2 there is no Frame Start: a frame opens with its first pre-frame update.
                     match (id, current) {
-                        (Some(id), None) => id == FIRST_FRAME,
+                        (Some(id), None) if id == FIRST_FRAME => {
+                            current = Some(id);
+                            true
+                        }
                         (Some(id), Some(cur)) if id == cur + 1 && code == EV_PRE => {
                             current = Some(id);
                             true
@@ -291,9 +308,12 @@ pub fn scan(b: &[u8]) -> Result<Scan, String> {
             }
             EV_ITEM if !ge(3, 0) => bad("item event before v3.0"),
             EV_BOOKEND if !ge(3, 0) => bad("frame bookend before v3.0"),
-            EV_FOD_PLATFORM | EV_WHISPY | EV_STADIUM if !ge(3, 18) => bad("stage event before v3.18"),
+            EV_FOD_PLATFORM | EV_WHISPY | EV_STADIUM if !ge(3, 0) => bad("stage event before v3.0"),
             EV_ITEM | EV_FOD_PLATFORM | EV_WHISPY | EV_STADIUM => {
                 if same_frame(id) {
+                    if code != EV_ITEM && !ge(3, 18) {
+                        scan.early_stage_events = Some(gs + 2);
+                    }
                     None
                 } else {
                     bad("frame number doesn't match the open frame")
@@ -352,8 +372,7 @@ impl Scan {
     /// Bytes for peppi: the original file if it is sound, otherwise a repaired copy. With
     /// `keep_metadata = false` the metadata block is dropped (for a retry when it is broken too).
     pub fn cleaned<'a>(&self, b: &'a [u8], keep_metadata: bool) -> Cow<'a, [u8]> {
-        let sound = self.damage.is_none() && self.unknown_end_method.is_none();
-        if sound && keep_metadata {
+        if self.is_sound() && keep_metadata {
             return Cow::Borrowed(b);
         }
         let mut out = Vec::with_capacity(self.good_end + 64);
@@ -366,6 +385,10 @@ impl Scan {
         {
             out[at] = 0; // Unresolved; the real value is reported separately
         }
+        if let Some(at) = self.early_stage_events {
+            out[at] = 18;
+            out[at + 1] = 0;
+        }
         // The metadata (`U\x08metadata{…}}`) follows the raw stream in complete files.
         let has_metadata = self.raw_len_field != 0 && b.get(self.raw_end) == Some(&b'U');
         if keep_metadata && has_metadata {
@@ -376,7 +399,60 @@ impl Scan {
         Cow::Owned(out)
     }
 
+    /// Like [`Scan::cleaned`], with every event made [`PAD`] bytes longer (zeros at the end) and the
+    /// Event Payloads table to match. Some replays have events shorter than their version says
+    /// (e.g. slippi-js's v3.17 `stadiumTransformations.slp`, whose pre-frame updates lack the
+    /// v3.17 c-stick bytes) and peppi reads past their end. Readers ignore trailing bytes, so this
+    /// copy reads the missing fields as zero. Events after anything unexpected are copied as-is.
+    pub fn padded(&self, b: &[u8], keep_metadata: bool) -> Vec<u8> {
+        let clean = self.cleaned(b, keep_metadata);
+        let c: &[u8] = &clean;
+        let len_field = be_u32(c, HEADER.len()).unwrap_or(0) as usize;
+        let raw_end = if len_field == 0 {
+            self.good_end
+        } else {
+            RAW_START + len_field
+        }
+        .min(c.len());
+        let Ok((sizes, table_end)) = payload_sizes(c, raw_end) else {
+            return c.to_vec();
+        };
+        let grows = |code: u8| {
+            code != EV_PAYLOADS
+                && code != EV_SPLITTER
+                && sizes[code as usize].is_some_and(|s| s + PAD <= 0xFFFF)
+        };
+        let mut out = Vec::with_capacity(c.len() + c.len() / 4);
+        out.extend_from_slice(&c[..RAW_START + 2]);
+        for t in c[RAW_START + 2..table_end].as_chunks::<3>().0 {
+            let size = usize::from(u16::from_be_bytes([t[1], t[2]]));
+            let size = if grows(t[0]) { size + PAD } else { size };
+            out.push(t[0]);
+            out.extend_from_slice(&u16::try_from(size).unwrap_or(u16::MAX).to_be_bytes());
+        }
+        let mut pos = table_end;
+        while pos < raw_end {
+            let code = c[pos];
+            let Some(size) = sizes[code as usize] else { break };
+            let end = pos + 1 + size;
+            if end > raw_end || (code != EV_SPLITTER && !grows(code)) {
+                break;
+            }
+            out.extend_from_slice(&c[pos..end]);
+            if code != EV_SPLITTER {
+                out.extend_from_slice(&[0; PAD]);
+            }
+            pos = end;
+        }
+        out.extend_from_slice(&c[pos..raw_end]);
+        let raw_len = u32::try_from(out.len() - RAW_START).unwrap_or(u32::MAX);
+        out[HEADER.len()..RAW_START].copy_from_slice(&raw_len.to_be_bytes());
+        out.extend_from_slice(&c[raw_end..]);
+        out
+    }
+
+    /// Whether peppi can read the file as it is.
     pub fn is_sound(&self) -> bool {
-        self.damage.is_none() && self.unknown_end_method.is_none()
+        self.damage.is_none() && self.unknown_end_method.is_none() && self.early_stage_events.is_none()
     }
 }

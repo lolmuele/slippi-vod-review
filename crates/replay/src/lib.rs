@@ -166,12 +166,21 @@ fn read_lenient(bytes: &[u8], frames: bool) -> Result<Lenient, ReadError> {
         skip_frames: !frames && scan.is_sound(),
         ..Default::default()
     };
+    // Retries: without the metadata (broken metadata after a fine stream), then with events
+    // padded (events shorter than their version says; see `Scan::padded`).
     let first = peppi_read(&scan.cleaned(bytes, true), &opts);
-    let game = match first {
+    let mut game = match first {
         Ok(g) => g,
-        // Broken metadata after an otherwise fine stream: retry without it.
-        Err(_) => peppi_read(&scan.cleaned(bytes, false), &opts).map_err(ReadError::Invalid)?,
+        Err(e) => peppi_read(&scan.cleaned(bytes, false), &opts)
+            .or_else(|_| peppi_read(&scan.padded(bytes, true), &opts))
+            .or_else(|_| peppi_read(&scan.padded(bytes, false), &opts))
+            .map_err(|_| ReadError::Invalid(e))?,
     };
+    if let Some(at) = scan.early_stage_events
+        && let Some(v) = bytes.get(at - 1..at + 2)
+    {
+        game.start.slippi.version = peppi::io::slippi::Version(v[0], v[1], v[2]);
+    }
     let report = ReadReport {
         damage: scan.damage.clone(),
         frames_checked: true,
