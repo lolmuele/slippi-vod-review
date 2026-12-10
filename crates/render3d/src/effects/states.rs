@@ -15,6 +15,12 @@ pub enum Show {
     /// An effect model at the fighter's middle, played from when the fighter entered the first
     /// of the run of actions it is shown for (a loop that changes action keeps its look).
     ModelThrough(usize),
+    /// As [`Show::ModelThrough`], turned so the model's up points back along the fighter's path
+    /// (a flame trailing a fighter flying in any direction).
+    ModelTrailing(usize),
+    /// A particle generator started at the fighter's middle every `every` frames of the action
+    /// (a stream the fighter leaves along its path).
+    Stream { id: u32, every: u8 },
 }
 
 /// One action effect.
@@ -32,10 +38,19 @@ pub struct ActionEffect {
 const SPACIES: &[&str] = &["Fx", "Fc"];
 
 /// The matched action effects:
+/// - Fox's and Falco's up special in flight: the fireballs left along the path (EfFxData
+///   generator 3004, started every 3 frames); the bird-shaped flame around the fighter isn't
+///   matched yet;
 /// - Fox's and Falco's reflector (down special): a white hexagon flashes as it starts (model 1),
 ///   then the blue hexagon stays while it is held, hit or turned (model 0); seen with Falco on
 ///   Final Destination and Fox on Fountain of Dreams.
 pub const ACTION_EFFECTS: &[ActionEffect] = &[
+    ActionEffect {
+        fighters: SPACIES,
+        animations: &["SpecialHi"],
+        file: "EfFxData.dat",
+        show: Show::Stream { id: 3004, every: 3 },
+    },
     ActionEffect {
         fighters: SPACIES,
         animations: &["SpecialLwStart", "SpecialAirLwStart"],
@@ -89,6 +104,8 @@ mod tests {
         assert_eq!(action_effects("Fx", "SpecialLwStart").count(), 1);
         assert_eq!(action_effects("Ms", "SpecialLwStart").count(), 0);
         assert_eq!(action_effects("Fx", "Wait1").count(), 0);
+        let fire: Vec<_> = action_effects("Fx", "SpecialHi").map(|e| e.show).collect();
+        assert_eq!(fire, vec![Show::Stream { id: 3004, every: 3 }]);
         assert_eq!(files_for(["Fx", "Fc", "Ms"]), vec!["EfFxData.dat"]);
         assert!(files_for(["Ms"]).is_empty());
     }

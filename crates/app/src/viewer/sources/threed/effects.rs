@@ -8,7 +8,7 @@
 
 use super::super::twod::frames::{GameFrames, PlayerTrack};
 use super::fighters::{Fighter, shown};
-use glam::{Mat3, Mat4, Vec3};
+use glam::{Mat3, Mat4, Vec2, Vec3, Vec4};
 use std::collections::HashMap;
 use std::path::Path;
 use std::sync::{Arc, Mutex};
@@ -306,6 +306,9 @@ const HIT_SCALE: f32 = 0.8;
 /// How far from the hit fighter's middle its spark can be (world units).
 const HIT_REACH: f32 = 7.0;
 
+/// How many frames back a particle stream's starts are run (longer than its particles live).
+const STREAM_FRAMES: i32 = 30;
+
 /// The longest an action effect that runs through several actions is followed back.
 const ACTION_LOOKBACK: i32 = 600;
 
@@ -334,9 +337,37 @@ fn actions(lib: &EffectLibrary, fighters: &[Fighter], game: &GameFrames, frame: 
             let Some(fi) = lib.files.iter().position(|n| *n == e.file) else {
                 continue;
             };
+            if let Show::Stream { id, every } = e.show {
+                // a stream: a start every `every` frames of the action, over the particles' reach
+                for g in (frame - STREAM_FRAMES..=frame).rev() {
+                    let Some(p) = state(g) else { break };
+                    if !animation(p.state).is_some_and(|a| e.animations.contains(&a)) {
+                        break;
+                    }
+                    if (p.state_age as i32).rem_euclid(i32::from(every.max(1))) != 0 {
+                        continue;
+                    }
+                    let Some(at) = middle(f, track, game.first, g) else {
+                        continue;
+                    };
+                    let seed = (f.track as u64) << 48 ^ (g as u64) << 8 ^ u64::from(id);
+                    particles(
+                        lib,
+                        id,
+                        at,
+                        Mat3::IDENTITY,
+                        1.0,
+                        seed,
+                        frame - g,
+                        &mut out.particles,
+                    );
+                }
+                continue;
+            }
             let (model, age) = match e.show {
+                Show::Stream { .. } => continue,
                 Show::Model(m) => (m, s.state_age),
-                Show::ModelThrough(m) => {
+                Show::ModelThrough(m) | Show::ModelTrailing(m) => {
                     // back to the first frame of the run of this effect's actions
                     let mut start = frame;
                     while start > frame - ACTION_LOOKBACK
@@ -354,11 +385,25 @@ fn actions(lib: &EffectLibrary, fighters: &[Fighter], game: &GameFrames, frame: 
                 continue;
             };
             let facing = if s.facing < 0.0 { -1.0 } else { 1.0 };
-            let place = Mat4::from_translation(pos) * Mat4::from_scale(Vec3::new(facing, 1.0, 1.0));
+            let turn = match e.show {
+                Show::ModelTrailing(_) => {
+                    let back = state(frame - 1).map_or(Vec2::ZERO, |p| Vec2::new(p.x - s.x, p.y - s.y));
+                    let back = back.try_normalize().unwrap_or(Vec2::NEG_Y);
+                    // the model's up along `back`, its x across it in the stage's plane
+                    Mat4::from_cols(
+                        Vec4::new(back.y, -back.x, 0.0, 0.0),
+                        Vec4::new(back.x, back.y, 0.0, 0.0),
+                        Vec4::Z,
+                        Vec4::W,
+                    )
+                }
+                _ => Mat4::from_scale(Vec3::new(facing, 1.0, 1.0)),
+            };
+            let place = Mat4::from_translation(pos) * turn;
             // (one shown through its actions lasts as long as they do)
             // (one shown through its actions lasts as long as they do; its animation loops by
             // itself: the reflector's pulses every 6 frames though the file says 0.1)
-            if matches!(e.show, Show::ModelThrough(_)) || !m.ended(age) {
+            if matches!(e.show, Show::ModelThrough(_) | Show::ModelTrailing(_)) || !m.ended(age) {
                 out.models.push((key, m.pose(age, place)));
             }
         }

@@ -82,7 +82,7 @@ It is written so that independent agents can each pick up one step, finish it, a
 | 6.4 | Source switching (2D ⇄ video) | 6.3 | done |
 | 6.5 | HQ 3D render backend (melee-3d-viewer in a headless browser → video) | R2, 6.2 | todo |
 | 6.6 | Live 3D view (Rust port of melee-3d-viewer's renderer) | R2, 2.3 | done (first version; open work in 6.7) |
-| 6.7 | 3D view polish and missing pieces (follow-ups to 6.6) | 6.6 | in progress (parts 1–2 merged: replay reading, shield draw order, status tints, stage backgrounds; part 3 in progress on `step/6.7-3d-effects`: particles, script effects, sword trails, camera; open items listed in the step) |
+| 6.7 | 3D view polish and missing pieces (follow-ups to 6.6) | 6.6 | in progress (parts 1–2 merged: replay reading, shield draw order, status tints, stage backgrounds; part 3: particles, hit sparks, dust, sword trails, Fox/Falco shine and Firebird, game-like follow camera; open items listed in the step) |
 | 7.1 | Take-over stage A (simplest working approach from R3) | R3, 6.1 | todo |
 | 7.2 | Take-over UX in the viewer | 7.1, 2.3 | todo |
 | 7.3 | Take-over stage B: patched playback Dolphin (optional) | 7.2 | todo |
@@ -239,6 +239,9 @@ but they aren't tested), live spectating of games in progress.
 | 2026-12-10 | 3D **status tints from frame dumps**: none for dodges, ledge, throws, Rest or hits; white during `EntryStart`/`EntryEnd`; a white pulse every 11 frames for the 120 frames after the respawn platform | The playback Dolphin shows no tint in those states (frames 300, 686, 962, 1610 of `ko-fd-puff-falcon-v3.20.slp`); the entry and respawn looks were measured from Jigglypuff's body colour frame by frame. Being invulnerable alone (a throw) shows nothing, so the pulse is tied to the respawn, not the hurtbox state |
 | 2026-12-10 | 3D **a stage shows the background phase every match starts in** (`later_phase_parts`: Battlefield parts 1–4, FD part 9 left out) | The game shows one background phase at a time and switches by its own stage code at times that differ between replays (Battlefield in one replay: dark until ~2400, warp at 3000, grid tunnel at 3600, sunset 4200–5400, dark at 6000). Drawing every phase at once was further from the game than drawing the first one |
 | 2026-12-10 | 3D **stage joints flagged hidden are kept and shown or hidden by their animation's `NODE`/`BRANCH` tracks** (HSD's rule) | FD's galaxy (parts 4–8) is flagged hidden in the file and shown by its animation; we dropped hidden joints when loading. The other four legal stages render pixel-identical with the change |
+| 2026-12-10 | 3D **sword trails re-derived by observation and HSDLib** (the fighter's `SBM_AfterImageDesc`, HSDLib's `AfterImageRenderer`), not melee-3d-viewer's `swordtrail.ts` | Owner's decision on the 6.7 open item; HSDLib is MIT and the result was matched to Dolphin |
+| 2026-12-10 | 3D **follow camera made game-like**: per-stage FOV, sideways turn, framing margin and smoothness from the stage's grGroundParam (HSDLib layout), the rest fitted by eye to Dolphin; supersedes the simple framing camera. Still no decompilation | The old camera framed every fighter tightly and looked off; the stage file holds the game's own per-stage values |
+| 2026-12-10 | 3D **effects matched by observation**: script effect ids ≥ 1000 through a hand-matched table, hit sparks on percent rises, character effects keyed by fighter code + animation name; particles drawn before the fighters | No decompilation tables allowed; animation names are stable across states and readable from the game files the user supplies; the game's fighters cover sparks |
 
 ---
 
@@ -928,6 +931,11 @@ Goal: at frame N of a replay, hand control of port X to a real controller with t
         (electric, fire; the replay doesn't record the element), the pulse pausing during hitlag._
   - [ ] Camera: during a KO ours zooms into the blast zone while the game stays wide on the stage; FoD's angle differs. The game's
         camera code isn't ported (melee-3d-viewer's `camera.ts` is excluded); fit the behaviour by observation.
+        _Part 3: a follow camera fitted by eye to Dolphin (FD, PS, DL): it reads each stage's FOV, sideways turn, framing margin
+        and smoothness from the stage file (HSDLib's `SBM_GroundParam`), turns toward the middle like the game, zooms out fast and
+        in slowly, and ignores fighters more than 20 units past the camera limits (KO flights). Still open: the game zooms out
+        further for fast-moving fighters (DL 3000); the stage's vertical turn (`vrot`) is unused (applied per unit it tilts DL
+        far too much)._
   - [ ] Stage backgrounds: FD's galaxy and grid backgrounds are dark in ours; Battlefield's background is a bright swirl where the game
         is dark. What decides FD's galaxy → grid switch (around frames 1900–2100 in some replays, not in others) is unknown.
         _Part 2: FD's galaxy shows (its joints are flagged hidden and shown by their animation's visibility tracks, which we
@@ -942,6 +950,11 @@ Goal: at frame N of a replay, hand control of port X to a real controller with t
         and star after the blast explosion. HSDLib (MIT) has a portable particle system (`ParticleSystem.cs`, `ParticleGenerator.cs`,
         `Particle.cs`, `ParticleEncoding.cs`). Which effect the game spawns when, where and turned how must come from observation, not
         from melee-3d-viewer's `fx/` (decompilation-derived). The blast dome is a bit brighter than the game's.
+        _Part 3: HSDLib's particle system ported (`render3d/src/particles/`); action-script graphic effects; hit sparks on the
+        frame the percent rises; dash dust, wavedash/aerial-landing dust and the landing spikes; Fox/Falco shine (start flash and
+        hexagon) and the Firebird fire trail, keyed by animation name (`effects/states.rs`). Still open: element hit sparks (fire,
+        electric), shield hits and breaks, launch smoke, the landing smoke ring, the KO column and star, the Firebird charge and
+        the flame around the fighter, other characters' recoveries, Illusion/Phantasm afterimages._
   - [ ] Items: item 0x38 is unidentified (6 frames under the stage in `lras-fod-fox-puff-v3.19.0.slp` from frame 1092); ~~items are drawn
         after see-through shields (draw order)~~ _fixed: shields are drawn after the items now._
   - [x] Replay reading: `stadiumTransformations.slp` (slippi-js test replay, v3.17) fails with "failed to fill whole buffer"; a v0.1.0
@@ -957,7 +970,9 @@ Goal: at frame N of a replay, hand control of port X to a real controller with t
   - [ ] Re-derive each from Dolphin observation (RAM reads at public addresses, frame dumps) or public facts, and replace it.
 - **Needs the owner's decision first** (the only written source is melee-3d-viewer code that its own headers say came from the
   decompilation; options per item: re-derive by observation, accept that source, or leave it out):
-  - [ ] Sword trails (Marth, Roy, Link): `fx/swordtrail.ts`.
+  - [x] Sword trails (Marth, Roy, Link): `fx/swordtrail.ts`. _Owner: re-derive by observation and HSDLib. Done in part 3
+        (`render3d/src/trail.rs`): the fighter's own `SBM_AfterImageDesc`, the ribbon built like HSDLib's `AfterImageRenderer`,
+        on/off from the action script's sword-trail events; matched to Roy's Blazer in Dolphin._
   - [ ] Jigglypuff/Kirby Rollout spin: `rollout.ts`.
   - [ ] The `0x04000000` second model root: `fighter.ts applyAnim`.
   - [ ] Items held in the hand (hold pose, attachment): `itemhold.ts`, `parts.ts`. Items are drawn at the replay's item position for now.
@@ -2327,3 +2342,26 @@ _(Append here: gotchas, deviations from the plan, things the next agent must kno
     other phases need the stage's timing (see the decision log).
   - `app::tabs::tests::five_tabs_keep_their_own_frame_and_only_the_shown_one_plays` failed once in a full
     `cargo test` under load and passed 5 times alone: timing-dependent, unrelated to this change.
+- **2026-12-10 · 6.7 part 3** — branch `step/6.7-3d-effects`: particles, hit sparks, dust, sword trails, camera.
+  - Particles: `svr_render3d::particles` is a port of HSDLib's particle system (banks, generators, the byte-code
+    interpreter, sprites); `gl/src/particles.rs` draws them. They are drawn after the stage and before the fighters (the
+    game's fighters cover sparks). Effect banks: `EfCoData.dat` for everyone, plus the fighters' own effect files from
+    `effects::states::files_for` (`EfFxData.dat` for Fox and Falco); `EffectLibrary.image_base` offsets each bank's images.
+  - Effect ids from action scripts: below 1000 an `EfCoData` particle id; 1000+ go through `effects::ids::TABLE`, matched
+    by eye (1023 dash dust = particle 63, 1028 landing = model 24, 1031 wavedash/aerial landing = particle 60). Dev aids:
+    `SVR_FX_DEBUG=1` prints each script effect event as it fires; `SVR_FX_PARTS="1031=p60;1028=m24"` overrides the table
+    (`pN` particle, `mN` model, `+` for both) without rebuilding.
+  - Hit sparks (`effects::events`): the replay has no hit events, so a spark spawns on each frame the percent rises,
+    between the victim's joint centroid and the nearest other fighter's, at most 7 units from the victim; generator 183
+    (yellow flash, first frame only: it goes on to make white smoke the game doesn't show) and generator 2 (star and
+    bursts), scale 0.8. Fire/electric hits look different in the game; the replay doesn't record the element.
+  - Action effects (`effects::states::ACTION_EFFECTS`) are keyed by fighter code and animation name (from the fighter's AJ
+    file), not state numbers: shine start = `EfFxData` model 1, the hexagon = model 0 (loops by itself, so its age runs
+    from the first frame of the run and the end check is skipped), Firebird = particle 3004 spawned every 3 frames.
+  - Sword trails: `SBM_AfterImageDesc` sits at the special attributes +0x78 (Marth, Roy) and +0x64 (Link, Young Link),
+    found by searching the attribute block for the layout. `TrailDesc::read` checks the values before using them.
+  - Camera: `Camera::following` + `FollowTuning::for_stage(StageView)`; `stage::camera_view` reads FOV (+0x08, i16),
+    hrot (+0x1C), bubble (+0x24) and smoothness (+0x28) from grGroundParam. Fitted at FD 300/1500/2700/3900/4500, PS
+    774–1800 and DL 600/3000.
+  - Replay frame ids are not row − 123 in replays with rollback frames; probes must print `frames.id`.
+  - Not done: see the step's items. Pokémon Stadium's screen garbage (seen in comparisons) is untouched.
