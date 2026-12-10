@@ -133,7 +133,7 @@ pub struct ThreeDSource {
     effect_pending: effects::Pending,
     effects_shown: Option<Frame>,
     /// The particles of the frame shown (drawn as sprites for the camera of each paint).
-    particles: Vec<svr_render3d::particles::sim::Particle>,
+    particles: Vec<Vec<svr_render3d::particles::sim::Particle>>,
     /// The sword trails of the frame shown.
     trails: Vec<svr_render3d::particles::Sprite>,
     /// The side panel's "Items and projectiles" switch, and the frame and switch the items were
@@ -184,7 +184,8 @@ impl ThreeDSource {
             .spawn(move || {
                 let scene = load(&path, stage, &cast).map(|mut s| {
                     s.items = items::load(&path, &kinds);
-                    s.effects = effects::load(&path);
+                    let codes: Vec<&str> = s.fighters.iter().map(|f| f.assets.code.as_str()).collect();
+                    s.effects = effects::load(&path, &codes);
                     s
                 });
                 let _ = tx.send(scene);
@@ -344,10 +345,18 @@ impl ThreeDSource {
         camera.zoom(self.zoom);
         camera.fit_planes(&scene.bounds);
         let view_proj = camera.view_projection(aspect);
-        let sprites = match &scene.effects.bank {
-            Some(bank) => svr_render3d::particles::sprites(&self.particles, bank, camera.view(), view_proj),
-            None => Vec::new(),
-        };
+        let lib = &scene.effects;
+        let mut sprites = Vec::new();
+        for (k, particles) in self.particles.iter().enumerate() {
+            let (Some(bank), Some(&base)) = (lib.banks.get(k), lib.image_base.get(k)) else {
+                continue;
+            };
+            let mut s = svr_render3d::particles::sprites(particles, bank, camera.view(), view_proj);
+            for sp in &mut s {
+                sp.image = sp.image.map(|i| i + base);
+            }
+            sprites.extend(s);
+        }
         let trails = self.trails.clone();
 
         let (gpu, pending) = (self.gpu.clone(), self.pending.clone());
@@ -421,9 +430,9 @@ fn upload(gl: &eframe::glow::Context, g: &mut Gpu, scene: &Scene) {
         }
         g.stage = Some(stage);
         g.fighters = Some(fighters::FighterGpu::new(gl, &scene.fighters)?);
-        if let Some(bank) = &scene.effects.bank {
+        {
             // (no particles is not a reason to show no 3D view)
-            match svr_render3d_gl::ParticleRenderer::new(gl, &bank.images) {
+            match svr_render3d_gl::ParticleRenderer::new(gl, &scene.effects.images) {
                 Ok(p) => g.particles = Some(p),
                 Err(e) => eprintln!("3D view: can't draw particles: {e}"),
             }

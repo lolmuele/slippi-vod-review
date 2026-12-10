@@ -18,6 +18,7 @@ use svr_render3d::effects::events::{
     script_events, state_left,
 };
 use svr_render3d::effects::ids::{Part, parts};
+use svr_render3d::effects::states::{Show, action_effects, files_for};
 use svr_render3d::effects::{EffectFile, PosedEffect, PreparedEffect};
 use svr_render3d::iso::GameFiles;
 use svr_render3d::model::Textures;
@@ -31,43 +32,68 @@ use svr_render3d_gl::{Frame as GlFrame, StageRenderer};
 /// How far back script effects are looked for: longer than any of them lasts.
 const LOOKBACK: i32 = 150;
 
-/// The effect models and particles the view draws, decoded.
+/// The effect models and particles the view draws, decoded: `EfCoData.dat` (file 0) and the
+/// fighters' own effect files their action effects need.
 #[derive(Debug, Default)]
 pub struct EffectLibrary {
-    /// By model index in `EfCoData.dat`.
+    /// By [`model_key`].
     models: HashMap<usize, PreparedEffect>,
     textures: Textures,
-    /// `EfCoData.dat`'s particle bank.
-    pub bank: Option<ParticleBank>,
+    /// The files read, in order (file 0 is `EfCoData.dat`).
+    files: Vec<&'static str>,
+    /// Every file's particle bank.
+    pub banks: Vec<ParticleBank>,
+    /// Where each bank's images start in [`EffectLibrary::images`].
+    pub image_base: Vec<usize>,
+    /// All banks' images, one list for the particle renderer.
+    pub images: Vec<svr_render3d::gx::texture::Rgba>,
 }
 
-/// Read the effect models from the disc at `iso` (runs on the loader thread). What can't be
-/// read is logged and left out.
-pub fn load(iso: &Path) -> EffectLibrary {
+/// A model's key in the library: its file's index and its index in the file.
+pub fn model_key(file: usize, model: usize) -> usize {
+    file * 1000 + model
+}
+
+/// Read the effect files from the disc at `iso` (runs on the loader thread): `EfCoData.dat` and
+/// those the fighters `codes` need. What can't be read is logged and left out.
+pub fn load(iso: &Path, codes: &[&str]) -> EffectLibrary {
     let mut lib = EffectLibrary::default();
-    let file = GameFiles::open_iso(iso)
-        .map_err(|e| e.to_string())
-        .and_then(|mut f| EffectFile::load(&mut f, "EfCoData.dat").map_err(|e| e.to_string()));
-    let file = match file {
+    let mut files = match GameFiles::open_iso(iso) {
         Ok(f) => f,
         Err(e) => {
             eprintln!("3D view: no effects: {e}");
             return lib;
         }
     };
-    for (i, model) in file.models.iter().enumerate() {
-        let Some(model) = model else { continue };
-        match PreparedEffect::new(&file.archive, model.clone(), &mut lib.textures) {
-            Ok(p) => {
-                lib.models.insert(i, p);
+    let names = std::iter::once("EfCoData.dat").chain(files_for(codes.iter().copied()));
+    for name in names {
+        let file = match EffectFile::load(&mut files, name) {
+            Ok(f) => f,
+            Err(e) => {
+                eprintln!("3D view: no effects from {name}: {e}");
+                continue;
             }
-            Err(e) => eprintln!("3D view: effect model {i}: {e}"),
+        };
+        let fi = lib.files.len();
+        lib.files.push(name);
+        for (i, model) in file.models.iter().enumerate() {
+            let Some(model) = model else { continue };
+            match PreparedEffect::new(&file.archive, model.clone(), &mut lib.textures) {
+                Ok(p) => {
+                    lib.models.insert(model_key(fi, i), p);
+                }
+                Err(e) => eprintln!("3D view: {name} model {i}: {e}"),
+            }
         }
-    }
-    if let Some(group) = file.particles {
-        match ParticleBank::parse(&file.archive, group, file.textures) {
-            Ok(b) => lib.bank = Some(b),
-            Err(e) => eprintln!("3D view: no particles: {e}"),
+        if let Some(group) = file.particles {
+            match ParticleBank::parse(&file.archive, group, file.textures) {
+                Ok(b) => {
+                    lib.image_base.push(lib.images.len());
+                    lib.images.extend(b.images.iter().cloned());
+                    lib.banks.push(b);
+                }
+                Err(e) => eprintln!("3D view: no particles from {name}: {e}"),
+            }
         }
     }
     lib
@@ -77,7 +103,8 @@ pub fn load(iso: &Path) -> EffectLibrary {
 #[derive(Clone, Debug, Default)]
 pub struct Shown {
     pub models: Vec<(usize, PosedEffect)>,
-    pub particles: Vec<Particle>,
+    /// Live particles, by bank (as [`EffectLibrary::banks`]).
+    pub particles: Vec<Vec<Particle>>,
     /// Sword trails as quads (world space, drawn with the particles).
     pub trails: Vec<Sprite>,
 }
@@ -130,6 +157,7 @@ fn script_effects(
                 _ => continue,
             };
             let shows = parts(id);
+            // dev aid for matching effect ids (with `SVR_FX_PARTS`): which ran, and where
             if std::env::var_os("SVR_FX_DEBUG").is_some() {
                 eprintln!(
                     "fx: frame {frame} fighter {k} id {id} bone {bone} started {f0} parts {}",
@@ -193,11 +221,15 @@ fn particles(
     scale: f32,
     seed: u64,
     age: i32,
-    out: &mut Vec<Particle>,
+    out: &mut Vec<Vec<Particle>>,
 ) {
-    let Some(bank) = lib.bank.as_ref().filter(|b| b.holds(id)) else {
+    let Some(k) = lib.banks.iter().position(|b| b.holds(id)) else {
         return;
     };
+    let bank = &lib.banks[k];
+    if out.len() < lib.banks.len() {
+        out.resize_with(lib.banks.len(), Vec::new);
+    }
     let mut sys = System::new(bank, seed ^ u64::from(id));
     if sys.spawn(id, pos, orient).is_none() {
         return;
@@ -212,7 +244,7 @@ fn particles(
         p.position = pos + (p.position - pos) * scale;
         p.velocity *= scale;
         p.size *= scale;
-        out.push(p);
+        out[k].push(p);
     }
 }
 
@@ -273,6 +305,65 @@ const HIT_SCALE: f32 = 0.8;
 
 /// How far from the hit fighter's middle its spark can be (world units).
 const HIT_REACH: f32 = 7.0;
+
+/// The longest an action effect that runs through several actions is followed back.
+const ACTION_LOOKBACK: i32 = 600;
+
+/// The effects of the fighters' actions on `frame` (see `svr_render3d::effects::states`).
+fn actions(lib: &EffectLibrary, fighters: &[Fighter], game: &GameFrames, frame: Frame, out: &mut Shown) {
+    let models: Vec<(usize, u8)> = fighters.iter().map(|f| (f.track, f.character)).collect();
+    for (k, f) in fighters.iter().enumerate() {
+        let Some(track) = game.players.get(f.track) else {
+            continue;
+        };
+        let state = |n: Frame| {
+            let s = track.at(usize::try_from(n - game.first).ok()?)?;
+            shown(&models, k, s.character).then_some(*s)
+        };
+        let animation = |st: u16| {
+            f.assets
+                .actions
+                .animation(&f.assets.anims, st)
+                .map(|(a, _)| a.name.as_str())
+        };
+        let Some(s) = state(frame) else { continue };
+        let Some(anim) = animation(s.state) else {
+            continue;
+        };
+        for e in action_effects(&f.assets.code, anim) {
+            let Some(fi) = lib.files.iter().position(|n| *n == e.file) else {
+                continue;
+            };
+            let (model, age) = match e.show {
+                Show::Model(m) => (m, s.state_age),
+                Show::ModelThrough(m) => {
+                    // back to the first frame of the run of this effect's actions
+                    let mut start = frame;
+                    while start > frame - ACTION_LOOKBACK
+                        && state(start - 1)
+                            .and_then(|p| animation(p.state))
+                            .is_some_and(|a| e.animations.contains(&a))
+                    {
+                        start -= 1;
+                    }
+                    (m, (frame - start) as f32)
+                }
+            };
+            let key = model_key(fi, model);
+            let (Some(m), Some(pos)) = (lib.models.get(&key), middle(f, track, game.first, frame)) else {
+                continue;
+            };
+            let facing = if s.facing < 0.0 { -1.0 } else { 1.0 };
+            let place = Mat4::from_translation(pos) * Mat4::from_scale(Vec3::new(facing, 1.0, 1.0));
+            // (one shown through its actions lasts as long as they do)
+            // (one shown through its actions lasts as long as they do; its animation loops by
+            // itself: the reflector's pulses every 6 frames though the file says 0.1)
+            if matches!(e.show, Show::ModelThrough(_)) || !m.ended(age) {
+                out.models.push((key, m.pose(age, place)));
+            }
+        }
+    }
+}
 
 /// How far back a sword trail's on and off are looked for (longer than any swing).
 const TRAIL_LOOKBACK: i32 = 60;
@@ -335,6 +426,7 @@ pub fn pose(lib: &EffectLibrary, fighters: &[Fighter], game: &GameFrames, frame:
     let mut shown = Shown::default();
     script_effects(lib, fighters, game, frame, &mut shown);
     hits(lib, fighters, game, frame, &mut shown);
+    actions(lib, fighters, game, frame, &mut shown);
     trails(fighters, game, frame, &mut shown);
     shown.models.extend(deaths(lib, game, frame));
     shown
@@ -442,7 +534,7 @@ mod tests {
 
     #[test]
     fn a_missing_disc_means_no_effects_not_a_panic() {
-        let lib = load(&PathBuf::from("/nonexistent/melee.iso"));
+        let lib = load(&PathBuf::from("/nonexistent/melee.iso"), &["Fx"]);
         assert!(lib.models.is_empty());
     }
 
@@ -451,7 +543,7 @@ mod tests {
         let Some(iso) = svr_render3d::iso::env_iso() else {
             return;
         };
-        let lib = load(&iso);
+        let lib = load(&iso, &[]);
         let path =
             PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../test/fixtures/ko-fd-puff-falcon-v3.20.slp");
         let game = super::super::super::twod::load(&path)
