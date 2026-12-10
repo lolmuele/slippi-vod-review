@@ -1,0 +1,374 @@
+//! A fighter's action scripts ("subactions"): per action-table entry, the timed commands the game
+//! runs while the action plays. The 3D view uses the ones that show something: graphic effects at
+//! a bone, sword trails on and off, colour animations.
+//!
+//! The script pointer is the action-table entry's `+0x0C` (HSDLib's `SBM_FighterAction`
+//! `SubAction`); the command codes and sizes are HSDLib's (`HSDRawViewer/Scripts/command_controls.yml`,
+//! `command_fighter.yml`; MIT): a command's top 6 bits are its code, its size is fixed per code.
+//! Timers and flow (synchronous and asynchronous timers, loops, subroutines, go-tos) run as
+//! HSDLib's `SubactionProcessor` runs them. Everything is read from the user's disc.
+
+use crate::hsd::archive::Archive;
+use glam::Vec3;
+
+/// Each command's size in bytes, by code (from HSDLib's command lists: 6 code bits plus its
+/// parameters' bits, in whole bytes; 4 for a command without parameters).
+const SIZES: [u32; 59] = [
+    4, 4, 4, 4, 4, 8, 4, 8, 4, 4, // 0-9: end, timers, loop, subroutine, return, goto, ...
+    20, 20, 4, 4, 4, 4, 4, 12, 4, 4, // 10-19: graphic effect, hitbox, ..., sound
+    4, 4, 4, 4, 4, 4, 4, 4, 4, 4, // 20-29
+    4, 4, 4, 4, 12, 4, 4, 4, 28, 16, // 30-39: ..., throw, ..., random sound
+    4, 4, 4, 4, 4, 4, 4, 4, 4, 4, // 40-49: ..., colour animation, ..., sword trail
+    4, 4, 4, 4, 12, 12, 8, 4, 16, // 50-58: ..., footstep, sound + graphic, smash charge, ...
+];
+
+/// Commands one script may run before it is cut off (a damaged one can't run forever).
+const MAX_COMMANDS: usize = 2048;
+/// How deep subroutines may nest.
+const MAX_DEPTH: usize = 8;
+/// Script time past which nothing more is read (longer than any action).
+const MAX_TIME: f32 = 4096.0;
+
+/// One command that shows something.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Event {
+    /// A graphic effect at a joint (code 10): effect id, the joint (0: the fighter's root
+    /// translation joint), whether the joint is a common bone id, whether the effect ends when
+    /// the action does (HSDLib: "destroy on state change"), an offset in the joint's space and a
+    /// random range around it (world units).
+    Gfx {
+        id: u16,
+        bone: u8,
+        common_bone: bool,
+        ends_with_action: bool,
+        offset: Vec3,
+        range: Vec3,
+    },
+    /// A sound with a graphic effect (code 55): the effect id.
+    SoundGfx { id: u32 },
+    /// A footstep sound and effect (code 54): its flag bits.
+    Footstep { flags: u32 },
+    /// Sword trail (code 49): shown or not, and the beam sword's kind.
+    SwordTrail { on: bool, beam: bool },
+    /// A colour animation (code 46) and how long (frames, 0: its own length).
+    Color { id: u8, frames: u32 },
+    /// The end of a colour animation (code 47).
+    ColorEnd { id: u8 },
+}
+
+/// A script run out as a timeline.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Script {
+    /// Each event and the script time it runs at, in order.
+    pub events: Vec<(f32, Event)>,
+    /// A loop back (a go-to into what already ran): from script time `.0` the timeline repeats
+    /// from time `.1`.
+    pub repeat: Option<(f32, f32)>,
+}
+
+impl Script {
+    /// The events that run while the script time goes from after `from` up to `to` (`from`
+    /// `None`: the action just started, every event up to `to` runs). Follows the loop back.
+    pub fn between(&self, from: Option<f32>, to: f32) -> Vec<Event> {
+        let map = |t: f32| match self.repeat {
+            Some((end, start)) if end > start && t >= end => start + (t - start) % (end - start),
+            _ => t,
+        };
+        let b = map(to);
+        let runs = |t: f32| match from.map(map) {
+            None => t <= b,
+            Some(a) if a <= b => t > a && t <= b,
+            // wrapped round the loop since `from`
+            Some(a) => t > a || t <= b,
+        };
+        let mut out = Vec::new();
+        for &(t, e) in &self.events {
+            if runs(t) {
+                out.push(e);
+            }
+        }
+        out
+    }
+}
+
+/// Every action-table entry's script of the fighter data file whose `ftData` root is at `root`
+/// (the table at `+0x0C`, 0x18 bytes an entry, the script pointer at the entry's `+0x0C`); an entry
+/// without one has an empty script.
+pub fn action_scripts(a: &Archive, root: u32) -> Vec<Script> {
+    let Ok(Some(table)) = a.ptr(root.saturating_add(0x0c)) else {
+        return Vec::new();
+    };
+    let n = (a.extent(table) / 0x18).min(4096) as u32;
+    (0..n)
+        .map(|i| match a.ptr(table + i * 0x18 + 0x0c) {
+            Ok(Some(at)) => parse(a, at),
+            _ => Script::default(),
+        })
+        .collect()
+}
+
+/// Read the script at `at`.
+pub fn parse(a: &Archive, at: u32) -> Script {
+    let mut s = Script::default();
+    let mut run = Run {
+        a,
+        script: &mut s,
+        commands: 0,
+        entered: Vec::new(),
+        stack: Vec::new(),
+    };
+    let mut time = 0.0;
+    run.go(at, &mut time, 0);
+    s
+}
+
+struct Run<'a, 's> {
+    a: &'a Archive,
+    script: &'s mut Script,
+    commands: usize,
+    /// Each script start entered and the time it was entered at.
+    entered: Vec<(u32, f32)>,
+    /// The subroutines being run (one can't call itself).
+    stack: Vec<u32>,
+}
+
+/// How running a script ended.
+enum End {
+    /// End of script, or something unreadable: stop everything.
+    Stop,
+    /// A return from a subroutine.
+    Return,
+}
+
+impl Run<'_, '_> {
+    fn go(&mut self, start: u32, time: &mut f32, depth: usize) -> End {
+        self.entered.push((start, *time));
+        let mut at = start;
+        let mut loop_start: Option<(u32, u32)> = None;
+        loop {
+            self.commands += 1;
+            if self.commands > MAX_COMMANDS || *time > MAX_TIME {
+                return End::Stop;
+            }
+            let Ok(w) = self.a.u32(at) else {
+                return End::Stop;
+            };
+            let code = (w >> 26) as usize;
+            let Some(&size) = SIZES.get(code) else {
+                return End::Stop;
+            };
+            let low = w & 0x03ff_ffff;
+            match code {
+                0 => return End::Stop,
+                1 => *time += low as f32,
+                2 => *time = (low as f32).max(*time),
+                3 => loop_start = Some((at + size, low)),
+                4 => {
+                    if let Some((to, n)) = loop_start
+                        && n > 1
+                    {
+                        loop_start = Some((to, n - 1));
+                        at = to;
+                        continue;
+                    }
+                }
+                5 | 7 => {
+                    let Ok(Some(target)) = self.a.ptr(at + 4) else {
+                        return End::Stop;
+                    };
+                    if code == 7 {
+                        // a go-to into a script already run: the timeline repeats from there
+                        if let Some(&(_, t)) = self.entered.iter().find(|(s, _)| *s == target) {
+                            self.script.repeat = Some((*time, t));
+                            return End::Stop;
+                        }
+                        return self.go(target, time, depth);
+                    }
+                    if depth < MAX_DEPTH && target != start && !self.stack.contains(&target) {
+                        self.stack.push(start);
+                        let end = self.go(target, time, depth + 1);
+                        self.stack.pop();
+                        if let End::Stop = end {
+                            return End::Stop;
+                        }
+                    }
+                }
+                6 => return End::Return,
+                _ => {
+                    if let Some(e) = self.event(code, w, at) {
+                        self.script.events.push((*time, e));
+                    }
+                }
+            }
+            at += size;
+        }
+    }
+
+    fn event(&self, code: usize, w: u32, at: u32) -> Option<Event> {
+        let a = self.a;
+        let f = |o: u32| a.i16(at + o).map(|v| f32::from(v) / 256.0);
+        Some(match code {
+            10 => Event::Gfx {
+                bone: ((w >> 18) & 0xff) as u8,
+                common_bone: w & (1 << 17) != 0,
+                ends_with_action: w & (1 << 16) != 0,
+                id: a.u16(at + 4).ok()?,
+                offset: Vec3::new(f(8).ok()?, f(10).ok()?, f(12).ok()?),
+                range: Vec3::new(f(14).ok()?, f(16).ok()?, f(18).ok()?),
+            },
+            55 => Event::SoundGfx { id: w & 0x03ff_ffff },
+            54 => Event::Footstep {
+                flags: w & 0x03ff_ffff,
+            },
+            // "render status" in the low byte: 0xff hides the trail
+            49 => Event::SwordTrail {
+                on: w & 0xff != 0xff,
+                beam: w & (1 << 25) != 0,
+            },
+            46 => Event::Color {
+                id: ((w >> 18) & 0xff) as u8,
+                frames: w & 0x3ffff,
+            },
+            47 => Event::ColorEnd {
+                id: ((w >> 18) & 0xff) as u8,
+            },
+            _ => return None,
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::hsd::archive::tests::Builder;
+
+    fn cmd(code: u32, low: u32) -> u32 {
+        code << 26 | (low & 0x03ff_ffff)
+    }
+
+    /// A script of words at a new allocation; returns its offset.
+    fn script(b: &mut Builder, words: &[u32]) -> u32 {
+        let at = b.alloc(words.len() * 4);
+        for (i, w) in words.iter().enumerate() {
+            b.put_u32(at + i as u32 * 4, *w);
+        }
+        at
+    }
+
+    #[test]
+    fn timers_and_effects() {
+        let mut b = Builder::default();
+        // gfx 1023 at bone 0 at time 4; trail on at 6, off at 10; end
+        let at = script(
+            &mut b,
+            &[
+                cmd(1, 4),
+                cmd(10, 0),
+                1023 << 16,
+                (256 << 16) as u32 | 512, // x 1, y 2
+                (768 << 16) as u32,       // z 3
+                0,
+                cmd(2, 6),
+                cmd(49, 0),
+                cmd(1, 4),
+                cmd(49, 0x1ffffff),
+                0,
+            ],
+        );
+        b.public("x", at);
+        let a = Archive::parse(&b.build()).unwrap();
+        let s = parse(&a, at);
+        assert_eq!(s.events.len(), 3);
+        let (t, e) = s.events[0];
+        assert_eq!(t, 4.0);
+        match e {
+            Event::Gfx { id, bone, offset, .. } => {
+                assert_eq!((id, bone), (1023, 0));
+                assert_eq!(offset, Vec3::new(1.0, 2.0, 3.0));
+            }
+            other => panic!("{other:?}"),
+        }
+        assert_eq!(
+            s.events[1],
+            (
+                6.0,
+                Event::SwordTrail {
+                    on: true,
+                    beam: false
+                }
+            )
+        );
+        assert_eq!(
+            s.events[2],
+            (
+                10.0,
+                Event::SwordTrail {
+                    on: false,
+                    beam: false
+                }
+            )
+        );
+        assert_eq!(s.repeat, None);
+        // what runs between script times
+        assert_eq!(s.between(None, 3.0), vec![]);
+        assert_eq!(s.between(None, 4.0).len(), 1);
+        assert_eq!(s.between(Some(4.0), 6.0).len(), 1);
+        assert_eq!(s.between(Some(6.0), 20.0).len(), 1);
+    }
+
+    #[test]
+    fn loops_subroutines_and_goto_back() {
+        let mut b = Builder::default();
+        // sub: footstep, return
+        let sub = script(&mut b, &[cmd(54, 7), 0, 0, cmd(6, 0)]);
+        // main: loop 2 { wait 5; call sub } ; wait 3; goto main
+        let main = b.alloc(4 * 12);
+        let words = [
+            cmd(3, 2),
+            cmd(1, 5),
+            cmd(5, 0),
+            0,
+            cmd(4, 0),
+            cmd(1, 3),
+            cmd(7, 0),
+            0,
+        ];
+        for (i, w) in words.iter().enumerate() {
+            b.put_u32(main + i as u32 * 4, *w);
+        }
+        b.put_ptr(main + 12, sub);
+        b.put_ptr(main + 28, main);
+        b.public("x", main);
+        let a = Archive::parse(&b.build()).unwrap();
+        let s = parse(&a, main);
+        let times: Vec<f32> = s.events.iter().map(|e| e.0).collect();
+        assert_eq!(times, vec![5.0, 10.0]);
+        assert_eq!(s.repeat, Some((13.0, 0.0)));
+        // the second time round: 13 + 5 = 18 maps to 5
+        assert_eq!(s.between(Some(17.0), 18.0).len(), 1);
+        assert_eq!(s.between(Some(11.0), 17.0).len(), 0);
+        // across the loop's end: 12 .. 19 holds 5 (as 18)
+        assert_eq!(s.between(Some(12.0), 19.0).len(), 1);
+    }
+
+    #[test]
+    fn garbage_never_panics_or_runs_forever() {
+        let mut seed = 0x51_u64;
+        for _ in 0..200 {
+            let mut b = Builder::default();
+            let at = b.alloc(0x80);
+            let bytes: Vec<u8> = (0..0x80)
+                .map(|_| {
+                    seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1);
+                    (seed >> 33) as u8
+                })
+                .collect();
+            b.put_bytes(at, &bytes);
+            b.public("x", at);
+            if let Ok(a) = Archive::parse(&b.build()) {
+                let s = parse(&a, at);
+                let _ = s.between(Some(1.0), 50.0);
+            }
+        }
+    }
+}

@@ -354,6 +354,12 @@ pub struct FighterAssets {
     pub shield_size: f32,
     /// Throwing and being thrown ([`crate::thrown`]); empty without `PlCo.dat` or the tables.
     pub throws: crate::thrown::Throws,
+    /// Each action-table entry's script ([`crate::script`]).
+    pub scripts: Vec<crate::script::Script>,
+    /// Each action state's action-table entry (empty without the executable's motion tables).
+    pub state_entries: Vec<Option<usize>>,
+    /// The sword trail's look, for the fighters that have one ([`crate::trail`]).
+    pub trail: Option<crate::trail::TrailDesc>,
 }
 
 /// The shield size used when a data file has none (about the cast's middle; our own number).
@@ -477,6 +483,14 @@ impl FighterAssets {
                 source: HsdError::NotAnArchive("no animations in it".into()),
             });
         }
+        let scripts = crate::script::action_scripts(&data.archive, data.root());
+        let trail = crate::trail::TrailDesc::read(&data.archive, data.root(), code);
+        let state_entries = motion.map_or_else(Vec::new, |m| {
+            let n = usize::from(crate::motion::COMMON_STATES) + m.own_states(code);
+            (0..n)
+                .map(|s| m.animation_index(code, u16::try_from(s).ok()?))
+                .collect()
+        });
         let mut textures = Textures::default();
         let mut prepared = model
             .prepare(&hidden, &mut textures)
@@ -499,7 +513,16 @@ impl FighterAssets {
             costume,
             shield_size,
             throws,
+            scripts,
+            state_entries,
+            trail,
         })
+    }
+
+    /// The script action state `state` runs.
+    pub fn script(&self, state: u16) -> Option<&crate::script::Script> {
+        let e = (*self.state_entries.get(usize::from(state))?)?;
+        self.scripts.get(e)
     }
 
     /// The fighter in action state `state`, `frame` frames into it (the replay's state age, which
@@ -509,6 +532,24 @@ impl FighterAssets {
     /// ([`crate::actions::stand_in`] while thrown or held), else the Fall state's in the air and
     /// the Wait state's on the ground (looping), else the bind pose.
     pub fn pose(&self, state: u16, frame: f32, airborne: bool, place: Mat4) -> Posed {
+        let (joints, animation, matched) = self.pose_joints(state, frame, airborne, place);
+        Posed {
+            meshes: self.prepared.pose(&self.model.tree, &joints),
+            animation,
+            matched,
+            joints,
+        }
+    }
+
+    /// Every joint's world matrix as [`FighterAssets::pose`] poses them (no meshes: cheap enough
+    /// to ask for many frames), the animation and frame used, and whether the state had its own.
+    pub fn pose_joints(
+        &self,
+        state: u16,
+        frame: f32,
+        airborne: bool,
+        place: Mat4,
+    ) -> (Vec<Mat4>, Option<(String, f32)>, bool) {
         let matched = self.actions.animation(&self.anims, state);
         let anim = matched.or_else(|| {
             let held = crate::actions::stand_in(state).and_then(|s| self.actions.animation(&self.anims, s));
@@ -538,22 +579,19 @@ impl FighterAssets {
                     j.trans = [0.0; 3];
                 }
                 let joints = pose(&self.model.tree, &srt, place);
-                Posed {
-                    meshes: self.prepared.pose(&self.model.tree, &joints),
-                    animation: Some((a.name.clone(), f)),
-                    matched: matched.is_some(),
-                    joints,
-                }
+                (joints, Some((a.name.clone(), f)), matched.is_some())
             }
-            None => {
-                let joints = bind_pose(&self.model.tree, place);
-                Posed {
-                    meshes: self.prepared.pose(&self.model.tree, &joints),
-                    animation: None,
-                    matched: false,
-                    joints,
-                }
-            }
+            None => (bind_pose(&self.model.tree, place), None, false),
+        }
+    }
+
+    /// The joint an action script's bone id names: bone 0 is the root translation joint
+    /// (`TransN`; HSDLib's `ScriptRenderer`).
+    pub fn script_bone(&self, bone: u8) -> usize {
+        if bone == 0 {
+            trans_n(&self.code)
+        } else {
+            usize::from(bone)
         }
     }
 }

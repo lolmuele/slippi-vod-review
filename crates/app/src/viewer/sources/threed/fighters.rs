@@ -117,7 +117,7 @@ fn status(s: &PlayerState, frame: Frame, t: &PlayerTrack, i: usize) -> Status {
 /// Whether model `k` of `models` (`(track, character)` each) is the one to draw for its track
 /// when the track's character is `character`: the one loaded for that character, else the
 /// track's first model.
-fn shown(models: &[(usize, u8)], k: usize, character: u8) -> bool {
+pub(super) fn shown(models: &[(usize, u8)], k: usize, character: u8) -> bool {
     let Some(&(track, _)) = models.get(k) else {
         return false;
     };

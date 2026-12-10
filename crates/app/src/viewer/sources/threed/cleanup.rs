@@ -3,10 +3,18 @@
 //! callback (any tab's) deletes them. Renderers left here when the app quits go with its context.
 
 use std::sync::Mutex;
-use svr_render3d_gl::StageRenderer;
+use svr_render3d_gl::{ParticleRenderer, StageRenderer};
 
 /// Renderers waiting for a GL context to be deleted on.
 static BURIED: Mutex<Vec<StageRenderer>> = Mutex::new(Vec::new());
+static BURIED_PARTICLES: Mutex<Vec<ParticleRenderer>> = Mutex::new(Vec::new());
+
+/// Queue a particle renderer for deletion at the next paint callback.
+pub fn bury_particles(renderer: Option<ParticleRenderer>) {
+    if let (Some(r), Ok(mut b)) = (renderer, BURIED_PARTICLES.lock()) {
+        b.push(r);
+    }
+}
 
 /// Queue `renderers` for deletion at the next paint callback.
 pub fn bury(renderers: impl IntoIterator<Item = StageRenderer>) {
@@ -18,6 +26,13 @@ pub fn bury(renderers: impl IntoIterator<Item = StageRenderer>) {
 /// Delete everything queued (call on the GL thread, inside a paint callback).
 pub fn free(gl: &eframe::glow::Context) {
     let buried = BURIED
+        .lock()
+        .map(|mut b| std::mem::take(&mut *b))
+        .unwrap_or_default();
+    for mut r in buried {
+        r.destroy(gl);
+    }
+    let buried = BURIED_PARTICLES
         .lock()
         .map(|mut b| std::mem::take(&mut *b))
         .unwrap_or_default();
