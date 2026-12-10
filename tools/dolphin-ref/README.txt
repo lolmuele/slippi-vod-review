@@ -21,6 +21,13 @@ Usage
     REF_LOCK_WAIT=900  seconds to wait for another run to finish
     REF_KEEP=1         keep the run folder (comm.json, dump/ref.avi, kwin.log, status.json) for debugging
     REF_DOLPHIN, REF_ISO  override the playback AppImage / Melee ISO paths
+    REF_X_DISPLAY=:97  run Dolphin on this X display (e.g. a running Xvfb) instead of the nested
+                       KWin. Use it when the compositor fails: in December 2026 its Xwayland stopped
+                       with "wl_drm@12: error 1: invalid format" on the dev machine.
+    REF_SPAN=8         frames to play past <frame>. With REF_KEEP=1, every frame of the range is in
+                       the run folder's dump/ref.avi: dump frame k = replay frame <frame> + k, e.g.
+                       ffmpeg -i dump/ref.avi -start_number 0 out/%d.png (file k = frame <frame>+k).
+                       Raise REF_TIMEOUT for long spans.
 
 How it works
   Reads the replay's last frame (lastframe.py), writes a comm file asking playback Dolphin for
