@@ -2,25 +2,40 @@
 //! with the rest of the scene, each frame's effects are worked out from the replay's frames, and
 //! drawn from a pool of renderers per effect model.
 //!
-//! So far: the blast-zone explosion of a death.
+//! So far: the blast-zone explosion of a death, and the graphic effects the fighters' action
+//! scripts start (`svr_render3d::script`, `svr_render3d::effects::ids`): effect models and
+//! particles placed at the script's joint on the frame the command ran.
 
-use super::super::twod::frames::GameFrames;
+use super::super::twod::frames::{GameFrames, PlayerTrack};
+use super::fighters::{Fighter, shown};
+use glam::{Mat3, Mat4, Vec3};
 use std::collections::HashMap;
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 use svr_core::Frame;
-use svr_render3d::effects::events::{DEATH_BLAST_MODEL, FighterFrame, last_death};
+use svr_render3d::effects::events::{
+    DEATH_BLAST_MODEL, FighterFrame, StateFrame, last_death, script_events, state_left,
+};
+use svr_render3d::effects::ids::{Part, parts};
 use svr_render3d::effects::{EffectFile, PosedEffect, PreparedEffect};
 use svr_render3d::iso::GameFiles;
 use svr_render3d::model::Textures;
+use svr_render3d::particles::sim::Particle;
+use svr_render3d::particles::{ParticleBank, Rng, System};
+use svr_render3d::script::Event;
 use svr_render3d_gl::{Frame as GlFrame, StageRenderer};
 
-/// The effect models the view draws, decoded.
+/// How far back script effects are looked for: longer than any of them lasts.
+const LOOKBACK: i32 = 150;
+
+/// The effect models and particles the view draws, decoded.
 #[derive(Debug, Default)]
 pub struct EffectLibrary {
     /// By model index in `EfCoData.dat`.
     models: HashMap<usize, PreparedEffect>,
     textures: Textures,
+    /// `EfCoData.dat`'s particle bank.
+    pub bank: Option<ParticleBank>,
 }
 
 /// Read the effect models from the disc at `iso` (runs on the loader thread). What can't be
@@ -37,11 +52,8 @@ pub fn load(iso: &Path) -> EffectLibrary {
             return lib;
         }
     };
-    for i in [DEATH_BLAST_MODEL] {
-        let Some(Some(model)) = file.models.get(i) else {
-            eprintln!("3D view: EfCoData.dat has no effect model {i}");
-            continue;
-        };
+    for (i, model) in file.models.iter().enumerate() {
+        let Some(model) = model else { continue };
         match PreparedEffect::new(&file.archive, model.clone(), &mut lib.textures) {
             Ok(p) => {
                 lib.models.insert(i, p);
@@ -49,11 +61,139 @@ pub fn load(iso: &Path) -> EffectLibrary {
             Err(e) => eprintln!("3D view: effect model {i}: {e}"),
         }
     }
+    if let Some(group) = file.particles {
+        match ParticleBank::parse(&file.archive, group, file.textures) {
+            Ok(b) => lib.bank = Some(b),
+            Err(e) => eprintln!("3D view: no particles: {e}"),
+        }
+    }
     lib
 }
 
-/// The effects shown on `frame`: per instance, its model and its pose.
-pub fn pose(lib: &EffectLibrary, game: &GameFrames, frame: Frame) -> Vec<(usize, PosedEffect)> {
+/// The effects on one frame: posed models (by model index) and live particles.
+#[derive(Clone, Debug, Default)]
+pub struct Shown {
+    pub models: Vec<(usize, PosedEffect)>,
+    pub particles: Vec<Particle>,
+}
+
+/// The fighter of model `k` on frame `f` as its script sees it (`None`: not shown then).
+fn state_at(
+    fighters: &[Fighter],
+    models: &[(usize, u8)],
+    track: &PlayerTrack,
+    first: Frame,
+    k: usize,
+    f: Frame,
+) -> Option<StateFrame> {
+    let s = track.at(usize::try_from(f - first).ok()?)?;
+    (s.present && shown(models, k, s.character))
+        .then_some(StateFrame {
+            state: s.state,
+            age: s.state_age,
+        })
+        .filter(|_| fighters.get(k).is_some())
+}
+
+/// Every effect the fighters' scripts started in the last [`LOOKBACK`] frames that is still
+/// showing on `frame`.
+fn script_effects(
+    lib: &EffectLibrary,
+    fighters: &[Fighter],
+    game: &GameFrames,
+    frame: Frame,
+    out: &mut Shown,
+) {
+    let models: Vec<(usize, u8)> = fighters.iter().map(|f| (f.track, f.character)).collect();
+    for (k, f) in fighters.iter().enumerate() {
+        let Some(track) = game.players.get(f.track) else {
+            continue;
+        };
+        let at = |n: Frame| state_at(fighters, &models, track, game.first, k, n);
+        let events = script_events(at, |st| f.assets.script(st), frame - LOOKBACK, frame);
+        for (n, (f0, e)) in events.into_iter().enumerate() {
+            let (id, bone, offset, range, ends_with_action) = match e {
+                Event::Gfx {
+                    id,
+                    bone,
+                    offset,
+                    range,
+                    ends_with_action,
+                    ..
+                } => (u32::from(id), bone, offset, range, ends_with_action),
+                Event::SoundGfx { id } => (id, 0, Vec3::ZERO, Vec3::ZERO, false),
+                _ => continue,
+            };
+            let shows = parts(id);
+            if shows.is_empty() {
+                continue;
+            }
+            let Some(s) = track.at(usize::try_from(f0 - game.first).unwrap_or(usize::MAX)) else {
+                continue;
+            };
+            if ends_with_action && state_left(at, f0, frame).is_some() {
+                continue;
+            }
+            let place = Mat4::from_translation(Vec3::new(s.x, s.y, 0.0))
+                * Mat4::from_rotation_y(s.facing * std::f32::consts::FRAC_PI_2);
+            let (joints, _, _) = f.assets.pose_joints(s.state, s.state_age, s.airborne, place);
+            let Some(m) = joints.get(f.assets.script_bone(bone)) else {
+                continue;
+            };
+            let seed = (f.track as u64) << 48 ^ (f0 as u64) << 16 ^ n as u64 ^ u64::from(id) << 32;
+            let mut rng = Rng::new(seed);
+            let jitter = Vec3::new(
+                (rng.unit() * 2.0 - 1.0) * range.x,
+                (rng.unit() * 2.0 - 1.0) * range.y,
+                (rng.unit() * 2.0 - 1.0) * range.z,
+            );
+            let pos = m.transform_point3(offset + jitter);
+            let age = frame - f0;
+            let facing = if s.facing < 0.0 { -1.0 } else { 1.0 };
+            for part in shows {
+                match part {
+                    Part::Model(i) => {
+                        let Some(model) = lib.models.get(&i) else { continue };
+                        if model.ended(age as f32) {
+                            continue;
+                        }
+                        let place =
+                            Mat4::from_translation(pos) * Mat4::from_scale(Vec3::new(facing, 1.0, 1.0));
+                        out.models.push((i, model.pose(age as f32, place)));
+                    }
+                    Part::Particle(pid) => {
+                        let Some(bank) = lib.bank.as_ref().filter(|b| b.holds(pid)) else {
+                            continue;
+                        };
+                        let mut sys = System::new(bank, seed ^ u64::from(pid));
+                        let orient = Mat3::from_diagonal(Vec3::new(facing, 1.0, 1.0));
+                        if sys.spawn(pid, pos, orient).is_none() {
+                            continue;
+                        }
+                        for _ in 0..=age {
+                            sys.step();
+                            if sys.is_empty() {
+                                break;
+                            }
+                        }
+                        out.particles.extend(sys.particles);
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// The effects shown on `frame`.
+pub fn pose(lib: &EffectLibrary, fighters: &[Fighter], game: &GameFrames, frame: Frame) -> Shown {
+    let mut shown = Shown::default();
+    script_effects(lib, fighters, game, frame, &mut shown);
+    shown.models.extend(deaths(lib, game, frame));
+    shown
+}
+
+/// The blast-zone explosions shown on `frame`.
+fn deaths(lib: &EffectLibrary, game: &GameFrames, frame: Frame) -> Vec<(usize, PosedEffect)> {
     let mut out = Vec::new();
     if let Some(blast) = lib.models.get(&DEATH_BLAST_MODEL) {
         let within = blast.model.frames.ceil() as i32;
@@ -170,9 +310,9 @@ mod tests {
             .expect("fixture reads")
             .game;
         // P1 enters DeadRight on 2055
-        assert!(pose(&lib, &game, 2054).is_empty());
-        assert_eq!(pose(&lib, &game, 2055).len(), 1);
-        assert_eq!(pose(&lib, &game, 2100).len(), 1);
-        assert!(pose(&lib, &game, 2200).is_empty());
+        assert!(deaths(&lib, &game, 2054).is_empty());
+        assert_eq!(deaths(&lib, &game, 2055).len(), 1);
+        assert_eq!(deaths(&lib, &game, 2100).len(), 1);
+        assert!(deaths(&lib, &game, 2200).is_empty());
     }
 }

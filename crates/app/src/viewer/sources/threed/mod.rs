@@ -21,11 +21,16 @@ use glam::Vec3;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use svr_core::Frame;
-use svr_render3d::camera::{Bounds, Camera, follow};
+use svr_render3d::camera::{Bounds, Camera, FollowTuning, StageView, follow_smooth};
 use svr_render3d::iso::GameFiles;
 use svr_render3d::stage::{Rect2, StageFile, stage_file};
 use svr_render3d::stage_scene::{FIRST_FRAME, StageEvents, StagePose, StageScene, later_phase_parts};
 use svr_render3d_gl::{Frame as GlFrame, StageRenderer};
+
+/// How many frames before the one shown the follow camera starts from (enough for it to settle).
+const FOLLOW_FRAMES: usize = 300;
+/// How far past the stage's camera limits a fighter still counts for the follow camera.
+const FOLLOW_PAST_LIMITS: f32 = 20.0;
 
 /// What the background thread loads: the stage's meshes and every character's assets.
 pub struct Scene {
@@ -35,6 +40,8 @@ pub struct Scene {
     bounds: Bounds,
     /// The stage's camera limits (the camera doesn't look past them), if the file has them.
     limits: Option<Rect2>,
+    /// The stage's camera settings (field of view, how it turns).
+    view: StageView,
     /// Every character model (see [`fighters`]).
     fighters: Vec<fighters::Fighter>,
     /// The models of the replay's items and projectiles (see `items`).
@@ -51,6 +58,7 @@ pub fn load(iso: &Path, stage: u16, cast: &Cast) -> Result<Scene, String> {
     let name = stage_file(stage).ok_or("this stage isn't drawn in 3D yet (only the six legal stages are)")?;
     let file = StageFile::load(&mut files, name).map_err(|e| e.to_string())?;
     let limits = file.camera_limits();
+    let view = file.camera_view().unwrap_or_default();
     let stage = if stage == 3 {
         stadium_scene(&mut files, file)?
     } else {
@@ -71,6 +79,7 @@ pub fn load(iso: &Path, stage: u16, cast: &Cast) -> Result<Scene, String> {
         stage_start,
         bounds,
         limits,
+        view,
         fighters,
         items: Default::default(),
         effects: Default::default(),
@@ -102,6 +111,7 @@ struct Gpu {
     fighters: Option<fighters::FighterGpu>,
     items: items::ItemGpu,
     effects: effects::EffectGpu,
+    particles: Option<svr_render3d_gl::ParticleRenderer>,
     failed: Option<String>,
 }
 
@@ -122,6 +132,8 @@ pub struct ThreeDSource {
     item_pending: items::Pending,
     effect_pending: effects::Pending,
     effects_shown: Option<Frame>,
+    /// The particles of the frame shown (drawn as sprites for the camera of each paint).
+    particles: Vec<svr_render3d::particles::sim::Particle>,
     /// The side panel's "Items and projectiles" switch, and the frame and switch the items were
     /// last posed for.
     show_items: bool,
@@ -146,6 +158,7 @@ impl Drop for ThreeDSource {
             );
             let items = old.items.take_renderers();
             let effects = old.effects.take_renderers();
+            cleanup::bury_particles(old.particles.take());
             let fighters = old
                 .fighters
                 .into_iter()
@@ -188,6 +201,7 @@ impl ThreeDSource {
             item_pending: Arc::default(),
             effect_pending: Arc::default(),
             effects_shown: None,
+            particles: Vec::new(),
             show_items: true,
             items_shown: None,
             yaw: 0.0,
@@ -285,14 +299,16 @@ impl ThreeDSource {
         }
         if self.effects_shown != Some(frame) {
             self.effects_shown = Some(frame);
-            let posed = effects::pose(&scene.effects, game, frame);
+            let shown = effects::pose(&scene.effects, &scene.fighters, game, frame);
+            self.particles = shown.particles;
             if let Ok(mut p) = self.effect_pending.lock() {
-                *p = Some(posed);
+                *p = Some(shown.models);
             }
         }
-        // the fighters' last few positions, kept inside the stage's camera limits (a fighter far
-        // off-stage doesn't pull the camera away), else the camera limits themselves
-        let window: Vec<Vec<[f32; 2]>> = (i.saturating_sub(19)..=i)
+        // the fighters' positions over the last frames, kept inside the stage's camera limits; a
+        // fighter well past them (flying to a blast zone) is left out, as the game's camera does,
+        // so a KO doesn't pull the camera away. Else the camera limits themselves.
+        let window: Vec<Vec<[f32; 2]>> = (i.saturating_sub(FOLLOW_FRAMES)..=i)
             .map(|k| {
                 game.players
                     .iter()
@@ -300,19 +316,34 @@ impl ThreeDSource {
                     // not dead or respawning (action states 0-10, as the 2D follow camera)
                     .filter(|s| s.state > 10)
                     .map(|s| [s.x, s.y])
-                    .map(|p| scene.limits.map_or(p, |l| l.clamp(p)))
+                    .filter_map(|p| match scene.limits {
+                        Some(l) => {
+                            let c = l.clamp(p);
+                            let past = (c[0] - p[0]).abs().max((c[1] - p[1]).abs());
+                            (past <= FOLLOW_PAST_LIMITS).then_some(c)
+                        }
+                        None => Some(p),
+                    })
                     .collect()
             })
             .collect();
         let rest = scene.limits.map_or(scene.bounds, |l| l.bounds(40.0));
-        let focus = follow(window.iter().map(Vec::as_slice)).unwrap_or(rest);
+        let tuning = FollowTuning::default();
+        let focus = follow_smooth(window.iter().map(Vec::as_slice), &tuning).unwrap_or(rest);
         let aspect = rect.width() / rect.height().max(1.0);
-        let mut camera = Camera::framing(&focus, &scene.bounds, aspect);
-        camera.yaw = self.yaw;
+        let center = scene
+            .limits
+            .map_or(Vec3::ZERO, |l| l.bounds(0.0).center() * Vec3::new(1.0, 0.0, 0.0));
+        let mut camera = Camera::following(&focus, center, &scene.view, &tuning, &scene.bounds, aspect);
+        camera.yaw += self.yaw;
         camera.pitch += self.pitch;
         camera.zoom(self.zoom);
         camera.fit_planes(&scene.bounds);
         let view_proj = camera.view_projection(aspect);
+        let sprites = match &scene.effects.bank {
+            Some(bank) => svr_render3d::particles::sprites(&self.particles, bank, camera.view(), view_proj),
+            None => Vec::new(),
+        };
 
         let (gpu, pending) = (self.gpu.clone(), self.pending.clone());
         let item_pending = self.item_pending.clone();
@@ -356,6 +387,9 @@ impl ThreeDSource {
             }
             let new = effect_pending.lock().ok().and_then(|mut p| p.take());
             g.effects.paint(gl, &scene.effects, new, &f);
+            if let Some(p) = &g.particles {
+                p.paint(gl, &f, &sprites);
+            }
         });
         ui.painter().add(egui::PaintCallback {
             rect,
@@ -376,6 +410,13 @@ fn upload(gl: &eframe::glow::Context, g: &mut Gpu, scene: &Scene) {
         }
         g.stage = Some(stage);
         g.fighters = Some(fighters::FighterGpu::new(gl, &scene.fighters)?);
+        if let Some(bank) = &scene.effects.bank {
+            // (no particles is not a reason to show no 3D view)
+            match svr_render3d_gl::ParticleRenderer::new(gl, &bank.images) {
+                Ok(p) => g.particles = Some(p),
+                Err(e) => eprintln!("3D view: can't draw particles: {e}"),
+            }
+        }
         Ok(())
     })();
     if let Err(e) = made {

@@ -13,7 +13,10 @@
 
 #![deny(unsafe_op_in_unsafe_fn)]
 
+mod particles;
 mod shader;
+
+pub use particles::ParticleRenderer;
 
 use glam::{Mat3, Mat4, Vec3, Vec4};
 use glow::HasContext;
@@ -668,15 +671,17 @@ fn upload(gl: &glow::Context, m: &WorldMesh) -> Result<Option<GpuMesh>, String> 
 }
 
 fn compile(gl: &glow::Context) -> Result<glow::Program, String> {
+    compile_program(gl, shader::VERTEX, shader::FRAGMENT)
+}
+
+/// Compile and link a vertex and a fragment shader (the GLSL header is added here).
+fn compile_program(gl: &glow::Context, vertex: &str, fragment: &str) -> Result<glow::Program, String> {
     let header = shader_header(gl);
     // SAFETY: shaders and the program are created, used and (on failure) deleted on `gl` here.
     unsafe {
         let program = gl.create_program()?;
         let mut shaders = Vec::new();
-        for (kind, src) in [
-            (glow::VERTEX_SHADER, shader::VERTEX),
-            (glow::FRAGMENT_SHADER, shader::FRAGMENT),
-        ] {
+        for (kind, src) in [(glow::VERTEX_SHADER, vertex), (glow::FRAGMENT_SHADER, fragment)] {
             let s = gl.create_shader(kind)?;
             gl.shader_source(s, &format!("{header}{src}"));
             gl.compile_shader(s);

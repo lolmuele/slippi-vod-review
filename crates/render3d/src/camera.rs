@@ -106,19 +106,9 @@ impl Bounds {
 pub fn follow<'a>(frames: impl IntoIterator<Item = &'a [[f32; 2]]>) -> Option<Bounds> {
     let (mut sum_min, mut sum_max, mut n) = (Vec3::ZERO, Vec3::ZERO, 0.0f32);
     for f in frames {
-        let pts = f.iter().filter(|p| p[0].is_finite() && p[1].is_finite());
-        let (mut lo, mut hi) = (Vec3::splat(f32::INFINITY), Vec3::splat(f32::NEG_INFINITY));
-        for p in pts {
-            lo = lo.min(Vec3::new(p[0], p[1], 0.0));
-            hi = hi.max(Vec3::new(p[0], p[1], 0.0));
-        }
-        if !lo.is_finite() {
+        let Some((c, half)) = frame_box(f, FOLLOW_MIN, FOLLOW_MARGIN) else {
             continue;
-        }
-        // fighters stand on their position: the box reaches up from it
-        let (lo, hi) = (lo - FOLLOW_MARGIN, hi + FOLLOW_MARGIN + Vec3::new(0.0, 10.0, 0.0));
-        let c = (lo + hi) * 0.5;
-        let half = ((hi - lo) * 0.5).max(FOLLOW_MIN * 0.5);
+        };
         sum_min += c - half;
         sum_max += c + half;
         n += 1.0;
@@ -129,10 +119,113 @@ pub fn follow<'a>(frames: impl IntoIterator<Item = &'a [[f32; 2]]>) -> Option<Bo
     })
 }
 
+/// One frame's box around the fighters (`[x, y]`): its middle and half size, at least `min` big,
+/// `margin` around them. Fighters stand on their position, so the box reaches up from it.
+fn frame_box(f: &[[f32; 2]], min: Vec3, margin: Vec3) -> Option<(Vec3, Vec3)> {
+    let (mut lo, mut hi) = (Vec3::splat(f32::INFINITY), Vec3::splat(f32::NEG_INFINITY));
+    for p in f.iter().filter(|p| p[0].is_finite() && p[1].is_finite()) {
+        lo = lo.min(Vec3::new(p[0], p[1], 0.0));
+        hi = hi.max(Vec3::new(p[0], p[1], 0.0));
+    }
+    if !lo.is_finite() {
+        return None;
+    }
+    let (lo, hi) = (lo - margin, hi + margin + Vec3::new(0.0, 10.0, 0.0));
+    Some(((lo + hi) * 0.5, ((hi - lo) * 0.5).max(min * 0.5)))
+}
+
 /// The smallest box [`follow`] frames (tuned so that close fighters look about as big as in the
 /// game in Dolphin, 6.6 stage polish), and the margin around the fighters (world units).
 pub const FOLLOW_MIN: Vec3 = Vec3::new(112.0, 64.0, 20.0);
 pub const FOLLOW_MARGIN: Vec3 = Vec3::new(12.0, 8.0, 10.0);
+
+/// A stage's camera settings, from its `grGroundParam` (field names from HSDLib's
+/// `SBM_GroundParam`, MIT).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct StageView {
+    /// Vertical field of view (degrees).
+    pub fov: f32,
+    /// How far the camera turns sideways as what it looks at moves away from the stage's middle
+    /// (`HorizontalRotation`). The file's `VerticalRotation` isn't used: on Dream Land (0.15)
+    /// the game's camera doesn't tilt any more than on Final Destination (0.05).
+    pub hrot: f32,
+}
+
+impl Default for StageView {
+    fn default() -> Self {
+        StageView { fov: 30.0, hrot: 0.1 }
+    }
+}
+
+impl StageView {
+    /// The field of view in radians, kept to a sane range.
+    pub fn fov_y(&self) -> f32 {
+        let fov = if self.fov.is_finite() { self.fov } else { 30.0 };
+        fov.clamp(10.0, 60.0).to_radians()
+    }
+}
+
+/// The game-like follow camera's settings, fitted by eye to Dolphin's frames (6.7 part 3; the
+/// game's camera code is game logic and not ported).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct FollowTuning {
+    /// How far the camera looks down with the fighters on the stage's floor (radians).
+    pub pitch: f32,
+    /// Turn about y per world unit the target is from the stage's middle, times the stage's
+    /// `hrot`; and less look-down per world unit the target is above the floor (radians).
+    pub turn_x: f32,
+    pub turn_y: f32,
+    /// The share of the way to each frame's box the camera moves a frame: panning, zooming
+    /// out, zooming in.
+    pub pan: f32,
+    pub zoom_out: f32,
+    pub zoom_in: f32,
+    /// The smallest box it frames, and the margin around the fighters (world units).
+    pub min: Vec3,
+    pub margin: Vec3,
+}
+
+impl Default for FollowTuning {
+    fn default() -> Self {
+        FollowTuning {
+            pitch: 0.27,
+            turn_x: 0.05,
+            turn_y: 0.005,
+            pan: 0.12,
+            zoom_out: 0.25,
+            zoom_in: 0.015,
+            min: Vec3::new(115.0, 82.0, 20.0),
+            margin: Vec3::new(15.0, 10.0, 10.0),
+        }
+    }
+}
+
+/// What the game-like follow camera looks at, after the frames given (oldest first; the caller
+/// passes enough of them, ~2 s, for the result to settle, so it stays a pure function of the
+/// frame): it starts at the first frame's box around the fighters and moves a share of the way
+/// toward each later one, zooming out faster than in. `None` when no frame has a fighter.
+pub fn follow_smooth<'a>(
+    frames: impl IntoIterator<Item = &'a [[f32; 2]]>,
+    t: &FollowTuning,
+) -> Option<Bounds> {
+    let mut state: Option<(Vec3, Vec3)> = None;
+    for f in frames {
+        let Some((c, half)) = frame_box(f, t.min, t.margin) else {
+            continue;
+        };
+        state = Some(match state {
+            None => (c, half),
+            Some((sc, sh)) => {
+                let rate = Vec3::select(half.cmpgt(sh), Vec3::splat(t.zoom_out), Vec3::splat(t.zoom_in));
+                (sc + (c - sc) * t.pan, sh + (half - sh) * rate)
+            }
+        });
+    }
+    state.map(|(c, h)| Bounds {
+        min: c - h,
+        max: c + h,
+    })
+}
 
 /// A camera turning around a target. Melee's world is y up, and its stages face +z.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -171,6 +264,43 @@ impl Camera {
             pitch: Self::PITCH,
             distance: fit.max(1.0),
             fov_y: Self::FOV_Y,
+            near: 1.0,
+            far: 1000.0,
+        };
+        c.fit_planes(scene);
+        c
+    }
+
+    /// The game-like camera: it shows `focus` with the stage's field of view, looking down a
+    /// little, turned toward the stage's middle the farther `focus` is from it (`center`).
+    pub fn following(
+        focus: &Bounds,
+        center: Vec3,
+        view: &StageView,
+        t: &FollowTuning,
+        scene: &Bounds,
+        aspect: f32,
+    ) -> Camera {
+        let aspect = if aspect.is_finite() && aspect > 0.0 {
+            aspect
+        } else {
+            1.0
+        };
+        let fov_y = view.fov_y();
+        let target = focus.center();
+        let off = target - center;
+        let finite = |v: f32| if v.is_finite() { v } else { 0.0 };
+        let yaw = (-off.x * finite(view.hrot) * t.turn_x).clamp(-0.6, 0.6);
+        let pitch = (t.pitch - off.y * t.turn_y).clamp(0.05, 0.6);
+        let half = focus.size() * 0.5;
+        let tan = (fov_y * 0.5).tan();
+        let fit = (half.y / tan).max(half.x / (tan * aspect)) + half.z;
+        let mut c = Camera {
+            target,
+            yaw,
+            pitch,
+            distance: fit.max(1.0),
+            fov_y,
             near: 1.0,
             far: 1000.0,
         };
@@ -367,5 +497,66 @@ mod tests {
         let b = [[40.0, 0.0]];
         let avg = follow([&a[..], &b[..]]).unwrap();
         assert!((avg.center().x - 20.0).abs() < 1e-4);
+    }
+
+    #[test]
+    fn smooth_follow_zooms_out_fast_and_in_slowly() {
+        let t = FollowTuning::default();
+        assert_eq!(follow_smooth([&[][..]], &t), None);
+        let near = [[0.0, 0.0], [10.0, 0.0]];
+        let far = [[-100.0, 0.0], [100.0, 0.0]];
+        // close together: the smallest box, around them
+        let b = follow_smooth([&near[..]], &t).unwrap();
+        assert!((b.size().x - t.min.x).abs() < 1e-3 && (b.center().x - 5.0).abs() < 1e-3);
+        // they move apart: after a few frames the box has grown most of the way...
+        let frames: Vec<&[[f32; 2]]> = std::iter::once(&near[..]).chain([&far[..]; 10]).collect();
+        let out = follow_smooth(frames.iter().copied(), &t).unwrap().size().x;
+        assert!(out > 200.0, "{out}");
+        // ...but coming back together it shrinks back slower
+        let frames: Vec<&[[f32; 2]]> = std::iter::once(&far[..]).chain([&near[..]; 10]).collect();
+        let back = follow_smooth(frames.iter().copied(), &t).unwrap().size().x;
+        assert!(back > 180.0, "{back}");
+        // and it settles
+        let frames: Vec<&[[f32; 2]]> = std::iter::once(&far[..]).chain([&near[..]; 600]).collect();
+        let settled = follow_smooth(frames.iter().copied(), &t).unwrap();
+        assert!((settled.size().x - t.min.x).abs() < 1.0, "{settled:?}");
+    }
+
+    #[test]
+    fn following_turns_toward_the_middle_and_shows_the_box() {
+        let t = FollowTuning::default();
+        let view = StageView::default();
+        let scene = Bounds {
+            min: Vec3::splat(-500.0),
+            max: Vec3::splat(500.0),
+        };
+        let at = |x: f32| Bounds {
+            min: Vec3::new(x - 60.0, -10.0, -10.0),
+            max: Vec3::new(x + 60.0, 70.0, 10.0),
+        };
+        let left = Camera::following(&at(-60.0), Vec3::ZERO, &view, &t, &scene, 4.0 / 3.0);
+        let right = Camera::following(&at(60.0), Vec3::ZERO, &view, &t, &scene, 4.0 / 3.0);
+        let mid = Camera::following(&at(0.0), Vec3::ZERO, &view, &t, &scene, 4.0 / 3.0);
+        // left of the middle the eye is pulled toward it, and the other way round
+        assert!(left.eye().x > left.target.x && right.eye().x < right.target.x);
+        assert!(mid.yaw.abs() < 1e-6 && mid.pitch > 0.0);
+        assert!((mid.fov_y - 30f32.to_radians()).abs() < 1e-6);
+        for c in [left, right, mid] {
+            let vp = c.view_projection(4.0 / 3.0);
+            let b = at(c.target.x);
+            for x in [b.min.x, b.max.x] {
+                for y in [b.min.y, b.max.y] {
+                    let p = vp.project_point3(Vec3::new(x, y, 0.0));
+                    assert!(p.x.abs() <= 1.05 && p.y.abs() <= 1.05, "{p}");
+                }
+            }
+        }
+        // a broken field of view falls back to a sane one
+        let odd = StageView {
+            fov: f32::NAN,
+            hrot: f32::INFINITY,
+        };
+        let c = Camera::following(&at(0.0), Vec3::ZERO, &odd, &t, &scene, 1.0);
+        assert!(c.fov_y.is_finite() && c.pitch.is_finite() && c.eye().is_finite());
     }
 }

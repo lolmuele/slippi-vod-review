@@ -193,6 +193,16 @@ impl StageFile {
         self.rect(point::CAMERA_TOP_LEFT, point::CAMERA_BOTTOM_RIGHT)
     }
 
+    /// The camera settings in `grGroundParam` (`None` without one or with an unreadable one).
+    pub fn camera_view(&self) -> Option<crate::camera::StageView> {
+        let a = &self.archive;
+        let g = a.public("grGroundParam")?;
+        Some(crate::camera::StageView {
+            fov: f32::from(a.i16(g + 0x08).ok()?),
+            hrot: a.f32(g + 0x1c).ok()?,
+        })
+    }
+
     /// The blast zones, if the file has them.
     pub fn blast_zones(&self) -> Option<Rect2> {
         self.rect(point::BLAST_TOP_LEFT, point::BLAST_BOTTOM_RIGHT)

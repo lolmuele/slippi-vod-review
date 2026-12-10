@@ -30,6 +30,8 @@ pub mod status;
 pub mod animjoint;
 pub mod effects;
 pub mod item;
+pub mod particles;
+pub mod script;
 pub mod still;
 pub mod thrown;
 

@@ -5,6 +5,7 @@
 //! flags. Which effect model a moment shows was found by watching the game in Dolphin next to
 //! the effect file's models (see plan.md's decision log, 6.6 effects).
 
+use crate::script::{Event, Script};
 use glam::{Mat4, Vec3};
 
 /// `EfCoData.dat`'s model of the blast-zone explosion: its shape (the column with the green
@@ -117,6 +118,47 @@ pub fn last_death(at: impl Fn(i32) -> Option<FighterFrame>, frame: i32, within: 
     None
 }
 
+/// One fighter frame as the action scripts see it: the action state and its age (the replay's
+/// action state frame counter, which is the script's clock).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct StateFrame {
+    pub state: u16,
+    pub age: f32,
+}
+
+/// The script events that ran on frames `from..=to`, with the frame each ran on. `at(f)` gives
+/// the fighter on frame `f` (`None`: not in the game), `script(state)` the state's script. On the
+/// frame a state starts, its events up to its age run; after that, those past the last frame's
+/// age (none while the age stands still, as in hitlag).
+pub fn script_events<'s>(
+    at: impl Fn(i32) -> Option<StateFrame>,
+    script: impl Fn(u16) -> Option<&'s Script>,
+    from: i32,
+    to: i32,
+) -> Vec<(i32, Event)> {
+    let mut out = Vec::new();
+    for f in from..=to {
+        let Some(now) = at(f) else { continue };
+        let Some(sc) = script(now.state) else {
+            continue;
+        };
+        let before = at(f - 1)
+            .filter(|b| b.state == now.state && b.age <= now.age)
+            .map(|b| b.age);
+        for e in sc.between(before, now.age) {
+            out.push((f, e));
+        }
+    }
+    out
+}
+
+/// The first frame after `from` (up to `to`) on which the fighter is no longer in the action
+/// state it was in on `from` (`None`: still in it on `to`).
+pub fn state_left(at: impl Fn(i32) -> Option<StateFrame>, from: i32, to: i32) -> Option<i32> {
+    let start = at(from)?.state;
+    (from + 1..=to).find(|&f| at(f).is_none_or(|s| s.state != start))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -169,5 +211,36 @@ mod tests {
         assert_eq!((d.frame, d.kind, d.x), (5, DeathKind::Right, 250.0));
         assert_eq!(last_death(at, 7, 1), None);
         assert_eq!(last_death(at, 5, 0).map(|d| d.frame), Some(5));
+    }
+
+    #[test]
+    fn script_events_run_once_by_the_state_age() {
+        let gfx = |id| Event::SoundGfx { id };
+        let sc = Script {
+            events: vec![(0.0, gfx(1)), (4.0, gfx(2))],
+            repeat: None,
+        };
+        // state 20 from frame 10 (age 1, 2, ... with a hitlag stop at 12-13), state 14 from 20
+        let at = |f: i32| match f {
+            10..=11 => Some(StateFrame {
+                state: 20,
+                age: (f - 9) as f32,
+            }),
+            12..=13 => Some(StateFrame { state: 20, age: 2.0 }),
+            14..=19 => Some(StateFrame {
+                state: 20,
+                age: (f - 11) as f32,
+            }),
+            20..=30 => Some(StateFrame {
+                state: 14,
+                age: (f - 20) as f32,
+            }),
+            _ => None,
+        };
+        let s = |st: u16| (st == 20).then_some(&sc);
+        let ev = script_events(at, s, 0, 30);
+        assert_eq!(ev, vec![(10, gfx(1)), (15, gfx(2))]);
+        assert_eq!(state_left(at, 10, 30), Some(20));
+        assert_eq!(state_left(at, 20, 30), None);
     }
 }

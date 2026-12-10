@@ -56,6 +56,15 @@ SBM_EffectModel describe it, its models with the joint and material animation re
 Which model the game shows when, where and how it turns were found by watching the game in
 Dolphin next to the replay's action states (the public Slippi spec and libmelee's Action list
 name them). Nothing of melee-3d-viewer's effect code (effects3d.ts, fx/, hitlag.ts) is used.
+Particles (src/particles/, gl/src/particles.rs): the particle and texture banks are read as
+HSDLib's HSD_ParticleGroup / HSD_TEXGraphicBank describe them, and the generators, particles,
+their command lists and how they are drawn are ported from HSDLib's viewer (ParticleGenerator.cs,
+Particle.cs, ParticleSystem.cs, ps.frag); HSDLib's comments there name game functions, so the
+behaviour is possibly decompilation-informed through HSDLib. Fighter action scripts
+(src/script.rs): the command sizes and the fields of the graphic-effect, sword-trail and colour
+commands are HSDLib's subaction descriptions (HSDRawViewer's script command list). The stage
+camera settings (src/camera.rs StageView) are SBM_GroundParam's; the follow camera itself is our
+own, fitted to frames of the game in Dolphin.
 
 Thrown fighters (src/thrown.rs): PlCo.dat's per-fighter named-part tables and the parts a model
 leaves out are read as HSDLib describes them (SBM_BoneLookupTable, BoneTables,
