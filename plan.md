@@ -64,7 +64,7 @@ It is written so that independent agents can each pick up one step, finish it, a
 | 2.4 | Keybinding system | 2.1 | done |
 | 2.5 | Timeline (scrubber, zoom, tracks framework) | 2.1 | done |
 | 2.6 | Multiple viewer tabs | 2.3 | done |
-| 2.7 | Open replays and sessions by dragging them onto the window | 2.6, 4.1 | in progress |
+| 2.7 | Open replays and sessions by dragging them onto the window | 2.6, 4.1 | done |
 | 3.1 | Drawing layer (tools, undo) | 2.3 | done |
 | 3.2 | Annotation layers + show/hide | 3.1 | done |
 | 3.3 | Markers (create, edit, jump) | 2.5 | done |
@@ -629,16 +629,16 @@ Goal: at frame N of a replay, hand control of port X to a real controller with t
 - **Touches:** `crates/app/src/app/` (a small `drop` module: sort the dropped paths, the overlay), `crates/app/src/main.rs`
   (hook it into the frame, next to the keyboard commands)
 - **Do:**
-  - [ ] Dropping one or more `.slp` files anywhere on the window opens each in a viewer tab, through the same path as
+  - [x] Dropping one or more `.slp` files anywhere on the window opens each in a viewer tab, through the same path as
         the library's Open (`OpenTabs::open`: a replay that is already open shows its tab instead of a second one);
         the last one dropped is the tab shown. Works whichever tab is active (the library or a viewer).
-  - [ ] Dropping a session file (`.svrsession`) opens it like "Open session…" (the same unsaved-changes question
+  - [x] Dropping a session file (`.svrsession`) opens it like "Open session…" (the same unsaved-changes question
         first). A session dropped together with replays: open the session, then the replays as new tabs.
-  - [ ] Dropping a folder offers "Add as a replay folder" (1.1's list) instead of opening every replay inside it.
-  - [ ] While files are dragged over the window, a dimmed overlay says what a drop will do ("Drop to open 3 replays",
+  - [x] Dropping a folder offers "Add as a replay folder" (1.1's list) instead of opening every replay inside it.
+  - [x] While files are dragged over the window, a dimmed overlay says what a drop will do ("Drop to open 3 replays",
         "Drop to open the session"). Where the platform doesn't name the files until the drop (some Wayland
         compositors), it just says "Drop replays or a session to open them".
-  - [ ] Anything else that was dropped (other file types, files that no longer exist) is named in one message, not
+  - [x] Anything else that was dropped (other file types, files that no longer exist) is named in one message, not
         ignored silently. An unreadable `.slp` opens a tab with the usual error, like any other broken replay.
 - **Notes:** egui gives the files in `RawInput::hovered_files` / `dropped_files` (paths from winit on Windows, X11
   and Wayland); match extensions without regard to case (`.SLP` on Windows). Nothing is read on the UI thread: tabs
@@ -2172,3 +2172,18 @@ _(Append here: gotchas, deviations from the plan, things the next agent must kno
     the editor; typing "stock" in Find left the 5 stock events (the typed letters didn't trigger shortcuts); with
     "pause" ticked, "Create markers for these 5" made 5 pausing markers on the Markers row.
   - Not done: right-clicking an event on the timeline itself (the timeline has no context menus yet).
+- **2026-12-10 · 2.7** — Drag and drop to open.
+  - `app/file_drop.rs`: `named` (by extension, any case), `sort` (pure: replays in drop order without repeats, the
+    first session, folders, and what's skipped: not found, unknown, a second session), `hover_text` (the overlay) and
+    `FileDrop::update`, called from `SvrApp::ui` after the shortcut keys. Which paths are folders / still exist is
+    asked on a thread (`background`), so a drop's tabs open a frame or two after it.
+  - Folders and skipped files are listed in one "Dropped files" window; each folder has "Add as a replay folder"
+    (or "Already listed" when a replay folder covers it). Adding goes through `Settings::add_replay_dir` like the
+    Replay folders window.
+  - Outside the Touches: `session/manager.rs` gained `Sessions::open_then(path, replays)` (`After::Open` now carries
+    the replays): the replays open after the session's reply, also when the session can't be read, not when the
+    unsaved-changes question is cancelled. Test: `session::tests::a_session_dropped_with_replays_opens_them_after_its_tabs`.
+  - Checked in the real app on X11 (Xvfb, a GTK drag source driven by xdotool): the overlay read "Drop to open 2
+    replays" and "Drop to open the session and 1 replay"; both drops opened their tabs (the last one shown), and a
+    folder and a `.txt` dropped with the replays were listed. Not checked: Windows Explorer and Wayland (no way to
+    drive them here); egui-winit fills `hovered_files` / `dropped_files` the same way on both.

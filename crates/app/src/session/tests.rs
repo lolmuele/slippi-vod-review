@@ -605,3 +605,54 @@ fn moved_replays_and_session_folders_dont_break_a_session() {
     );
     assert!(h.sessions.unsaved(&h.tabs), "until saved");
 }
+
+#[test]
+fn a_session_dropped_with_replays_opens_them_after_its_tabs() {
+    let t = tempfile::tempdir().unwrap();
+    let file = t.path().join("lesson.svrsession");
+    session::write(&file, &prepared()).unwrap();
+    let mut h = Harness::new(t.path());
+    let ctx = h.ctx.clone();
+    h.tabs.open(&ctx, fixture("ko-fd-puff-falcon-v3.20.slp"), None);
+    h.loaded(1);
+    h.command(CommandId::AddMarker);
+    let dropped = vec![
+        fixture("lras-fod-fox-puff-v3.19.0.slp"),
+        fixture("doubles-lras-v3.19.1.slp"),
+    ];
+
+    // Unsaved changes: asked first; Cancel opens nothing.
+    h.sessions
+        .open_then(&ctx, &mut h.tabs, file.clone(), dropped.clone());
+    h.frame();
+    assert!(h.sessions.asking());
+    h.click_stored(ask_id().with(2));
+    assert!(!h.sessions.asking());
+    for _ in 0..10 {
+        h.frame();
+    }
+    assert_eq!(h.tabs.len(), 1, "cancelled: nothing opened");
+
+    // Don't save: the session's two tabs, then the dropped replays, the last one shown.
+    h.sessions
+        .open_then(&ctx, &mut h.tabs, file.clone(), dropped.clone());
+    h.frame();
+    h.click_stored(ask_id().with(1));
+    h.loaded(4);
+    assert_eq!(h.sessions.path(), Some(file.as_path()));
+    let shown = h.tabs.active_tab().unwrap().path().to_path_buf();
+    assert_eq!(shown, dropped[1]);
+    assert_eq!(h.tabs.get(2).unwrap().path(), dropped[0]);
+
+    // A session that can't be read still opens the replays dropped with it.
+    let mut h = Harness::new(t.path());
+    let ctx = h.ctx.clone();
+    h.sessions.open_then(
+        &ctx,
+        &mut h.tabs,
+        t.path().join("gone.svrsession"),
+        dropped[..1].to_vec(),
+    );
+    h.loaded(1);
+    assert_eq!(h.tabs.get(0).unwrap().path(), dropped[0]);
+}

@@ -42,7 +42,11 @@ const MESSAGE_FOR: Duration = Duration::from_secs(6);
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum After {
     Quit,
-    Open(PathBuf),
+    /// Open the session at `path`, then the replays in `then` as new tabs (a drop, 2.7).
+    Open {
+        path: PathBuf,
+        then: Vec<PathBuf>,
+    },
     New,
 }
 
@@ -104,6 +108,8 @@ pub struct Sessions {
     picker: Option<(Pick, Receiver<Option<PathBuf>>)>,
     /// The unsaved-changes prompt is open; what to do after it.
     ask: Option<After>,
+    /// Replays to open once the session being loaded is open (or couldn't be read).
+    then_open: Vec<PathBuf>,
     /// A recovery file found at start, waiting for the user's answer. It isn't overwritten
     /// (or deleted) until then. With what checking its replays found.
     recovery: Option<(Recovery, Check)>,
@@ -152,6 +158,7 @@ impl Sessions {
             saving: Vec::new(),
             picker: None,
             ask: None,
+            then_open: Vec::new(),
             recovery: None,
             unfound: Vec::new(),
             show_missing: false,
@@ -310,9 +317,11 @@ impl Sessions {
                 }
                 self.say(text, false);
                 self.set_unfound(check.unfound);
+                self.open_waiting(ctx, tabs);
             }
             Reply::LoadFailed { path, error } => {
                 self.say(format!("Couldn't open {}: {error}", path.display()), true);
+                self.open_waiting(ctx, tabs);
             }
             Reply::Recovery { recovery, check } => {
                 if recovery.session.tabs.is_empty() {
@@ -365,7 +374,14 @@ impl Sessions {
         match pick {
             Pick::SaveAs { after } => self.save_to(tabs, session::with_extension(path), after),
             Pick::SaveTab(uuid) => self.save_tab_to(tabs, uuid, session::with_extension(path)),
-            Pick::Open => self.request(ctx, tabs, After::Open(path)),
+            Pick::Open => self.request(
+                ctx,
+                tabs,
+                After::Open {
+                    path,
+                    then: Vec::new(),
+                },
+            ),
             Pick::Locate(uuid) => self.locate_as(uuid, path),
         }
     }
@@ -463,7 +479,10 @@ impl Sessions {
                 self.allow_close = true;
                 ctx.send_viewport_cmd(egui::ViewportCommand::Close);
             }
-            After::Open(path) => self.send(Request::Load(path)),
+            After::Open { path, then } => {
+                self.then_open = then;
+                self.send(Request::Load(path));
+            }
             After::New => {
                 tabs.clear(ctx);
                 self.set_unfound(Vec::new());
@@ -546,7 +565,20 @@ impl Sessions {
 
     /// Open the session at `path` (asking about unsaved changes first).
     pub fn open(&mut self, ctx: &egui::Context, tabs: &mut OpenTabs, path: PathBuf) {
-        self.request(ctx, tabs, After::Open(path));
+        self.open_then(ctx, tabs, path, Vec::new());
+    }
+
+    /// Open the session at `path` like [`Self::open`], then the replays in `then` as new tabs
+    /// (also when the session can't be read; not when the user cancels). The last one is shown.
+    pub fn open_then(&mut self, ctx: &egui::Context, tabs: &mut OpenTabs, path: PathBuf, then: Vec<PathBuf>) {
+        self.request(ctx, tabs, After::Open { path, then });
+    }
+
+    /// Open the replays a session was opened with (`open_then`).
+    fn open_waiting(&mut self, ctx: &egui::Context, tabs: &mut OpenTabs) {
+        for path in std::mem::take(&mut self.then_open) {
+            tabs.open(ctx, path, None);
+        }
     }
 
     /// A session key (Ctrl+S, Ctrl+Shift+S, Ctrl+O). Returns whether `cmd` was one.
@@ -976,7 +1008,7 @@ impl Sessions {
             After::Quit => {
                 "Markers, drawings and tab names that aren't saved will be lost if you quit without saving."
             }
-            After::Open(_) => "Opening another session closes the open tabs.",
+            After::Open { .. } => "Opening another session closes the open tabs.",
             After::New => "A new session closes the open tabs.",
         };
         let mut answer = None;
