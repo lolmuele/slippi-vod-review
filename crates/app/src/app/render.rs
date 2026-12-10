@@ -1,0 +1,486 @@
+//! HQ renders (6.2): the "Render HQ" button's state and the Renders window (the queue with
+//! progress, cancel and retry, "render all open tabs", and the cache's size with "Clear cache").
+//! The renders themselves run in the Dolphin service (`svr_dolphin::render`).
+
+use eframe::egui;
+use std::path::{Path, PathBuf};
+use svr_core::consts::FIRST_FRAME;
+use svr_core::msg::{DolphinCommand, RenderCacheUsage, RenderInfo, RenderState};
+use svr_core::settings::Settings;
+
+/// The command that renders `replay` with the Dolphin and ISO from the settings.
+pub fn render_command(settings: Option<&Settings>, replay: &Path, hidden: bool) -> DolphinCommand {
+    DolphinCommand::Render {
+        replay: replay.to_path_buf(),
+        dolphin: settings.and_then(|s| s.dolphin_path.clone()),
+        iso: settings.and_then(|s| s.iso_path.clone()),
+        hidden,
+    }
+}
+
+/// How far along a render is, from 0 to 1 (`None`: not started or over). Dumping is most of
+/// the time (real time); encoding takes a few seconds per minute of game.
+pub fn progress(state: &RenderState) -> Option<f32> {
+    const DUMP_SHARE: f32 = 0.9;
+    match state {
+        RenderState::Dumping { frame, last } => {
+            let total = (last - FIRST_FRAME).max(1) as f32;
+            Some(((frame - FIRST_FRAME) as f32 / total).clamp(0.0, 1.0) * DUMP_SHARE)
+        }
+        RenderState::Encoding { done, total } => {
+            Some(DUMP_SHARE + (1.0 - DUMP_SHARE) * (*done as f32 / (*total).max(1) as f32).min(1.0))
+        }
+        _ => None,
+    }
+}
+
+/// A render that hasn't ended yet.
+pub fn in_progress(state: &RenderState) -> bool {
+    matches!(
+        state,
+        RenderState::Queued
+            | RenderState::Starting
+            | RenderState::Dumping { .. }
+            | RenderState::Encoding { .. }
+    )
+}
+
+/// What a render's state is called in the window and on the button.
+pub fn describe(state: &RenderState) -> String {
+    match state {
+        RenderState::Queued => "Waiting".into(),
+        RenderState::Starting => "Starting Dolphin…".into(),
+        RenderState::Dumping { frame, last } => format!(
+            "Dolphin plays the game: {} / {}",
+            svr_core::consts::format_frame_time(*frame),
+            svr_core::consts::format_frame_time(*last)
+        ),
+        RenderState::Encoding { .. } => "Making the video…".into(),
+        RenderState::Done { info, .. } if info.verified => "Done".into(),
+        RenderState::Done { .. } => "Done (the frame check didn't pass: may be off by a few frames)".into(),
+        RenderState::Failed(e) => format!("Failed: {e}"),
+        RenderState::Cancelled => "Cancelled".into(),
+    }
+}
+
+fn megabytes(bytes: u64) -> String {
+    let mb = bytes as f64 / 1_000_000.0;
+    if mb >= 1000.0 {
+        format!("{:.1} GB", mb / 1000.0)
+    } else {
+        format!("{mb:.0} MB")
+    }
+}
+
+/// The ids of the window's buttons (for tests): `.with(("cancel", i))`, `.with(("retry", i))`,
+/// `.with("all")`, `.with("clear")`, `.with("clear-yes")`.
+pub fn renders_id() -> egui::Id {
+    egui::Id::unique("renders")
+}
+
+#[derive(Default)]
+pub struct Renders {
+    pub open: bool,
+    /// Run Dolphin on a virtual display (Linux with Xvfb).
+    pub hidden: bool,
+    /// Renders asked for in this run, in order, with their latest state.
+    jobs: Vec<(PathBuf, RenderState)>,
+    usage: Option<RenderCacheUsage>,
+    /// "Clear cache" was clicked and waits for its confirmation.
+    confirm_clear: bool,
+    was_open: bool,
+}
+
+impl Renders {
+    pub fn on_update(&mut self, replay: PathBuf, state: RenderState) {
+        match self.jobs.iter_mut().find(|(r, _)| *r == replay) {
+            Some((_, s)) => *s = state,
+            None => self.jobs.push((replay, state)),
+        }
+    }
+
+    pub fn on_usage(&mut self, usage: RenderCacheUsage) {
+        self.usage = Some(usage);
+    }
+
+    pub fn state(&self, replay: &Path) -> Option<&RenderState> {
+        self.jobs.iter().find(|(r, _)| r == replay).map(|(_, s)| s)
+    }
+
+    /// The finished video of `replay` (for 6.3), as far as this run knows.
+    #[allow(dead_code)]
+    pub fn video(&self, replay: &Path) -> Option<(&Path, &RenderInfo)> {
+        match self.state(replay)? {
+            RenderState::Done { video, info } => Some((video, info)),
+            _ => None,
+        }
+    }
+
+    pub fn active(&self) -> usize {
+        self.jobs.iter().filter(|(_, s)| in_progress(s)).count()
+    }
+
+    /// Ask for a render of `replay` (shown as waiting until the service answers).
+    pub fn request(&mut self, settings: Option<&Settings>, replay: &Path) -> DolphinCommand {
+        if !self.state(replay).is_some_and(in_progress) {
+            self.on_update(replay.to_path_buf(), RenderState::Queued);
+        }
+        render_command(settings, replay, self.hidden)
+    }
+
+    /// The top bar's button for the shown tab's replay: "Render HQ", its progress, or done.
+    /// Returns a command when a render is asked for.
+    pub fn button(
+        &mut self,
+        ui: &mut egui::Ui,
+        settings: Option<&Settings>,
+        replay: &Path,
+    ) -> Option<DolphinCommand> {
+        let state = self.state(replay).cloned();
+        let (text, hover) = match &state {
+            Some(s) if in_progress(s) => (
+                match progress(s) {
+                    Some(p) => format!("Rendering {:.0} %", p * 100.0),
+                    None => "Rendering…".into(),
+                },
+                describe(s),
+            ),
+            Some(RenderState::Done { .. }) => ("HQ video ready".into(), "Rendered; see Renders".into()),
+            _ => (
+                "Render HQ".into(),
+                "Make a video of this game with Slippi's playback Dolphin (takes as long as the game)".into(),
+            ),
+        };
+        let clicked = ui.button(text).on_hover_text(hover).clicked();
+        match state {
+            None | Some(RenderState::Failed(_) | RenderState::Cancelled) if clicked => {
+                self.open = true;
+                Some(self.request(settings, replay))
+            }
+            _ => {
+                if clicked {
+                    self.open = true;
+                }
+                None
+            }
+        }
+    }
+
+    /// The Renders window. `tabs` are the open tabs' replays (for "Render all open tabs").
+    pub fn show(
+        &mut self,
+        ctx: &egui::Context,
+        settings: Option<&Settings>,
+        tabs: &[PathBuf],
+    ) -> Vec<DolphinCommand> {
+        let mut commands = Vec::new();
+        if self.open && !self.was_open {
+            commands.push(DolphinCommand::RenderCacheUsage);
+        }
+        self.was_open = self.open;
+        if !self.open {
+            return commands;
+        }
+        let mut open = true;
+        egui::Window::new("Renders")
+            .open(&mut open)
+            .collapsible(false)
+            .default_width(560.0)
+            .show(ctx, |ui| self.contents(ui, settings, tabs, &mut commands));
+        self.open = open;
+        commands
+    }
+
+    fn contents(
+        &mut self,
+        ui: &mut egui::Ui,
+        settings: Option<&Settings>,
+        tabs: &[PathBuf],
+        commands: &mut Vec<DolphinCommand>,
+    ) {
+        let id = renders_id();
+        let store = |ui: &egui::Ui, key: egui::Id, r: &egui::Response| {
+            ui.ctx().data_mut(|d| d.insert_temp(key, r.rect))
+        };
+        ui.label(
+            "A render plays the game in Slippi's playback Dolphin and saves it as a video, so it takes as long \
+             as the game. One renders at a time.",
+        );
+        if svr_dolphin::render::display::available() {
+            ui.checkbox(&mut self.hidden, "Hide Dolphin while rendering")
+                .on_hover_text("Dolphin draws on a virtual screen (Xvfb) instead of a window; much slower than real time");
+        }
+        ui.add_space(4.0);
+        let todo: Vec<&PathBuf> = tabs
+            .iter()
+            .filter(|t| !matches!(self.state(t), Some(s) if in_progress(s) || matches!(s, RenderState::Done { .. })))
+            .collect();
+        let b = ui.add_enabled(
+            !todo.is_empty(),
+            egui::Button::new(format!("Render all open tabs ({})", todo.len())),
+        );
+        store(ui, id.with("all"), &b);
+        if b.clicked() {
+            let todo: Vec<PathBuf> = todo.into_iter().cloned().collect();
+            for t in todo {
+                commands.push(self.request(settings, &t));
+            }
+        }
+        ui.separator();
+        if self.jobs.is_empty() {
+            ui.weak("Nothing rendered yet. \"Render HQ\" in the top bar renders the shown tab's replay.");
+        }
+        let mut remove = None;
+        egui::ScrollArea::vertical().max_height(320.0).show(ui, |ui| {
+            for (i, (replay, state)) in self.jobs.iter().enumerate() {
+                let name = replay.file_name().map_or_else(
+                    || replay.display().to_string(),
+                    |n| n.to_string_lossy().into_owned(),
+                );
+                ui.horizontal(|ui| {
+                    ui.label(name).on_hover_text(replay.display().to_string());
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if in_progress(state) {
+                            let b = ui.button("Cancel");
+                            store(ui, id.with(("cancel", i)), &b);
+                            if b.clicked() {
+                                commands.push(DolphinCommand::CancelRender {
+                                    replay: replay.clone(),
+                                });
+                            }
+                        } else {
+                            if ui
+                                .small_button("×")
+                                .on_hover_text("Remove from the list")
+                                .clicked()
+                            {
+                                remove = Some(i);
+                            }
+                            if matches!(state, RenderState::Failed(_) | RenderState::Cancelled) {
+                                let b = ui.button("Retry");
+                                store(ui, id.with(("retry", i)), &b);
+                                if b.clicked() {
+                                    commands.push(render_command(settings, replay, self.hidden));
+                                }
+                            }
+                        }
+                    });
+                });
+                if let Some(p) = progress(state) {
+                    ui.add(egui::ProgressBar::new(p).text(describe(state)));
+                } else {
+                    let text = describe(state);
+                    match state {
+                        RenderState::Failed(_) => ui.colored_label(ui.visuals().error_fg_color, text),
+                        RenderState::Done { info, video } if !info.verified => ui
+                            .colored_label(ui.visuals().warn_fg_color, text)
+                            .on_hover_text(video.display().to_string()),
+                        RenderState::Done { video, .. } => {
+                            ui.weak(text).on_hover_text(video.display().to_string())
+                        }
+                        _ => ui.weak(text),
+                    };
+                }
+                ui.add_space(4.0);
+            }
+        });
+        if let Some(i) = remove {
+            self.jobs.remove(i);
+        }
+        ui.separator();
+        ui.horizontal(|ui| {
+            match &self.usage {
+                Some(u) => {
+                    ui.label(format!(
+                        "Cache: {} {}, {}",
+                        u.videos,
+                        if u.videos == 1 { "video" } else { "videos" },
+                        megabytes(u.bytes)
+                    ));
+                    if let Some(e) = &u.error {
+                        ui.colored_label(ui.visuals().error_fg_color, format!("Couldn't clear it: {e}"));
+                    }
+                }
+                None => {
+                    ui.spinner();
+                }
+            }
+            if self.confirm_clear {
+                ui.label("Delete every rendered video?");
+                let yes = ui.button("Delete");
+                store(ui, id.with("clear-yes"), &yes);
+                if yes.clicked() {
+                    self.confirm_clear = false;
+                    self.usage = None;
+                    commands.push(DolphinCommand::ClearRenderCache);
+                    self.jobs.retain(|(_, s)| in_progress(s));
+                }
+                if ui.button("Keep").clicked() {
+                    self.confirm_clear = false;
+                }
+            } else {
+                let b = ui.add_enabled(
+                    self.usage.as_ref().is_some_and(|u| u.bytes > 0),
+                    egui::Button::new("Clear cache…"),
+                );
+                store(ui, id.with("clear"), &b);
+                if b.clicked() {
+                    self.confirm_clear = true;
+                }
+            }
+        });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn info() -> RenderInfo {
+        RenderInfo {
+            start_frame: -123,
+            frame_count: 300,
+            fps: 60,
+            verified: true,
+            padded_head: 2,
+            padded_tail: 3,
+        }
+    }
+
+    #[test]
+    fn progress_runs_from_dolphin_to_ffmpeg() {
+        assert_eq!(progress(&RenderState::Queued), None);
+        assert_eq!(
+            progress(&RenderState::Dumping {
+                frame: -123,
+                last: 177
+            }),
+            Some(0.0)
+        );
+        let half = progress(&RenderState::Dumping { frame: 27, last: 177 }).unwrap();
+        assert!((half - 0.45).abs() < 1e-6, "{half}");
+        assert_eq!(
+            progress(&RenderState::Encoding { done: 0, total: 300 }),
+            Some(0.9)
+        );
+        assert_eq!(
+            progress(&RenderState::Encoding {
+                done: 300,
+                total: 300
+            }),
+            Some(1.0)
+        );
+        assert_eq!(progress(&RenderState::Encoding { done: 0, total: 0 }), Some(0.9));
+    }
+
+    #[test]
+    fn jobs_follow_the_service() {
+        let mut r = Renders::default();
+        let a = PathBuf::from("/r/a.slp");
+        let cmd = r.request(None, &a);
+        assert!(matches!(cmd, DolphinCommand::Render { ref replay, hidden: false, .. } if *replay == a));
+        assert_eq!(r.state(&a), Some(&RenderState::Queued));
+        assert_eq!(r.active(), 1);
+        r.on_update(a.clone(), RenderState::Dumping { frame: 0, last: 100 });
+        r.on_update(
+            a.clone(),
+            RenderState::Done {
+                video: "/c/x.mp4".into(),
+                info: info(),
+            },
+        );
+        assert_eq!(r.active(), 0);
+        assert_eq!(
+            r.video(&a).map(|(v, _)| v.to_path_buf()),
+            Some(PathBuf::from("/c/x.mp4"))
+        );
+        assert_eq!(r.jobs.len(), 1, "one row per replay");
+        assert!(
+            describe(&RenderState::Done {
+                video: "/x".into(),
+                info: RenderInfo {
+                    verified: false,
+                    ..info()
+                }
+            })
+            .contains("frame check")
+        );
+    }
+
+    fn click(ctx: &egui::Context, r: &mut Renders, key: egui::Id, tabs: &[PathBuf]) -> Vec<DolphinCommand> {
+        let rect: egui::Rect = ctx.data(|d| d.get_temp(key)).expect("button drawn");
+        let pos = rect.center();
+        let mut commands = Vec::new();
+        for pressed in [None, Some(true), Some(false)] {
+            let mut raw = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(1280.0, 800.0),
+                )),
+                ..Default::default()
+            };
+            raw.events.push(egui::Event::PointerMoved(pos));
+            if let Some(pressed) = pressed {
+                raw.events.push(egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed,
+                    modifiers: Default::default(),
+                });
+            }
+            let mut out = ctx.run_ui(raw, |ui| commands.extend(r.show(ui.ctx(), None, tabs)));
+            out.textures_delta.clear();
+        }
+        commands
+    }
+
+    #[test]
+    fn window_renders_all_tabs_cancels_retries_and_clears() {
+        let ctx = egui::Context::default();
+        let mut r = Renders {
+            open: true,
+            ..Default::default()
+        };
+        let tabs = [PathBuf::from("/r/a.slp"), PathBuf::from("/r/b.slp")];
+        let frame = |r: &mut Renders| {
+            let mut commands = Vec::new();
+            let mut out = ctx.run_ui(Default::default(), |ui| {
+                commands.extend(r.show(ui.ctx(), None, &tabs))
+            });
+            out.textures_delta.clear();
+            commands
+        };
+        assert_eq!(
+            frame(&mut r),
+            [DolphinCommand::RenderCacheUsage],
+            "asked when opened"
+        );
+        frame(&mut r);
+        let c = click(&ctx, &mut r, renders_id().with("all"), &tabs);
+        assert_eq!(c.len(), 2, "{c:?}");
+        assert_eq!(r.active(), 2);
+        frame(&mut r);
+        let c = click(&ctx, &mut r, renders_id().with(("cancel", 0)), &tabs);
+        assert_eq!(
+            c,
+            [DolphinCommand::CancelRender {
+                replay: tabs[0].clone()
+            }]
+        );
+        r.on_update(tabs[0].clone(), RenderState::Cancelled);
+        frame(&mut r);
+        let c = click(&ctx, &mut r, renders_id().with(("retry", 0)), &tabs);
+        assert!(matches!(&c[..], [DolphinCommand::Render { replay, .. }] if *replay == tabs[0]));
+
+        r.on_usage(RenderCacheUsage {
+            videos: 2,
+            bytes: 5_000_000,
+            error: None,
+        });
+        frame(&mut r);
+        click(&ctx, &mut r, renders_id().with("clear"), &tabs);
+        frame(&mut r);
+        let c = click(&ctx, &mut r, renders_id().with("clear-yes"), &tabs);
+        assert_eq!(c, [DolphinCommand::ClearRenderCache]);
+    }
+}

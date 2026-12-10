@@ -214,6 +214,7 @@ mod tests {
                 data_dir: dir.join("dolphin"),
                 config_dir: None,
                 launcher_settings: None,
+                render_cache: dir.join("renders"),
             },
         };
         Services::start(config, Arc::new(|| {})).unwrap()

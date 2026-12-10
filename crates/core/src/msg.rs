@@ -99,6 +99,22 @@ pub enum DolphinCommand {
         dolphin: Option<PathBuf>,
         iso: Option<PathBuf>,
     },
+    /// Render `replay` (the whole game) to a video in the render cache (6.2). Renders run one at
+    /// a time, in the order asked; a replay already rendered is answered at once. Answered with
+    /// [`DolphinEvent::Render`] updates.
+    Render {
+        replay: PathBuf,
+        dolphin: Option<PathBuf>,
+        iso: Option<PathBuf>,
+        /// Run Dolphin where its window can't be seen (Linux: a virtual X server, slower).
+        hidden: bool,
+    },
+    /// Stop rendering `replay` (or take it off the queue).
+    CancelRender { replay: PathBuf },
+    /// How much the render cache holds; answered with [`DolphinEvent::RenderCache`].
+    RenderCacheUsage,
+    /// Delete every rendered video (not one being made); answered with `RenderCache`.
+    ClearRenderCache,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -111,6 +127,64 @@ pub enum DolphinEvent {
         reused: bool,
     },
     OpenFailed(OpenProblem),
+    /// A render's progress or outcome (6.2).
+    Render {
+        replay: PathBuf,
+        state: RenderState,
+    },
+    RenderCache(RenderCacheUsage),
+}
+
+/// Where a render is (6.2).
+#[derive(Clone, Debug, PartialEq)]
+pub enum RenderState {
+    /// Waiting for the renders before it.
+    Queued,
+    /// Dolphin is starting.
+    Starting,
+    /// Dolphin is playing the game into a frame dump, in real time; `frame` is the one shown.
+    Dumping {
+        frame: Frame,
+        last: Frame,
+    },
+    /// The dump is being checked and turned into the final video.
+    Encoding {
+        done: u32,
+        total: u32,
+    },
+    Done {
+        video: PathBuf,
+        info: RenderInfo,
+    },
+    Failed(String),
+    Cancelled,
+}
+
+/// What a rendered video holds; saved next to it as JSON (R1's sidecar). Video frame `k` shows
+/// replay frame `start_frame + k`.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RenderInfo {
+    pub start_frame: Frame,
+    pub frame_count: u32,
+    pub fps: u32,
+    /// Dolphin showed every frame once, in order, and the dump had the frames expected.
+    pub verified: bool,
+    /// Frames at the start that Dolphin doesn't dump, filled with a copy of the first one.
+    #[serde(default)]
+    pub padded_head: u32,
+    /// Frames at the end (the frozen "GAME!" screen) filled with a copy of the last one.
+    #[serde(default)]
+    pub padded_tail: u32,
+}
+
+/// The render cache's contents.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct RenderCacheUsage {
+    pub videos: u32,
+    pub bytes: u64,
+    /// Clearing it failed.
+    pub error: Option<String>,
 }
 
 /// What the app found for Dolphin and the ISO.

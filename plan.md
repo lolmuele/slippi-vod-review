@@ -77,7 +77,7 @@ It is written so that independent agents can each pick up one step, finish it, a
 | 5.2 | Event tracks in the timeline + toggles | 5.1, 2.5 | done |
 | 5.3 | Event navigation + "event → marker" | 5.2, 3.3 | done |
 | 6.1 | Dolphin + ISO locator and isolated Dolphin config | R1, 0.2 | done |
-| 6.2 | HQ render jobs (frame dump → video) | 6.1 | todo |
+| 6.2 | HQ render jobs (frame dump → video) | 6.1 | todo (queue, UI and cache merged; open: frame-exact sync, Windows; see notes) |
 | 6.3 | Video playback source with frame sync | 6.2, 2.3 | todo |
 | 6.4 | Source switching (2D ⇄ video) | 6.3 | todo |
 | 6.5 | HQ 3D render backend (melee-3d-viewer in a headless browser → video) | R2, 6.2 | todo |
@@ -229,6 +229,9 @@ but they aren't tested), live spectating of games in progress.
 | 2026-12-09 | **A tab's event types are saved only once the user picks them**: an empty `enabled_event_types` means "the settings' defaults" (which is also what tabs saved before 5.2 have); `display.no_event_types` marks a tab with every type switched off; ids this version doesn't know are kept. Failed attempts (`result: fail`) are drawn fainter on the timeline | Changing the defaults reaches every tab that never chose; old sessions open with the defaults and don't show as unsaved; round trips stay exact |
 | 2026-12-09 | **One event-detection worker for the whole app** (`viewer/events/service.rs`), started on first use, results kept by replay path; a timeline click on an event seeks `event_lead_in_frames` before it | Tabs of the same replay share the cache; detection never runs on the UI thread; the lead-in shows what led to the event |
 | 2026-12-09 | **A marker made from an event sits on the event's first frame** (not the lead-in frame), with the event's text as label and its type's colour; a frame that already has a marker gets no second one. `E` / `Shift+E` and the list's rows go to the lead-in frame, like timeline clicks | The marker marks the moment; playing into it from the lead-in (or a pause action) shows what led to it. One marker per frame keeps bulk runs safe to repeat (a punish and its neutral win start on the same frame) |
+| 2026-12-10 | **HQ renders are whole games, padded so video frame k = replay frame −123 + k** (sidecar `startFrame: -123`). Dolphin is asked to start at **−110**: it fast-forwards there and dumps from −109 on (R1's rule; two short test dumps, but a whole-game render started on −110, so **±1 frame is still open**). The 14 frames before are filled with copies of the first dumped one, the 3–4 undumped tail frames with the last | One mapping for every render, so 6.3 seeks with no per-video offsets. Asked to start before the game (−124), the dump starts whenever Dolphin has booted (2, 4 and up to ~16 frames late in three runs), so that isn't used |
+| 2026-12-10 | Renders run in a **Dolphin user folder of their own** (`render-user`), with audio output off (the audio dump still works), and Dolphin is given the game's last frame as its end frame | A Watch Dolphin can be open meanwhile without its keys being overwritten; no game sound during a render; with no end frame Dolphin plays on (into the dump) while it's being stopped |
+| 2026-12-10 | **Hiding Dolphin while rendering is an option (Xvfb, Linux), off by default** | Xvfb draws in software (~10–14 frames/s instead of 60); R1's nested KWin fails on NVIDIA (`wl_drm: invalid format`); a visible window keeps renders real time |
 
 ---
 
@@ -813,13 +816,13 @@ Goal: at frame N of a replay, hand control of port X to a real controller with t
 ### 6.2 HQ render jobs
 - **Touches:** `crates/dolphin/src/render/`, a render queue UI
 - **Do:**
-  - [ ] A render queue (one job at a time): frame dump through playback Dolphin → ffmpeg re-encode
+  - [x] A render queue (one job at a time): frame dump through playback Dolphin → ffmpeg re-encode
         to H.264 MP4 (short GOP) with audio, into a cache dir keyed by replay hash.
         _R1: dumps run in **real time**; stop Dolphin with SIGINT at the end frame (it doesn't exit by itself);
         request `startFrame − 1 … endFrame + 8` and trim, since video frame k = `startFrame + 1 + k` and the last 3–4 frames are never dumped._
-  - [ ] Progress (current frame / total), cancel, retry, and a disk usage view with "clear cache".
+  - [x] Progress (current frame / total), cancel, retry, and a disk usage view with "clear cache".
   - [ ] Store a sidecar JSON `{ startFrame, frameCount, fps, verified }` from R1's sync check.
-  - [ ] "Render HQ" button per tab, plus "render all tabs in session".
+  - [x] "Render HQ" button per tab, plus "render all tabs in session".
 - **Done when:** a 3-minute replay renders unattended on both OSes and the sync check passes.
 
 ### 6.3 Video playback source with frame sync
@@ -2187,3 +2190,36 @@ _(Append here: gotchas, deviations from the plan, things the next agent must kno
     replays" and "Drop to open the session and 1 replay"; both drops opened their tabs (the last one shown), and a
     folder and a `.txt` dropped with the replays were listed. Not checked: Windows Explorer and Wayland (no way to
     drive them here); egui-winit fills `hovered_files` / `dropped_files` the same way on both.
+- **2026-12-10 · 6.2** — HQ renders: `svr_dolphin::render` and the app's Renders window.
+  - `render/sync.rs` (pure): the comm file asks for `startFrame = -110` and `endFrame` = the replay's last frame
+    (`svr_replay::read_overview`); `FrameLog` sums up Dolphin's `[CURRENT_FRAME]` lines; `check` says how to pad the
+    dump (14 head frames; 3–4 tail frames) and whether it's `verified` (every frame shown once, in order, from −110 to
+    the end, and the tail within what Dolphin normally drops). Sidecar `<sha256>.json` =
+    `{startFrame: -123, frameCount, fps: 60, verified, paddedHead, paddedTail}` (`svr_core::msg::RenderInfo`).
+  - `render/job.rs`: one render (hash → cache hit, or Dolphin dump → `ffmpeg` frame count → `check` → encode with
+    `tpad`/`trim`, audio `apad`/`atrim` to the same length → move into the cache). `render/mod.rs` `Renderer`: the queue
+    and its thread (`svc-dolphin-render`), cancel for queued and running jobs. `render/ffmpeg.rs`: ffmpeg next to our
+    exe or on `PATH` (ffmpeg 6 reports no frame count with `-c copy`, so counting decodes; ~1,000 frames/s).
+    `render/display.rs`: the optional Xvfb display (SIGTERM on drop so it removes its lock file).
+  - `launch::interrupt` stops Dolphin cleanly: SIGINT to its process group through `rustix` (safe API; no `unsafe`).
+    On Windows it runs `taskkill /PID <pid> /T` (no `/F`), which asks the window to close: **untested**.
+  - Messages (additive, `crates/core/src/msg.rs`): `DolphinCommand::{Render, CancelRender, RenderCacheUsage,
+    ClearRenderCache}`, `DolphinEvent::{Render, RenderCache}`, `RenderState`, `RenderInfo`, `RenderCacheUsage`.
+    `DolphinConfig` gained `render_cache` (the app uses `<cache dir>/renders`).
+  - App (`app/render.rs`): top bar "Render HQ" for the shown tab (then "Rendering 45 %", "HQ video ready") and "Renders"
+    (the window: progress bars, Cancel / Retry / ×, "Render all open tabs", "Hide Dolphin while rendering" where Xvfb
+    exists, cache size and "Clear cache…"). Outside the Touches: `main.rs`, `app/dolphin.rs` (ignores render events),
+    `app/tabs` (`replay_paths`), `services/` (the cache path), `crates/core/src/msg.rs`.
+  - **Not done (why the status is still todo):** the frame mapping isn't exact yet. Asked to start at −110, two short
+    dumps (end frame 30, display `:97`) began on −109, but a whole-game render of `ko-ps-roy-puff-v3.19.1.slp` (end
+    frame 2483, hidden Xvfb) began on −110 (the timer's 7:59.99 = frame 0 and the first hit, frame 89, both one video
+    frame late), and its tail was then 5 frames short; the check marked it not verified, as it should. Next: find
+    what decides −109 vs −110 (the end frame? the display?), or detect the first dumped frame from the picture (e.g.
+    the timer's first change at frame 0). A 2-minute library game with the old −124 start was 17 frames short at the
+    end. Also open: Windows (install path, `taskkill` stop, the same check) and a real-time render in a visible window
+    on the GPU (only Xvfb, ~12 frames/s, was used here).
+  - **For 6.3:** `Renders::video(replay)` only knows renders finished in this run. To find an earlier one, hash the
+    replay and call `RenderCache::lookup(hash)` (on a thread), or add a `DolphinCommand` that does.
+  - Tests: pure sync/cout/ffmpeg-args/cache tests, a real-ffmpeg test (skipped without ffmpeg), and
+    `service::tests::render_queue_with_a_stand_in_dolphin` (a shell script that prints Dolphin's lines and makes a
+    dump with ffmpeg: queue, progress, the padded 184-frame video, cache hit, cancel running/queued, clear).

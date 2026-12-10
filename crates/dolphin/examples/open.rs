@@ -26,6 +26,7 @@ fn main() {
     let config = svr_dolphin::DolphinConfig {
         data_dir: std::env::temp_dir().join("svr-dolphin-example"),
         launcher_settings: Some(config_dir.join("Slippi Launcher").join("Settings")),
+        render_cache: std::env::temp_dir().join("svr-dolphin-example").join("renders"),
         config_dir: Some(config_dir),
     };
     let (tx, rx) = crossbeam_channel::unbounded();

@@ -23,6 +23,7 @@ mod viewer;
 use app::dolphin::{DolphinAction, DolphinWindow};
 use app::file_drop::{DropAction, FileDrop};
 use app::keybinds::{self, CommandId, KeyContext, Keymap, ShortcutsWindow};
+use app::render::Renders;
 use app::tabs::OpenTabs;
 use eframe::egui;
 use library::Library;
@@ -37,7 +38,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 use svr_core::Frame;
-use svr_core::msg::{Command, Event, IndexEvent, SettingsCommand, SettingsEvent};
+use svr_core::msg::{Command, DolphinEvent, Event, IndexEvent, SettingsCommand, SettingsEvent};
 use svr_core::settings::Settings;
 use viewer::events::EventPrefs;
 use viewer::sources::video::{GetProcAddress, VideoPlayer};
@@ -167,6 +168,8 @@ struct SvrApp {
     dolphin: DolphinWindow,
     /// Files dragged onto the window (2.7).
     file_drop: FileDrop,
+    /// HQ renders (6.2).
+    renders: Renders,
 }
 
 impl SvrApp {
@@ -196,6 +199,10 @@ impl SvrApp {
                         self.service_warning = Some(w);
                     }
                 }
+                Event::Dolphin(DolphinEvent::Render { replay, state }) => {
+                    self.renders.on_update(replay, state)
+                }
+                Event::Dolphin(DolphinEvent::RenderCache(usage)) => self.renders.on_usage(usage),
                 Event::Dolphin(e) => {
                     if let Some(retry) = self.dolphin.on_event(e, self.settings.as_ref()) {
                         services.send(Command::Dolphin(retry));
@@ -231,6 +238,26 @@ impl SvrApp {
             if let Some(m) = self.dolphin.message.clone() {
                 app::dolphin::tone_label(ui, m);
             }
+            let replay = self.tabs.active_tab().map(|v| v.path().to_path_buf());
+            if let Some(replay) = replay
+                && let Some(cmd) = self.renders.button(ui, self.settings.as_ref(), &replay)
+                && let Some(services) = &self.services
+            {
+                services.send(Command::Dolphin(cmd));
+            }
+        }
+        let active = self.renders.active();
+        let text = if active > 0 {
+            format!("Renders ({active})")
+        } else {
+            "Renders".to_string()
+        };
+        if ui
+            .button(text)
+            .on_hover_text("HQ videos of replays made with playback Dolphin: the queue and the cache")
+            .clicked()
+        {
+            self.renders.open = true;
         }
         if ui
             .button("Dolphin")
@@ -532,6 +559,16 @@ impl eframe::App for SvrApp {
                     services.send(Command::Settings(command));
                 }
             }
+            let tabs = if self.renders.open {
+                self.tabs.replay_paths()
+            } else {
+                Vec::new()
+            };
+            for cmd in self.renders.show(ui.ctx(), Some(settings), &tabs) {
+                if let Some(services) = &self.services {
+                    services.send(Command::Dolphin(cmd));
+                }
+            }
             for action in self.dolphin.show(ui.ctx(), settings) {
                 let Some(services) = &self.services else { break };
                 match action {
@@ -724,6 +761,7 @@ fn main() -> std::process::ExitCode {
                 pending_keys: Vec::new(),
                 dolphin: DolphinWindow::default(),
                 file_drop: FileDrop::default(),
+                renders: Renders::default(),
             }))
         }),
     );

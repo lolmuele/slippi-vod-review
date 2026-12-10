@@ -9,11 +9,16 @@ publish = false
 
 [dependencies]
 svr-core.workspace = true
+svr-replay.workspace = true
 crossbeam-channel.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 uuid.workspace = true
 md-5.workspace = true
+sha2.workspace = true
+
+[target.'cfg(unix)'.dependencies]
+rustix.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true

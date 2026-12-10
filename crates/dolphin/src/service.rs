@@ -6,6 +6,9 @@ use crate::comm::CommFile;
 use crate::iso::{self, IsoKind};
 use crate::launch::LaunchSpec;
 use crate::locate;
+use crate::render::Renderer;
+use crate::render::cache::RenderCache;
+use crate::render::job::{Job, Places};
 use crate::userdir::{Profile, UserDir};
 use crossbeam_channel::{Receiver, Sender, select, unbounded};
 use std::collections::HashMap;
@@ -13,7 +16,10 @@ use std::path::{Path, PathBuf};
 use std::process::Child;
 use std::time::{Duration, Instant, SystemTime};
 use svr_core::Frame;
-use svr_core::msg::{DolphinCommand, DolphinEvent, DolphinFound, DolphinStatus, IsoStatus, OpenProblem};
+use svr_core::msg::{
+    DolphinCommand, DolphinEvent, DolphinFound, DolphinStatus, IsoStatus, OpenProblem, RenderCacheUsage,
+    RenderState,
+};
 
 /// Playback Dolphin ignores a comm file rewritten within a second of the last write (it compares
 /// modification times in whole seconds).
@@ -27,6 +33,8 @@ pub struct DolphinConfig {
     pub config_dir: Option<PathBuf>,
     /// Slippi Launcher's `Settings` file (its `isoPath`).
     pub launcher_settings: Option<PathBuf>,
+    /// Rendered videos (6.2).
+    pub render_cache: PathBuf,
 }
 
 impl DolphinConfig {
@@ -36,6 +44,16 @@ impl DolphinConfig {
 
     fn comm_dir(&self) -> PathBuf {
         self.data_dir.join("comm")
+    }
+
+    fn render_places(&self) -> Places {
+        Places {
+            cache: RenderCache::new(self.render_cache.clone()),
+            // Renders write their own keys (frame dump on); a Watch Dolphin may be open meanwhile.
+            user: UserDir::new(self.data_dir.join("render-user")),
+            launcher_user: self.config_dir.as_deref().map(locate::launcher_playback_user_dir),
+            comm_dir: self.comm_dir(),
+        }
     }
 }
 
@@ -153,9 +171,72 @@ struct Service<'a> {
     /// The last `Check`, re-answered when a hash arrives.
     last_check: Option<(Option<PathBuf>, Option<PathBuf>)>,
     running: Option<Running>,
+    renderer: Option<Renderer>,
 }
 
 impl Service<'_> {
+    fn render_update(&self, replay: PathBuf, state: RenderState) {
+        let done = matches!(state, RenderState::Done { .. });
+        (self.emit)(DolphinEvent::Render { replay, state });
+        if done {
+            self.cache_usage();
+        }
+    }
+
+    fn render(&mut self, replay: PathBuf, dolphin: Option<PathBuf>, iso: Option<PathBuf>, hidden: bool) {
+        let status = self.status(dolphin.as_deref(), iso.as_deref());
+        let job = match (status.dolphin, status.iso.usable_path()) {
+            (DolphinFound::Found { path, .. }, Some(iso)) => Job {
+                replay: replay.clone(),
+                dolphin: path,
+                iso: iso.clone(),
+                hidden,
+            },
+            (DolphinFound::Found { .. }, None) => {
+                let why = "no usable Melee ISO (see the Dolphin window)".to_string();
+                return self.render_update(replay, RenderState::Failed(why));
+            }
+            _ => {
+                let why = "playback Dolphin wasn't found (see the Dolphin window)".to_string();
+                return self.render_update(replay, RenderState::Failed(why));
+            }
+        };
+        if hidden && !crate::render::display::available() {
+            let why = "rendering hidden needs Xvfb (Linux only)".to_string();
+            return self.render_update(replay, RenderState::Failed(why));
+        }
+        let Some(renderer) = &self.renderer else {
+            return self.render_update(
+                replay,
+                RenderState::Failed("the render thread isn't running".into()),
+            );
+        };
+        if renderer.add(job) {
+            self.render_update(replay, RenderState::Queued);
+        }
+    }
+
+    fn cancel_render(&self, replay: PathBuf) {
+        if self.renderer.as_ref().is_some_and(|r| r.cancel(&replay)) {
+            self.render_update(replay, RenderState::Cancelled);
+        }
+    }
+
+    fn cache_usage(&self) {
+        let cache = RenderCache::new(self.config.render_cache.clone());
+        (self.emit)(DolphinEvent::RenderCache(cache.usage()));
+    }
+
+    fn clear_cache(&self) {
+        let cache = RenderCache::new(self.config.render_cache.clone());
+        let busy = self.renderer.as_ref().is_some_and(Renderer::busy);
+        let error = cache.clear(busy).err().map(|e| e.to_string());
+        (self.emit)(DolphinEvent::RenderCache(RenderCacheUsage {
+            error,
+            ..cache.usage()
+        }));
+    }
+
     fn status(&mut self, dolphin: Option<&Path>, iso: Option<&Path>) -> DolphinStatus {
         let found = resolve_dolphin(dolphin, self.config.config_dir.as_deref());
         let (iso, pending) = iso_status(
@@ -256,6 +337,7 @@ impl Service<'_> {
             iso,
             comm: comm_path.clone(),
             dump: None,
+            env: Vec::new(),
         };
         let child = spec
             .spawn()
@@ -278,6 +360,8 @@ pub fn run(config: DolphinConfig, commands: Receiver<DolphinCommand>, emit: &dyn
         }
     }
     let (hash_tx, hash_rx) = unbounded();
+    let (render_tx, render_rx) = unbounded();
+    let renderer = Renderer::start(config.render_places(), render_tx).ok();
     let mut service = Service {
         config,
         emit,
@@ -286,6 +370,7 @@ pub fn run(config: DolphinConfig, commands: Receiver<DolphinCommand>, emit: &dyn
         hash_tx,
         last_check: None,
         running: None,
+        renderer,
     };
     loop {
         select! {
@@ -302,12 +387,23 @@ pub fn run(config: DolphinConfig, commands: Receiver<DolphinCommand>, emit: &dyn
                             service.open(replay, frame, dolphin, iso)
                         }
                         DolphinCommand::Open { .. } => {}
+                        DolphinCommand::Render { replay, dolphin, iso, hidden } => {
+                            service.render(replay, dolphin, iso, hidden)
+                        }
+                        DolphinCommand::CancelRender { replay } => service.cancel_render(replay),
+                        DolphinCommand::RenderCacheUsage => service.cache_usage(),
+                        DolphinCommand::ClearRenderCache => service.clear_cache(),
                     }
                 }
             }
             recv(hash_rx) -> h => {
                 if let Ok((key, vanilla)) = h {
                     service.hashed(key, vanilla);
+                }
+            }
+            recv(render_rx) -> u => {
+                if let Ok((replay, state)) = u {
+                    service.render_update(replay, state);
                 }
             }
         }
@@ -317,6 +413,8 @@ pub fn run(config: DolphinConfig, commands: Receiver<DolphinCommand>, emit: &dyn
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(unix)]
+    use std::sync::atomic::AtomicBool;
 
     #[cfg(unix)]
     fn fake_iso(path: &Path) {
@@ -401,6 +499,7 @@ mod tests {
             data_dir: data.clone(),
             config_dir: Some(config_dir),
             launcher_settings: Some(launcher_settings),
+            render_cache: dir.path().join("renders"),
         };
         let (cmd_tx, cmd_rx) = unbounded();
         let (evt_tx, evt_rx) = unbounded();
@@ -531,6 +630,247 @@ mod tests {
             "not started again"
         );
 
+        drop(cmd_tx);
+        thread.join().unwrap();
+    }
+
+    /// A stand-in playback Dolphin for renders: prints what the real one prints with `--cout`
+    /// for a game ending on frame 60 when asked to start at -110, writes its "dump" with ffmpeg
+    /// (frames -109 to 57, like the real one), and waits for SIGINT. With `SLOW`, it shows a frame every 50 ms and never ends.
+    #[cfg(unix)]
+    fn fake_render_dolphin(dir: &Path, slow: bool) -> PathBuf {
+        use std::os::unix::fs::PermissionsExt;
+        let exe = dir.join(if slow { "slow-dolphin" } else { "dolphin" });
+        let script = format!(
+            r#"#!/bin/sh
+out=""; name=""
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --output-directory) out="$2"; shift ;;
+    -o) name="$2"; shift ;;
+  esac
+  shift
+done
+trap 'exit 0' INT TERM
+echo "[PLAYBACK_START_FRAME] -110"
+echo "[GAME_END_FRAME] 60"
+if [ {slow} = 1 ]; then
+  f=-110
+  while true; do echo "[CURRENT_FRAME] $f"; f=$((f+1)); sleep 0.05; done
+fi
+ffmpeg -nostdin -loglevel error -y -f lavfi -i testsrc=size=64x48:rate=60 -frames:v 167 -c:v mpeg4 "$out/$name.avi"
+f=-110
+while [ $f -le 60 ]; do echo "[CURRENT_FRAME] $f"; f=$((f+1)); done
+while true; do sleep 0.05; done
+"#,
+            slow = u8::from(slow)
+        );
+        std::fs::write(&exe, script).unwrap();
+        std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o755)).unwrap();
+        exe
+    }
+
+    /// Render updates for `replay` until one that ends the render.
+    #[cfg(unix)]
+    fn render_updates(rx: &Receiver<DolphinEvent>, replay: &Path) -> Vec<RenderState> {
+        let mut states = Vec::new();
+        loop {
+            let event = rx.recv_timeout(Duration::from_secs(60)).expect("a render update");
+            let DolphinEvent::Render { replay: r, state } = event else {
+                continue;
+            };
+            assert_eq!(r, replay);
+            let end = matches!(
+                state,
+                RenderState::Done { .. } | RenderState::Failed(_) | RenderState::Cancelled
+            );
+            states.push(state);
+            if end {
+                return states;
+            }
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn render_queue_with_a_stand_in_dolphin() {
+        if crate::render::ffmpeg::find().is_none() {
+            eprintln!("no ffmpeg; skipped");
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let dolphin = fake_render_dolphin(dir.path(), false);
+        let slow = fake_render_dolphin(dir.path(), true);
+        let iso = dir.path().join("melee.iso");
+        fake_iso(&iso);
+        let fixture = |name: &str| {
+            Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../../test/fixtures")
+                .join(name)
+        };
+        let replay = dir.path().join("game.slp");
+        std::fs::copy(fixture("lras-fod-fox-puff-v3.19.0.slp"), &replay).unwrap();
+        let other = dir.path().join("other.slp");
+        std::fs::copy(fixture("ko-ps-roy-puff-v3.19.1.slp"), &other).unwrap();
+        let cache = dir.path().join("renders");
+        let config = DolphinConfig {
+            data_dir: dir.path().join("data"),
+            config_dir: None,
+            launcher_settings: None,
+            render_cache: cache.clone(),
+        };
+        let (cmd_tx, cmd_rx) = unbounded();
+        let (evt_tx, evt_rx) = unbounded();
+        let thread = std::thread::spawn(move || run(config, cmd_rx, &|e| evt_tx.send(e).unwrap()));
+        let render = |replay: &Path, dolphin: &Path| DolphinCommand::Render {
+            replay: replay.to_path_buf(),
+            dolphin: Some(dolphin.to_path_buf()),
+            iso: Some(iso.clone()),
+            hidden: false,
+        };
+
+        // Without a Dolphin it fails at once.
+        cmd_tx
+            .send(DolphinCommand::Render {
+                replay: replay.clone(),
+                dolphin: Some(dir.path().join("nope")),
+                iso: Some(iso.clone()),
+                hidden: false,
+            })
+            .unwrap();
+        assert!(matches!(
+            render_updates(&evt_rx, &replay)[..],
+            [RenderState::Failed(_)]
+        ));
+
+        // A whole render: queued, started, dumping, encoding, done.
+        cmd_tx.send(render(&replay, &dolphin)).unwrap();
+        let states = render_updates(&evt_rx, &replay);
+        assert_eq!(states[0], RenderState::Queued);
+        assert_eq!(states[1], RenderState::Starting);
+        assert!(
+            states.iter().any(|s| matches!(s, RenderState::Encoding { .. })),
+            "{states:?}"
+        );
+        let Some(RenderState::Done { video, info }) = states.last() else {
+            panic!("{states:?}")
+        };
+        assert_eq!(
+            (
+                info.start_frame,
+                info.frame_count,
+                info.padded_head,
+                info.padded_tail,
+                info.verified
+            ),
+            (-123, 184, 14, 3, true)
+        );
+        assert!(video.starts_with(&cache));
+        let cancel = AtomicBool::new(false);
+        let ffmpeg = crate::render::ffmpeg::find().unwrap();
+        let counted = crate::render::ffmpeg::run(
+            &ffmpeg,
+            &crate::render::ffmpeg::count_args(video),
+            &cancel,
+            |_| {},
+        );
+        assert_eq!(
+            counted.unwrap(),
+            184,
+            "video frame k is replay frame -123 + k, to the last"
+        );
+        let sidecar = video.with_extension("json");
+        assert!(sidecar.is_file());
+        assert!(
+            !cache.join("work").read_dir().unwrap().any(|_| true),
+            "the dump is deleted"
+        );
+        let DolphinEvent::RenderCache(usage) = recv(&evt_rx) else {
+            panic!()
+        };
+        assert_eq!(usage.videos, 1);
+
+        // Asked again: answered from the cache, Dolphin isn't started.
+        cmd_tx.send(render(&replay, &dir.path().join("nope2"))).unwrap();
+        let states = render_updates(&evt_rx, &replay);
+        assert!(
+            matches!(states[..], [RenderState::Failed(_)]),
+            "Dolphin is still checked first"
+        );
+        cmd_tx.send(render(&replay, &dolphin)).unwrap();
+        let states = render_updates(&evt_rx, &replay);
+        assert!(
+            matches!(&states[..], [RenderState::Queued, RenderState::Done { video: v, .. }] if v == video)
+        );
+        let _ = recv(&evt_rx);
+
+        // Cancelling: one that is running, and one waiting behind it.
+        cmd_tx.send(render(&other, &slow)).unwrap();
+        let missing = dir.path().join("missing.slp");
+        cmd_tx.send(render(&missing, &dolphin)).unwrap();
+        let mut queued = 0;
+        let mut dumping = false;
+        while !dumping {
+            match recv(&evt_rx) {
+                DolphinEvent::Render {
+                    state: RenderState::Queued,
+                    ..
+                } => queued += 1,
+                DolphinEvent::Render {
+                    state: RenderState::Dumping { .. },
+                    ..
+                } => dumping = true,
+                _ => {}
+            }
+        }
+        assert_eq!(queued, 2);
+        cmd_tx
+            .send(DolphinCommand::CancelRender {
+                replay: other.clone(),
+            })
+            .unwrap();
+        let states = render_updates(&evt_rx, &other);
+        assert_eq!(states.last(), Some(&RenderState::Cancelled));
+        // The next one starts; its replay doesn't exist.
+        let states = render_updates(&evt_rx, &missing);
+        assert!(
+            matches!(&states[..], [RenderState::Failed(e)] if e.contains("couldn't read")),
+            "{states:?}"
+        );
+        // Cancelling a queued render answers at once.
+        cmd_tx.send(render(&other, &slow)).unwrap();
+        cmd_tx.send(render(&missing, &dolphin)).unwrap();
+        cmd_tx
+            .send(DolphinCommand::CancelRender {
+                replay: missing.clone(),
+            })
+            .unwrap();
+        cmd_tx
+            .send(DolphinCommand::CancelRender {
+                replay: other.clone(),
+            })
+            .unwrap();
+        let mut ends = Vec::new();
+        while ends.len() < 2 {
+            if let DolphinEvent::Render {
+                replay,
+                state: RenderState::Cancelled,
+            } = recv(&evt_rx)
+            {
+                ends.push(replay);
+            }
+        }
+        assert!(ends.contains(&missing) && ends.contains(&other), "{ends:?}");
+
+        // Clearing the cache.
+        cmd_tx.send(DolphinCommand::ClearRenderCache).unwrap();
+        loop {
+            if let DolphinEvent::RenderCache(u) = recv(&evt_rx) {
+                assert_eq!((u.videos, u.error), (0, None));
+                break;
+            }
+        }
+        assert!(!video.exists());
         drop(cmd_tx);
         thread.join().unwrap();
     }

@@ -121,6 +121,17 @@ impl OpenTabs {
         self.tabs.iter().map(ViewerTab::uuid).collect()
     }
 
+    /// The open tabs' replays, in tab order (a replay open twice is listed once).
+    pub fn replay_paths(&self) -> Vec<PathBuf> {
+        let mut paths: Vec<PathBuf> = Vec::new();
+        for t in self.tabs.iter() {
+            if !paths.iter().any(|p| p == t.path()) {
+                paths.push(t.path().to_path_buf());
+            }
+        }
+        paths
+    }
+
     /// Whether any tab has changes a save would keep.
     pub fn any_unsaved(&self) -> bool {
         self.tabs.iter().any(ViewerTab::is_unsaved)
