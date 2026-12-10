@@ -24,6 +24,7 @@ use crate::viewer::sources::threed::{self, ThreeDSource};
 use crate::viewer::sources::twod::camera::CameraMode;
 use crate::viewer::sources::twod::paint::port_color;
 use crate::viewer::sources::twod::{Loaded, TwoDSource};
+use crate::viewer::sources::video::{VideoGl, VideoSource, WithVideo};
 use crate::viewer::timeline::{self, Playhead, Timeline, TimelineAction, Track};
 use eframe::egui::{self, Color32, Id, Sense, Ui};
 use std::path::{Path, PathBuf};
@@ -31,6 +32,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use svr_core::Frame;
 use svr_core::consts::format_frame_time;
 use svr_core::melee;
+use svr_core::msg::RenderInfo;
 use transport::{BarState, TransportAction};
 
 pub struct ViewerTab {
@@ -41,6 +43,15 @@ pub struct ViewerTab {
     show_3d: bool,
     /// The Melee disc image from the settings (the app sets it before [`ViewerTab::show`]).
     pub iso: Option<PathBuf>,
+    /// The HQ render of this replay (6.2), if there is one, and what mpv needs from eframe (the
+    /// app sets both before [`ViewerTab::show`]).
+    pub hq_video: Option<(PathBuf, RenderInfo)>,
+    pub video_gl: Option<VideoGl>,
+    /// The HQ video (6.3), made when first switched on; shown instead of the 2D / 3D view.
+    video: Option<VideoSource>,
+    show_video: bool,
+    /// Whether the controller drove the video on the last tick (a change tells it to resync).
+    video_active: bool,
     /// Created once the replay is loaded.
     playback: Option<PlaybackController>,
     /// Frame to show first (`--frame`), applied when the replay is loaded.
@@ -94,6 +105,11 @@ impl ViewerTab {
             three: None,
             show_3d: false,
             iso: None,
+            hq_video: None,
+            video_gl: None,
+            video: None,
+            show_video: false,
+            video_active: false,
             playback: None,
             start_frame,
             side_panel: true,
@@ -126,6 +142,9 @@ impl ViewerTab {
         copy.source.options = self.source.options;
         copy.show_3d = self.show_3d;
         copy.iso = self.iso.clone();
+        copy.show_video = self.show_video;
+        copy.hq_video = self.hq_video.clone();
+        copy.video_gl = self.video_gl.clone();
         copy.side_panel = self.side_panel;
         copy.custom_title = self.custom_title.clone();
         copy.overlay = self.overlay.duplicate(copy.overlay.id());
@@ -307,6 +326,61 @@ impl ViewerTab {
         if let Some(pb) = &mut self.playback {
             pb.pause();
         }
+        if let Some(v) = &mut self.video {
+            v.pause_now();
+        }
+    }
+
+    /// Free the video player (mpv and its GL objects) while the GL context is current: the app
+    /// calls this from `App::on_exit`.
+    pub fn release_video(&mut self) {
+        if let Some(v) = &mut self.video {
+            v.release();
+        }
+    }
+
+    /// Why the HQ video can't be shown, if it can't.
+    pub fn video_error(&self) -> Option<&str> {
+        self.video.as_ref().and_then(VideoSource::error)
+    }
+
+    /// Show the HQ video instead of the 2D / 3D view (when the replay has a render).
+    pub fn set_show_video(&mut self, on: bool) {
+        self.show_video = on;
+    }
+
+    /// The playback controller and the video, for the HQ video self-check (`--video-check`).
+    pub fn video_check_parts(&mut self) -> Option<(&mut PlaybackController, &VideoSource)> {
+        let video = self.video.as_ref().filter(|_| self.video_active)?;
+        Some((self.playback.as_mut()?, video))
+    }
+
+    /// A marker at `frame` that pauses playback, with marker actions on (the self-check).
+    pub fn add_pause_marker(&mut self, frame: Frame) {
+        let id = self.markers.add(frame);
+        if let Some(m) = self.markers.get_mut(id) {
+            marker_actions::ensure_pause(m);
+        }
+        self.marker_rt.set_armed(true);
+    }
+
+    /// Make, feed and pump the video when it's switched on and there is a render; pause it when
+    /// it isn't shown. True when the controller should drive it this frame.
+    fn update_video(&mut self, ctx: &egui::Context) -> bool {
+        let (true, Some((path, info)), Some(gl)) =
+            (self.show_video, self.hq_video.as_ref(), self.video_gl.clone())
+        else {
+            if let Some(v) = &mut self.video {
+                v.pause_now();
+            }
+            return false;
+        };
+        if self.video.as_ref().is_none_or(|v| v.path() != path) {
+            self.video = Some(VideoSource::new(path.clone(), info));
+        }
+        let Some(v) = &mut self.video else { return false };
+        v.pump(&gl, ctx);
+        v.error().is_none()
     }
 
     /// Whether the window is fullscreen (the app hides its own bars then).
@@ -365,6 +439,8 @@ impl ViewerTab {
                 egui::ScrollArea::vertical().show(ui, |ui| {
                     side_panel(ui, &mut self.source);
                     three_d_switch(ui, &mut self.show_3d, self.three.as_ref(), self.iso.as_deref());
+                    let video_error = self.video.as_ref().and_then(VideoSource::error);
+                    video_switch(ui, &mut self.show_video, self.hq_video.is_some(), video_error);
                     ui.separator();
                     ui.heading("Markers");
                     marker_switches(ui, self.id, &mut self.marker_rt, bind_key.as_deref());
@@ -483,12 +559,21 @@ impl ViewerTab {
         }
 
         self.run(&ctx, actions);
+        let video_active = self.update_video(&ctx);
+        if video_active != self.video_active {
+            self.video_active = video_active;
+            if let Some(pb) = &mut self.playback {
+                pb.resync_source();
+            }
+        }
         if let Some(pb) = &mut self.playback {
             self.marker_rt.poll(pb);
-            pb.tick(&mut self.source);
+            let mut video = self.video.as_mut().filter(|_| video_active);
+            tick(pb, &mut self.source, video.as_deref_mut());
             let events = pb.take_events();
             if self.marker_rt.handle(pb, &events, self.markers.all()) {
-                pb.tick(&mut self.source); // show the marker's frame, not the one past it
+                // show the marker's frame, not the one past it
+                tick(pb, &mut self.source, video);
                 pb.take_events();
             }
             if pb.is_animating() {
@@ -507,8 +592,13 @@ impl ViewerTab {
                 let response = (!self.overlay.draw_mode())
                     .then(|| ui.interact(rect, self.id.with("viewport"), Sense::click()));
                 ui.painter().rect_filled(rect, 0.0, LETTERBOX);
-                if !self.paint_3d(ui, view) {
-                    self.source.paint(&ui.painter_at(view), view);
+                match &self.video {
+                    Some(v) if video_active => v.paint(&ui.painter_at(view), view),
+                    _ => {
+                        if !self.paint_3d(ui, view) {
+                            self.source.paint(&ui.painter_at(view), view);
+                        }
+                    }
                 }
                 let scene = scene(self.playback.as_ref(), &self.markers, &self.marker_rt);
                 self.overlay.show(ui, view, keys, &scene);
@@ -844,6 +934,29 @@ fn side_panel(ui: &mut Ui, source: &mut TwoDSource) {
 }
 
 /// The 3D view switch, and why it can't show (no disc chosen, a disc that couldn't be read).
+/// Advance `pb` with the 2D source, kept in step with the video when it's shown.
+fn tick(pb: &mut PlaybackController, twod: &mut TwoDSource, video: Option<&mut VideoSource>) {
+    match video {
+        Some(video) => pb.tick(&mut WithVideo { base: twod, video }),
+        None => pb.tick(twod),
+    }
+}
+
+/// "HQ video": offered once the replay has a render ("Render HQ" in the top bar makes one).
+fn video_switch(ui: &mut Ui, on: &mut bool, available: bool, error: Option<&str>) {
+    let r = ui.add_enabled(available, egui::Checkbox::new(on, "HQ video"));
+    if !available {
+        r.on_disabled_hover_text("No HQ render of this replay yet: use \"Render HQ\" in the top bar");
+    } else if let Some(e) = error {
+        ui.colored_label(
+            ui.visuals().warn_fg_color,
+            format!("Can't play the HQ video: {e}"),
+        );
+    } else {
+        r.on_hover_text("Show the replay's HQ render (Dolphin video) instead of the 2D / 3D view");
+    }
+}
+
 fn three_d_switch(ui: &mut Ui, on: &mut bool, three: Option<&ThreeDSource>, iso: Option<&Path>) {
     ui.checkbox(on, "3D view").on_hover_text(
         "Draw the replay with the stage and characters from your Melee disc image (the one \

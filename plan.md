@@ -78,7 +78,7 @@ It is written so that independent agents can each pick up one step, finish it, a
 | 5.3 | Event navigation + "event → marker" | 5.2, 3.3 | done |
 | 6.1 | Dolphin + ISO locator and isolated Dolphin config | R1, 0.2 | done |
 | 6.2 | HQ render jobs (frame dump → video) | 6.1 | done (Linux; Windows untested) |
-| 6.3 | Video playback source with frame sync | 6.2, 2.3 | todo |
+| 6.3 | Video playback source with frame sync | 6.2, 2.3 | done (Linux, Xvfb; GPU window and Windows untested) |
 | 6.4 | Source switching (2D ⇄ video) | 6.3 | todo |
 | 6.5 | HQ 3D render backend (melee-3d-viewer in a headless browser → video) | R2, 6.2 | todo |
 | 6.6 | Live 3D view (Rust port of melee-3d-viewer's renderer) | R2, 2.3 | done (first version; open work in 6.7) |
@@ -231,6 +231,8 @@ but they aren't tested), live spectating of games in progress.
 | 2026-12-09 | **A marker made from an event sits on the event's first frame** (not the lead-in frame), with the event's text as label and its type's colour; a frame that already has a marker gets no second one. `E` / `Shift+E` and the list's rows go to the lead-in frame, like timeline clicks | The marker marks the moment; playing into it from the lead-in (or a pause action) shows what led to it. One marker per frame keeps bulk runs safe to repeat (a punish and its neutral win start on the same frame) |
 | 2026-12-10 | **HQ renders are whole games, padded so video frame k = replay frame −123 + k** (sidecar `startFrame: -123`). Dolphin is asked to start at **−110**: it fast-forwards there and dumps from −109 on (R1's rule; the game timer in six dumps). ffmpeg places the dumped frames by position, not the AVI's timestamps (they leave a gap after the first frame that a constant frame rate filled with a copy). The 14 frames before are filled with copies of the first dumped one, the 3–4 undumped tail frames with the last | One mapping for every render, so 6.3 seeks with no per-video offsets. Asked to start before the game (−124), the dump starts whenever Dolphin has booted (2, 4 and up to ~16 frames late in three runs), so that isn't used |
 | 2026-12-10 | Renders run in a **Dolphin user folder of their own** (`render-user`), with audio output off (the audio dump still works), and Dolphin is given the game's last frame as its end frame | A Watch Dolphin can be open meanwhile without its keys being overwritten; no game sound during a render; with no end frame Dolphin plays on (into the dump) while it's being stopped |
+| 2026-12-10 | HQ video is **copied into the view with a framebuffer blit** inside an `egui::PaintCallback`, not registered with egui as a native texture | Registering needs eframe's `Frame`, which only the app's `ui` has; with the blit a viewer tab makes its own mpv player from the GL context the app hands it (`VideoGl`). Overlays painted after the callback still show on top |
+| 2026-12-10 | **Video sync: mpv is the clock while playing, the controller when paused.** The controller asks the source every tick (`FrameSource::clock`, default: its own real time) and follows `SourceClock::At(frame)` forward; paused, every difference (steps both ways, seeks, marker pauses) is fixed with an exact seek. A picture rendered while mpv says it's seeking is never trusted; a seek with no picture after it within 50 ms is sent again (twice, then `time-pos` is believed) | Measured with a barcode render (`--video-check`): mpv sometimes renders a redraw of the old picture during the seek and then ends it without rendering the target. With the retries: seeks 20/20, ±1 steps 60/60, marker pause at 2× exact, in three runs. `time-pos` is the frame mpv has queued, so while playing the controller leads the picture by 1–3 frames; no mpv property gives the shown picture's timestamp |
 | 2026-12-10 | **Hiding Dolphin while rendering is an option (Xvfb, Linux), off by default** | Xvfb draws in software (~10–14 frames/s instead of 60); R1's nested KWin fails on NVIDIA (`wl_drm: invalid format`); a visible window keeps renders real time |
 
 ---
@@ -828,14 +830,19 @@ Goal: at frame N of a replay, hand control of port X to a real controller with t
 ### 6.3 Video playback source with frame sync
 - **Touches:** `crates/app/src/viewer/sources/video/`
 - **Do (build on the R0b spike, `docs/research/R0b-rust-native-test/spike/`):**
-  - [ ] libmpv (`vo=libmpv`, `hwdec=auto-safe`, `hr-seek=yes`, `keep-open=yes`) rendering through the
-        render API into an FBO that egui shows as a native texture; implements the adapter from 2.1.
-  - [ ] Seek with `seek <(frame − startFrame)/60 + ε> absolute+exact`. **Step back with an exact seek
+  - [x] libmpv (`vo=libmpv`, `hwdec=auto-safe`, `hr-seek=yes`, `keep-open=yes`) rendering through the
+        render API into an FBO; implements the adapter from 2.1. *(Changed: the FBO is copied into the view with
+        a framebuffer blit in a paint callback instead of being registered with egui as a texture, so a viewer
+        tab can make its player without eframe's `Frame`; see the decision log.)*
+  - [x] Seek with `seek <(frame − startFrame)/60 + ε> absolute+exact`. **Step back with an exact seek
         to N−1, not `frame-back-step`** (it stalled in R0b); step forward with `frame-step` or an exact seek.
-  - [ ] Confirm the shown frame from mpv (`estimated-frame-number` / `time-pos` after the render
+        *(Every step, both ways, is an exact seek.)*
+  - [x] Confirm the shown frame from mpv (`estimated-frame-number` / `time-pos` after the render
         update); ignore redraws of the previous frame (R0b harness bug). `speed` = playback speed; the clock waits while seeking.
-  - [ ] During playback the controller follows mpv's presented frames (mpv is the master clock); when paused, the controller is the master.
-  - [ ] Frame stepping is exact (verified by burning a debug frame number into a test render, as in R0b).
+        *(A render made while mpv seeks is never trusted; a seek with no picture after it is sent again.)*
+  - [x] During playback the controller follows mpv's presented frames (mpv is the master clock); when paused, the controller is the master.
+        *(It follows `time-pos`, which leads the picture by 1–3 frames while playing; see the notes.)*
+  - [x] Frame stepping is exact (verified by burning a debug frame number into a test render, as in R0b).
 - **Done when:** markers fire on the exact same frame in 2D and video modes; ±1 frame steps never skip or repeat.
 
 ### 6.4 Source switching
@@ -2225,3 +2232,32 @@ _(Append here: gotchas, deviations from the plan, things the next agent must kno
   - Tests: pure sync/cout/ffmpeg-args/cache tests, a real-ffmpeg test (skipped without ffmpeg), and
     `service::tests::render_queue_with_a_stand_in_dolphin` (a shell script that prints Dolphin's lines and makes a
     dump with ffmpeg: queue, progress, the padded 184-frame video, cache hit, cancel running/queued, clear).
+- **2026-12-10 · 6.3** — HQ video in the viewer: `viewer/sources/video/`.
+  - `sync.rs` (pure, tested): `Mapping` (video frame k = `startFrame + k` from the render's sidecar; seek time
+    `k/60 + 0.0005`), `VideoSync` (what the controller wants + what mpv reported → mpv commands and the shown frame).
+    `mod.rs`: `VideoSource` (implements `FrameSource`; makes its mpv player on first use; pauses mpv when its tab is
+    hidden) and `WithVideo` (ticks the 2D source along, so the tab's other uses of its frame keep working).
+    `mpv_gl.rs`: no `Frame` needed any more (`VideoPlayer::new(gl, gpa, ctx)`), starts paused, OSD off, `paint` blits
+    the picture into a rect, `read_row` for checks. Players must be dropped with the GL context current:
+    `OpenTabs::release_video` runs in `App::on_exit`.
+  - Controller (outside the Touches, additive): `FrameSource::clock(playing, speed) -> SourceClock` with a default
+    (`Real`), `PlaybackController::resync_source` (a new source hears `on_seek` on the next tick). Tab (outside the
+    Touches): an "HQ video" switch under "3D view", enabled when `ViewerTab::hq_video` is set (the app sets it from
+    `Renders::video`); video wins over 3D. Switching keeps the frame (checked: 7 steps in 2D, switch on, picture at
+    the same frame). `main.rs`: `VideoGl` from the `CreationContext`; `--hq-video <render.mp4>` and `--video-check`.
+  - **Checking it:** burn the video frame number into a copy of a render (16 boxes of 32 px from x = 8, top 24 rows,
+    white = 1, bit 0 first) and run the check:
+    `F="drawbox=x=0:y=0:w=528:h=24:color=black:t=fill"; for b in $(seq 0 15); do F="$F,drawbox=x=$((8+32*b)):y=0:w=32:h=24:color=white:t=fill:enable='eq(mod(floor(n/$((1<<b))),2),1)'"; done`
+    `ffmpeg -i <hash>.mp4 -vf "$F" -c:v libx264 -preset veryfast -crf 23 -g 30 -pix_fmt yuv420p -fps_mode passthrough -c:a copy barcode.mp4`,
+    copy `<hash>.json` to `barcode.json`, then
+    `slippi-vod-review --replay <any replay at least as long> --hq-video barcode.mp4 --video-check` (exit 0 = exact;
+    `SVR_VIDEO_DEBUG=1` logs every picture). On Xvfb (software GL), three runs: seeks 20/20, steps 60/60, a pause
+    marker reached at 2× stopped on its frame with the picture on it; playing, `time-pos` led the picture by 2 frames
+    (~86 %), 3 (~11 %) or less. Seeks took ~300 ms there (R0b: ~20 ms on the GPU).
+  - **Not checked:** a GPU-backed window (the owner's Hyprland/NVIDIA; run the check there), Windows, and how much
+    `time-pos` leads at 60+ UI frames/s (expected less than on Xvfb).
+  - **For 6.4:** `V`, "Render HQ" in place of the switch when there's no render, layer dimming. `Renders::video` still
+    only knows renders finished (or found in the cache by "Render HQ") in this run; a finished render is found again
+    instantly by pressing "Render HQ". The video has sound (Dolphin's audio dump); there is no mute switch yet.
+  - `--smoke-test` fails most runs on the Xvfb display here (frames render, but the centre pixel is black), on main
+    too: not from this step.

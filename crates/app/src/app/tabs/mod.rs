@@ -203,6 +203,13 @@ impl OpenTabs {
         true
     }
 
+    /// Free every tab's video player while the GL context is current (`App::on_exit`).
+    pub fn release_video(&mut self) {
+        for t in self.tabs.iter_mut() {
+            t.release_video();
+        }
+    }
+
     /// Once per frame, before anything is drawn: pick up replays that finished loading and
     /// pause every tab that isn't shown.
     pub fn update(&mut self) {
