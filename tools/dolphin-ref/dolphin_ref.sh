@@ -21,7 +21,9 @@ OUT="$(realpath -m -- "$3")"
 [ "$FRAME" -ge -122 ] || die "frame must be >= -122 (frame -123 can't be dumped: the dump starts one frame after startFrame)"
 [ -x "$DOLPHIN" ] || die "playback Dolphin not found/executable: $DOLPHIN (set REF_DOLPHIN)"
 [ -f "$ISO" ] || die "Melee ISO not found: $ISO (set REF_ISO)"
-for t in python3 ffmpeg ffprobe flock dbus-run-session kwin_wayland setsid; do
+NEED="python3 ffmpeg ffprobe flock setsid"
+[ -n "${REF_X_DISPLAY:-}" ] || NEED="$NEED dbus-run-session kwin_wayland"
+for t in $NEED; do
   command -v "$t" >/dev/null || die "missing tool: $t"
 done
 mkdir -p "$(dirname "$OUT")" || die "can't create output folder for $OUT"
@@ -89,7 +91,9 @@ EOF
 
 # Video frame k = replay frame startFrame + 1 + k (measured in R1). Ask from FRAME-1, stop a few frames
 # later (the last 3-4 frames before the stop are never dumped). Near the game's end, start earlier.
-START=$((FRAME - 1)); END=$((FRAME + 8))
+SPAN="${REF_SPAN:-8}"
+case "$SPAN" in ''|*[!0-9]*) die "REF_SPAN must be a whole number of frames" ;; esac
+START=$((FRAME - 1)); END=$((FRAME + SPAN))
 [ "$END" -le "$LAST" ] || END=$LAST
 [ "$START" -le $((LAST - 12)) ] || START=$((LAST - 12))
 [ "$START" -ge -123 ] || START=-123
@@ -114,8 +118,13 @@ INNER="$RUN/inner.sh"
 chmod +x "$INNER"
 mkdir -p "$RUN/dump"
 
-setsid dbus-run-session -- kwin_wayland --virtual --xwayland --width 1280 --height 1024 \
-  --socket "ref-$$" --exit-with-session "$INNER" >"$RUN/kwin.log" 2>&1 9>&- &
+if [ -n "${REF_X_DISPLAY:-}" ]; then
+  # An X server that is already running (e.g. Xvfb), for when the nested compositor fails.
+  setsid env DISPLAY="$REF_X_DISPLAY" WAYLAND_DISPLAY= QT_QPA_PLATFORM=xcb "$INNER" >"$RUN/kwin.log" 2>&1 9>&- &
+else
+  setsid dbus-run-session -- kwin_wayland --virtual --xwayland --width 1280 --height 1024 \
+    --socket "ref-$$" --exit-with-session "$INNER" >"$RUN/kwin.log" 2>&1 9>&- &
+fi
 KWIN_PGID=$!
 # Watchdog: the driver has its own timeout; this catches a hung compositor. It must not hold the lock
 # fd or stdout, and it ends by itself within 1 s of the compositor exiting.

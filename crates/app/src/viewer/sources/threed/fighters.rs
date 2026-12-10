@@ -3,7 +3,7 @@
 //! flash, invulnerability and intangibility blinking, hitlag shake, respawn platform; see
 //! `svr_render3d::status` for what each one is made from).
 
-use super::super::twod::frames::{GameFrames, Hurtbox, PlayerState};
+use super::super::twod::frames::{GameFrames, Hurtbox, PlayerState, PlayerTrack};
 use eframe::glow;
 use glam::{Mat4, Vec3};
 use svr_core::Frame;
@@ -13,7 +13,7 @@ use svr_render3d::iso::GameFiles;
 use svr_render3d::material::Lighting;
 use svr_render3d::model::WorldMesh;
 use svr_render3d::shapes::{placed, platform, sphere};
-use svr_render3d::status::{Status, port_rgb, shade_tint};
+use svr_render3d::status::{self, Status, port_rgb, shade_tint};
 use svr_render3d::still;
 use svr_render3d_gl::{Frame as GlFrame, StageRenderer};
 
@@ -92,8 +92,12 @@ pub struct Look {
     pub platform: Option<WorldMesh>,
 }
 
-/// The recorded state the extras are drawn from.
-fn status(s: &PlayerState, frame: Frame) -> Status {
+/// The recorded state the extras are drawn from; `t` and `i` are its track and frame index.
+fn status(s: &PlayerState, frame: Frame, t: &PlayerTrack, i: usize) -> Status {
+    let (in_state, after_rebirth) = status::look_back(|n| {
+        let j = i.checked_sub(usize::try_from(n).ok()?)?;
+        t.at(j).map(|p| p.state)
+    });
     Status {
         frame,
         state: s.state,
@@ -105,6 +109,8 @@ fn status(s: &PlayerState, frame: Frame) -> Status {
             Hurtbox::Intangible => 2,
         },
         hitlag: s.hitlag,
+        in_state,
+        after_rebirth,
     }
 }
 
@@ -204,7 +210,7 @@ pub fn pose(fighters: &[Fighter], game: &GameFrames, i: usize, frame: Frame) -> 
                     held = p;
                 }
             }
-            let st = status(s, frame);
+            let st = track.map_or_else(Status::default, |t| status(s, frame, t, i));
             let place = Mat4::from_translation(Vec3::new(s.x + st.shake(), s.y, 0.0))
                 * Mat4::from_rotation_y(s.facing * std::f32::consts::FRAC_PI_2);
             // a throw's victim plays the thrower's animation for it (`svr_render3d::thrown`)
@@ -272,8 +278,9 @@ impl FighterGpu {
         self.bodies.into_iter().chain(self.shields).chain(self.platforms)
     }
 
-    /// Take the new looks, if any, then draw: platforms and bodies, then the see-through
-    /// shields over them. Clears as `f` says on the first draw and turns that off.
+    /// Take the new looks, if any, then draw the platforms and bodies. The see-through shields
+    /// come later ([`FighterGpu::paint_shields`]), after everything solid (items too), so what is
+    /// behind a shield shows through it. Clears as `f` says on the first draw and turns that off.
     pub fn paint(&mut self, gl: &glow::Context, f: &mut GlFrame, looks: Option<Vec<Look>>) {
         for (k, look) in looks.into_iter().flatten().enumerate() {
             let Some(now) = self.now.get_mut(k) else { break };
@@ -294,25 +301,30 @@ impl FighterGpu {
             update(self.shields.get(k), look.shield);
             update(self.platforms.get(k), look.platform);
         }
-        let draw = |r: &StageRenderer, tint: [f32; 4], f: &mut GlFrame| {
-            r.paint_tinted(gl, f, tint);
-            f.clear = None;
-            f.clear_depth = false;
-        };
         for (k, &(body, tint, _, on_platform)) in self.now.iter().enumerate() {
             if let (true, Some(r)) = (on_platform, self.platforms.get(k)) {
-                draw(r, [0.0; 4], f);
+                draw(gl, r, [0.0; 4], f);
             }
             if let (true, Some(r)) = (body, self.bodies.get(k)) {
-                draw(r, tint, f);
-            }
-        }
-        for (k, &(_, _, shield, _)) in self.now.iter().enumerate() {
-            if let (true, Some(r)) = (shield, self.shields.get(k)) {
-                draw(r, [0.0; 4], f);
+                draw(gl, r, tint, f);
             }
         }
     }
+
+    /// The see-through shields of the fighters drawn by the last [`FighterGpu::paint`].
+    pub fn paint_shields(&self, gl: &glow::Context, f: &mut GlFrame) {
+        for (k, &(_, _, shield, _)) in self.now.iter().enumerate() {
+            if let (true, Some(r)) = (shield, self.shields.get(k)) {
+                draw(gl, r, [0.0; 4], f);
+            }
+        }
+    }
+}
+
+fn draw(gl: &glow::Context, r: &StageRenderer, tint: [f32; 4], f: &mut GlFrame) {
+    r.paint_tinted(gl, f, tint);
+    f.clear = None;
+    f.clear_depth = false;
 }
 
 #[cfg(test)]

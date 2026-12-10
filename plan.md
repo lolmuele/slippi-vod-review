@@ -82,7 +82,7 @@ It is written so that independent agents can each pick up one step, finish it, a
 | 6.4 | Source switching (2D ⇄ video) | 6.3 | done |
 | 6.5 | HQ 3D render backend (melee-3d-viewer in a headless browser → video) | R2, 6.2 | todo |
 | 6.6 | Live 3D view (Rust port of melee-3d-viewer's renderer) | R2, 2.3 | done (first version; open work in 6.7) |
-| 6.7 | 3D view polish and missing pieces (follow-ups to 6.6) | 6.6 | todo |
+| 6.7 | 3D view polish and missing pieces (follow-ups to 6.6) | 6.6 | in progress (part 1 merged: replay reading, shield draw order, status tints) |
 | 7.1 | Take-over stage A (simplest working approach from R3) | R3, 6.1 | todo |
 | 7.2 | Take-over UX in the viewer | 7.1, 2.3 | todo |
 | 7.3 | Take-over stage B: patched playback Dolphin (optional) | 7.2 | todo |
@@ -235,6 +235,8 @@ but they aren't tested), live spectating of games in progress.
 | 2026-12-10 | **Video sync: mpv is the clock while playing, the controller when paused.** The controller asks the source every tick (`FrameSource::clock`, default: its own real time) and follows `SourceClock::At(frame)` forward; paused, every difference (steps both ways, seeks, marker pauses) is fixed with an exact seek. A picture rendered while mpv says it's seeking is never trusted; a seek with no picture after it within 50 ms is sent again (twice, then `time-pos` is believed) | Measured with a barcode render (`--video-check`): mpv sometimes renders a redraw of the old picture during the seek and then ends it without rendering the target. With the retries: seeks 20/20, ±1 steps 60/60, marker pause at 2× exact, in three runs. `time-pos` is the frame mpv has queued, so while playing the controller leads the picture by 1–3 frames; no mpv property gives the shown picture's timestamp |
 | 2026-12-10 | **Renders from earlier runs are found by a cache lookup** (`DolphinCommand::FindRender` → `DolphinEvent::RenderLookup`), once per replay shown in a tab; the Dolphin service hashes the replay and checks the cache | "Only offered when a render exists" has to hold after a restart too. The lookup is the same hash the render job uses for a cache hit, so there is one cache rule. A few ms of hashing on the Dolphin service thread, never on the UI thread |
 | 2026-12-10 | **Hiding Dolphin while rendering is an option (Xvfb, Linux), off by default** | Xvfb draws in software (~10–14 frames/s instead of 60); R1's nested KWin fails on NVIDIA (`wl_drm: invalid format`); a visible window keeps renders real time |
+| 2026-12-10 | Replays: **events shorter than their version says are retried zero-padded; stage events before v3.18 are read by claiming v3.18 in the repaired copy** | peppi reads every field its version gates and fails at the end of a short event; slippi-js's v3.17 test replay has 64-byte pre-frame updates and stage events. peppi gates nothing else on 3.18 (checked in its source), the real version is put back on the result, and both happen only in the repaired copy, after peppi refused the file |
+| 2026-12-10 | 3D **status tints from frame dumps**: none for dodges, ledge, throws, Rest or hits; white during `EntryStart`/`EntryEnd`; a white pulse every 11 frames for the 120 frames after the respawn platform | The playback Dolphin shows no tint in those states (frames 300, 686, 962, 1610 of `ko-fd-puff-falcon-v3.20.slp`); the entry and respawn looks were measured from Jigglypuff's body colour frame by frame. Being invulnerable alone (a throw) shows nothing, so the pulse is tied to the respawn, not the hurtbox state |
 
 ---
 
@@ -919,6 +921,9 @@ Goal: at frame N of a replay, hand control of port X to a real controller with t
 - **Do (no owner decision needed; work them out by observation in Dolphin, the replay data, HSDLib or public facts):**
   - [ ] Status tints: match the game. Some of ours are invented (e.g. Puff tinted pale blue in Rest and other intangible frames, where
         the game shows no tint). Add the white glow on both fighters during the match entry (`EntryStart`/`EntryEnd`).
+        _Done (fitted to frame dumps): no tint for dodges, ledge, throws, Rest or hits; white in `EntryStart`/`EntryEnd`; a white pulse
+        every 11 frames for the 120 invulnerable frames after a respawn. Still open: the smash-charge flash, element hit flashes
+        (electric, fire; the replay doesn't record the element), the pulse pausing during hitlag._
   - [ ] Camera: during a KO ours zooms into the blast zone while the game stays wide on the stage; FoD's angle differs. The game's
         camera code isn't ported (melee-3d-viewer's `camera.ts` is excluded); fit the behaviour by observation.
   - [ ] Stage backgrounds: FD's galaxy and grid backgrounds are dark in ours; Battlefield's background is a bright swirl where the game
@@ -930,10 +935,11 @@ Goal: at frame N of a replay, hand control of port X to a real controller with t
         and star after the blast explosion. HSDLib (MIT) has a portable particle system (`ParticleSystem.cs`, `ParticleGenerator.cs`,
         `Particle.cs`, `ParticleEncoding.cs`). Which effect the game spawns when, where and turned how must come from observation, not
         from melee-3d-viewer's `fx/` (decompilation-derived). The blast dome is a bit brighter than the game's.
-  - [ ] Items: item 0x38 is unidentified (6 frames under the stage in `lras-fod-fox-puff-v3.19.0.slp` from frame 1092); items are drawn
-        after see-through shields (draw order).
-  - [ ] Replay reading: `stadiumTransformations.slp` (slippi-js test replay, v3.17) fails with "failed to fill whole buffer"; a v0.1.0
-        replay screenshots at frame -123 instead of the asked frame.
+  - [ ] Items: item 0x38 is unidentified (6 frames under the stage in `lras-fod-fox-puff-v3.19.0.slp` from frame 1092); ~~items are drawn
+        after see-through shields (draw order)~~ _fixed: shields are drawn after the items now._
+  - [x] Replay reading: `stadiumTransformations.slp` (slippi-js test replay, v3.17) fails with "failed to fill whole buffer"; a v0.1.0
+        replay screenshots at frame -123 instead of the asked frame. _Fixed in `crates/replay`: the scan lost the open frame before
+        v2.2; events shorter than their version says are retried zero-padded; stage events before v3.18 are kept (see the notes)._
   - [ ] Not yet checked for lack of a replay on the dev machine: the charge shot's size per charge (misc byte 4 is the charge power),
         turnip faces and item material animations, Kirby's copy items (0x82–0x99), capes, Disable, Toad's spores, Pokémon and stage
         items, whether inhaled (`CaptureWaitKirby`) or barrelled (`BarrelWait`) fighters are hidden.
@@ -2282,3 +2288,21 @@ _(Append here: gotchas, deviations from the plan, things the next agent must kno
     (its camera differs from 2D's too; a `ThreeD` tag would need a core change).
   - Dev check without touching the real settings: `XDG_CACHE_HOME=… XDG_CONFIG_HOME=… XDG_DATA_HOME=…`, with a render
     copied into `<cache>/slippi-vod-review/renders/<sha256 of the replay>.{mp4,json}`.
+- **2026-12-10 · 6.7 part 1** — branch `step/6.7-3d-polish`.
+  - `crates/replay`: the scan never opened the first frame of a replay older than v2.2 (no Frame Start), so a v0.1.0
+    replay kept only frame -123. `Scan::padded` and `Scan::early_stage_events` (see the decision log);
+    `tests/synthetic.rs` builds replays byte by byte (v0.1.0, a short v1.2 event, v3.17 stage events): use it for
+    odd versions instead of committing downloaded replays. slippi-js' `stadiumTransformations.slp` now opens (28,924
+    frames, grass at 3731) and the v0.1.0 `test.slp` reads all 3,818 frames; neither is in git.
+  - 3D: shields are drawn after the items (`FighterGpu::paint_shields`), so a laser inside a bubble is covered by its
+    front half. Status tints: `svr_render3d::status::look_back` gives frames in the current state and since the
+    respawn platform; `Status::tint` has the measured entry and respawn values. Not done: the smash-charge flash,
+    element hit flashes (the replay doesn't record the element), the respawn pulse pausing in hitlag.
+  - `tools/dolphin-ref` (outside the step's Touches, dev tool only): the nested KWin's Xwayland fails on the dev
+    machine now ("wl_drm@12: error 1: invalid format"); `REF_X_DISPLAY=:97` runs Dolphin on a running Xvfb instead.
+    `REF_SPAN=n` with `REF_KEEP=1` dumps n frames in one run (dump frame k = replay frame <frame>+k): far faster than
+    one run per frame for rhythms such as the respawn pulse.
+  - FD's background (next): parts 4–8 of `GrNLa.dat` have 11 animation sets each (phases and transitions); playing
+    sets 0–10 in `stage_view --frame 0` looks the same from its camera, so the dark galaxy is more likely a
+    material/blend problem than the set choice. The app's test runs used an isolated config with an empty replay
+    folder (otherwise the "Replay folders" dialog covers part of the view in screenshots).

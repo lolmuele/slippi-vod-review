@@ -3,9 +3,10 @@
 //!
 //! Only state the replay records is used (Slippi's post-frame update: action state, shield
 //! health, the state bit flags, hurtbox collision state and hitlag frames; see the public
-//! Slippi replay spec). The looks are our own simple stand-ins, not the game's effects: the
-//! shield shrinks by our own formula, flashes and blinks are flat tints on fixed frame rhythms,
-//! and the shake is a fixed back-and-forth.
+//! Slippi replay spec). The shield shrinks by our own formula and the shake is a fixed
+//! back-and-forth. The tints were fitted to the game by observation (playback Dolphin frame
+//! dumps, plan step 6.7): white during the match entry and pulsing white while invulnerable
+//! after a respawn; nothing for dodges, ledge or throw intangibility, Rest, or being hit.
 
 /// A fighter's recorded state on one frame, as far as these visuals need it.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -22,6 +23,42 @@ pub struct Status {
     pub hurtbox: u8,
     /// Hitlag frames left (Slippi ≥ 3.8; 0 before).
     pub hitlag: f32,
+    /// Frames the fighter has been in `state` before this one (0 on its first frame); see
+    /// [`look_back`].
+    pub in_state: u32,
+    /// Frames since it left the respawn platform, while that is less than
+    /// [`RESPAWN_INVULNERABLE`] frames ago; see [`look_back`].
+    pub after_rebirth: Option<u32>,
+}
+
+/// `EntryStart` and `EntryEnd`: the fighter appears in its column of light at the match start
+/// (`Entry`, before them, is hidden).
+pub const ENTRY_START: u16 = 323;
+pub const ENTRY_END: u16 = 324;
+/// How long `EntryEnd` lasts, and how white the fighter is at its start and end (the eyes show
+/// through more and more; the colours come back at once when it ends).
+const ENTRY_END_FRAMES: f32 = 30.0;
+const ENTRY_END_WHITE: (f32, f32) = (0.85, 0.6);
+/// Invulnerable frames after leaving the respawn platform (the replay's hurtbox state shows
+/// 120 frames).
+pub const RESPAWN_INVULNERABLE: u32 = 120;
+/// The respawn glow: how white the fighter is on each frame of its 11-frame cycle (frame 0 =
+/// the first frame off the platform). Measured from frame dumps of Jigglypuff's body colour.
+const RESPAWN_PULSE: [f32; 11] = [0.0, 0.45, 0.28, 0.18, 0.1, 0.04, 0.0, 0.0, 0.0, 0.0, 0.0];
+
+/// How many frames a fighter has been in its current state, and how long ago it left the
+/// respawn platform (only within [`RESPAWN_INVULNERABLE`] frames). `state_at(n)` is its state
+/// `n` frames before this one (`None` before the game or while absent).
+pub fn look_back(state_at: impl Fn(u32) -> Option<u16>) -> (u32, Option<u32>) {
+    let Some(now) = state_at(0) else {
+        return (0, None);
+    };
+    let in_state = (1..=64).find(|&n| state_at(n) != Some(now)).map_or(64, |n| n - 1);
+    let after_rebirth = (0..=RESPAWN_INVULNERABLE)
+        .find(|&n| state_at(n).is_none_or(|s| REBIRTH_STATES.contains(&s)))
+        .filter(|&n| n > 0 && state_at(n).is_some())
+        .map(|n| n - 1);
+    (in_state, after_rebirth)
 }
 
 /// The guard states (`GuardOn`, `Guard`, `GuardOff`, `GuardSetOff`, `GuardReflect`), for replays
@@ -77,19 +114,21 @@ impl Status {
         REBIRTH_STATES.contains(&self.state)
     }
 
-    /// A flat tint over the fighter: `[r, g, b, amount]` (amount 0 = none). A red flash while
-    /// frozen by a hit; white blinking while invulnerable (respawn, ledge grab) and pale-blue
-    /// blinking while intangible (dodges), every other two frames.
+    /// A flat tint over the fighter: `[r, g, b, amount]` (amount 0 = none). White in
+    /// `EntryStart`, a little less over `EntryEnd`. After a respawn, while invulnerable: a short
+    /// white pulse every 11 frames ([`RESPAWN_PULSE`]; the game seems to pause it during
+    /// hitlag, which we don't).
     pub fn tint(&self) -> [f32; 4] {
-        let blink_on = self.frame.rem_euclid(4) < 2;
-        if self.hit_frozen() {
-            [1.0, 0.25, 0.2, 0.45]
-        } else if self.hurtbox == 1 && blink_on {
-            [1.0, 1.0, 1.0, 0.5]
-        } else if self.hurtbox == 2 && blink_on {
-            [0.55, 0.8, 1.0, 0.45]
-        } else {
-            [0.0; 4]
+        let white = |amount: f32| [1.0, 1.0, 1.0, amount.clamp(0.0, 1.0)];
+        match (self.state, self.after_rebirth) {
+            (ENTRY_START, _) => white(1.0),
+            (ENTRY_END, _) => {
+                let (from, to) = ENTRY_END_WHITE;
+                let k = (self.in_state as f32 / (ENTRY_END_FRAMES - 1.0)).min(1.0);
+                white(from + (to - from) * k)
+            }
+            (_, Some(t)) if self.hurtbox == 1 => white(RESPAWN_PULSE[t as usize % RESPAWN_PULSE.len()]),
+            _ => [0.0; 4],
         }
     }
 
@@ -174,21 +213,28 @@ mod tests {
         let mut s = Status::default();
         assert_eq!(s.tint(), [0.0; 4]);
         assert_eq!(s.shake(), 0.0);
+        // invulnerable or intangible without a respawn (throws, ledge, dodges, Rest): no tint
+        for hurtbox in [1, 2] {
+            s.hurtbox = hurtbox;
+            assert_eq!(s.tint(), [0.0; 4]);
+        }
+        // after a respawn: a pulse every 11 frames, peaking 1 frame in
         s.hurtbox = 1;
-        let on: Vec<bool> = (0..8)
-            .map(|f| {
-                s.frame = f;
-                s.tint()[3] > 0.0
-            })
-            .collect();
-        assert_eq!(on, [true, true, false, false, true, true, false, false]);
-        s.frame = -2; // the first frames are negative
-        assert!(s.tint()[3] == 0.0);
-        s.hurtbox = 2;
-        s.frame = 0;
-        assert_eq!(s.tint(), [0.55, 0.8, 1.0, 0.45]);
+        let amount = |s: &mut Status, t| {
+            s.after_rebirth = Some(t);
+            s.tint()[3]
+        };
+        assert_eq!(amount(&mut s, 0), 0.0);
+        assert_eq!(amount(&mut s, 1), 0.45);
+        assert!(amount(&mut s, 4) < amount(&mut s, 2));
+        assert_eq!(amount(&mut s, 8), 0.0);
+        assert_eq!(amount(&mut s, 12), 0.45);
+        s.hurtbox = 0;
+        assert_eq!(amount(&mut s, 12), 0.0);
+        s.after_rebirth = None;
+        // being hit: shaking, no flash
         s.flags = flags(1, 0x30);
-        assert_eq!(s.tint()[0], 1.0);
+        assert_eq!(s.tint(), [0.0; 4]);
         assert!(s.hit_frozen() && s.in_hitlag());
         assert_eq!(s.shake(), 0.8);
         s.frame = 1;
@@ -197,6 +243,40 @@ mod tests {
         s.flags = flags(1, 0x20);
         assert!(s.in_hitlag() && !s.hit_frozen());
         assert_eq!(s.shake(), 0.0);
+    }
+
+    #[test]
+    fn entry_is_white_then_fades() {
+        let mut s = Status {
+            state: ENTRY_START,
+            ..Status::default()
+        };
+        assert_eq!(s.tint(), [1.0; 4]);
+        s.state = ENTRY_END;
+        let fade: Vec<f32> = [0, 29, 40]
+            .iter()
+            .map(|&n| {
+                s.in_state = n;
+                s.tint()[3]
+            })
+            .collect();
+        assert_eq!(fade, [0.85, 0.6, 0.6]);
+    }
+
+    #[test]
+    fn looking_back() {
+        // frames: platform (13) up to 5 frames ago, then falling (29)
+        let states = |n: u32| Some(if n >= 5 { 13 } else { 29 });
+        assert_eq!(look_back(states), (4, Some(4)));
+        // left the platform too long ago
+        let long = |n: u32| Some(if n >= 200 { 13 } else { 29 });
+        assert_eq!(look_back(long), (64, None));
+        // the game starts 3 frames ago, no respawn
+        let start = |n: u32| (n < 3).then_some(29);
+        assert_eq!(look_back(start), (2, None));
+        // on the platform now
+        assert_eq!(look_back(|_| Some(13)), (64, None));
+        assert_eq!(look_back(|_| None), (0, None));
     }
 
     #[test]
