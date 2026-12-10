@@ -77,7 +77,7 @@ It is written so that independent agents can each pick up one step, finish it, a
 | 5.2 | Event tracks in the timeline + toggles | 5.1, 2.5 | done |
 | 5.3 | Event navigation + "event → marker" | 5.2, 3.3 | done |
 | 6.1 | Dolphin + ISO locator and isolated Dolphin config | R1, 0.2 | done |
-| 6.2 | HQ render jobs (frame dump → video) | 6.1 | todo |
+| 6.2 | HQ render jobs (frame dump → video) | 6.1 | in progress |
 | 6.3 | Video playback source with frame sync | 6.2, 2.3 | todo |
 | 6.4 | Source switching (2D ⇄ video) | 6.3 | todo |
 | 6.5 | HQ 3D render backend (melee-3d-viewer in a headless browser → video) | R2, 6.2 | todo |
