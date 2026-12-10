@@ -24,7 +24,7 @@ use svr_core::Frame;
 use svr_render3d::camera::{Bounds, Camera, follow};
 use svr_render3d::iso::GameFiles;
 use svr_render3d::stage::{Rect2, StageFile, stage_file};
-use svr_render3d::stage_scene::{FIRST_FRAME, StageEvents, StagePose, StageScene};
+use svr_render3d::stage_scene::{FIRST_FRAME, StageEvents, StagePose, StageScene, later_phase_parts};
 use svr_render3d_gl::{Frame as GlFrame, StageRenderer};
 
 /// What the background thread loads: the stage's meshes and every character's assets.
@@ -54,7 +54,9 @@ pub fn load(iso: &Path, stage: u16, cast: &Cast) -> Result<Scene, String> {
     let stage = if stage == 3 {
         stadium_scene(&mut files, file)?
     } else {
-        StageScene::new(file).map_err(|e| e.to_string())?
+        StageScene::new(file)
+            .map_err(|e| e.to_string())?
+            .without_parts(later_phase_parts(name))
     };
     let stage_start = stage.pose(FIRST_FRAME, &StageEvents::default());
     let all: Vec<f32> = stage_start

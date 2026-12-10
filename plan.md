@@ -237,6 +237,8 @@ but they aren't tested), live spectating of games in progress.
 | 2026-12-10 | **Hiding Dolphin while rendering is an option (Xvfb, Linux), off by default** | Xvfb draws in software (~10–14 frames/s instead of 60); R1's nested KWin fails on NVIDIA (`wl_drm: invalid format`); a visible window keeps renders real time |
 | 2026-12-10 | Replays: **events shorter than their version says are retried zero-padded; stage events before v3.18 are read by claiming v3.18 in the repaired copy** | peppi reads every field its version gates and fails at the end of a short event; slippi-js's v3.17 test replay has 64-byte pre-frame updates and stage events. peppi gates nothing else on 3.18 (checked in its source), the real version is put back on the result, and both happen only in the repaired copy, after peppi refused the file |
 | 2026-12-10 | 3D **status tints from frame dumps**: none for dodges, ledge, throws, Rest or hits; white during `EntryStart`/`EntryEnd`; a white pulse every 11 frames for the 120 frames after the respawn platform | The playback Dolphin shows no tint in those states (frames 300, 686, 962, 1610 of `ko-fd-puff-falcon-v3.20.slp`); the entry and respawn looks were measured from Jigglypuff's body colour frame by frame. Being invulnerable alone (a throw) shows nothing, so the pulse is tied to the respawn, not the hurtbox state |
+| 2026-12-10 | 3D **a stage shows the background phase every match starts in** (`later_phase_parts`: Battlefield parts 1–4, FD part 9 left out) | The game shows one background phase at a time and switches by its own stage code at times that differ between replays (Battlefield in one replay: dark until ~2400, warp at 3000, grid tunnel at 3600, sunset 4200–5400, dark at 6000). Drawing every phase at once was further from the game than drawing the first one |
+| 2026-12-10 | 3D **stage joints flagged hidden are kept and shown or hidden by their animation's `NODE`/`BRANCH` tracks** (HSD's rule) | FD's galaxy (parts 4–8) is flagged hidden in the file and shown by its animation; we dropped hidden joints when loading. The other four legal stages render pixel-identical with the change |
 
 ---
 
@@ -928,6 +930,11 @@ Goal: at frame N of a replay, hand control of port X to a real controller with t
         camera code isn't ported (melee-3d-viewer's `camera.ts` is excluded); fit the behaviour by observation.
   - [ ] Stage backgrounds: FD's galaxy and grid backgrounds are dark in ours; Battlefield's background is a bright swirl where the game
         is dark. What decides FD's galaxy → grid switch (around frames 1900–2100 in some replays, not in others) is unknown.
+        _Part 2: FD's galaxy shows (its joints are flagged hidden and shown by their animation's visibility tracks, which we
+        dropped); each stage shows the background phase a match starts in (FD's galaxy, Battlefield's dark swirl) instead of
+        every phase at once. Still open: Battlefield's swirl is too bright (its alpha is right, about 0.17, so overlapping
+        layers add up: unexplained); the phase switches (FD's grid, Battlefield's warp, grid tunnel and sunset) need the
+        stage's timing._
   - [ ] FoD leaves; FoD's pond (the game uses a reflection; a flat colour would be invented); Pokémon Stadium's big screen (what it shows
         when is unknown; its layers and `OV*` images are in the file). Rock field (`GrPs4.dat`) is by elimination only: check it once a
         replay with a rock transformation is at hand.
@@ -2306,3 +2313,17 @@ _(Append here: gotchas, deviations from the plan, things the next agent must kno
     sets 0–10 in `stage_view --frame 0` looks the same from its camera, so the dark galaxy is more likely a
     material/blend problem than the set choice. The app's test runs used an isolated config with an empty replay
     folder (otherwise the "Replay folders" dialog covers part of the view in screenshots).
+- **2026-12-10 · 6.7 part 2** — branch `step/6.7-3d-polish-2`: stage backgrounds.
+  - `PreparedModel::with_hidden` keeps hidden joints' meshes; `stage_scene::hidden_joints` applies the HIDDEN flag and
+    the visibility tracks (`BRANCH` for a subtree, `NODE` for the joint, a joint's own track over its parent's).
+    `StageScene::without_parts` + `later_phase_parts` leave out the later background phases (app and `stage_view`).
+  - Checked against the playback Dolphin: FD at -60 and 300 (galaxy and stars match), Battlefield sampled every 600
+    frames of a library replay (phases listed in the decision log). `GrIz`, `GrPs`, `GrSt` and `GrOp` render
+    pixel-identical in `stage_view --frame 600` before and after.
+  - Battlefield's swirl (part 5, dobj 1): its TEV alpha stage multiplies the texture alpha by KONST_A (animated
+    0.168–0.183; the colour stage is inactive, `active` bit 30 clear), and our alpha comes out at 0.1–0.2 (checked by
+    drawing alpha as grey), yet the swirl is much brighter than the game's. Likely many overlapping translucent
+    layers (the mesh is skinned to 12 animated bones, no depth writes); not solved. FD's grid phase and Battlefield's
+    other phases need the stage's timing (see the decision log).
+  - `app::tabs::tests::five_tabs_keep_their_own_frame_and_only_the_shown_one_plays` failed once in a full
+    `cargo test` under load and passed 5 times alone: timing-dependent, unrelated to this change.
