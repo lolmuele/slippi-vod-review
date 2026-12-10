@@ -18,7 +18,7 @@
 use crate::anim::{Srt, rest_pose, track};
 use crate::hsd::aobj::{AObj, jtrack};
 use crate::hsd::archive::Result;
-use crate::hsd::scene::{JointTree, Spline};
+use crate::hsd::scene::{JointTree, Spline, jflag};
 use crate::material::{Lighting, TexTable, animate, tex_table, visibility};
 use crate::model::{PreparedModel, Textures, WorldMesh};
 use crate::pose::{pose, srt_matrix};
@@ -126,6 +126,23 @@ struct PartScene {
     by_offset: HashMap<u32, usize>,
     /// Joints a recorded platform height moves: `(joint, platform)`.
     platforms: Vec<(usize, u8)>,
+    /// Left out of every pose (see [`StageScene::without_parts`]).
+    left_out: bool,
+}
+
+/// Background parts the game shows only in later phases of a match, by stage file (`map_head`
+/// part indices). Which phase plays when is the stage's own code (not ported; the switch
+/// times differ between replays), so we show the phase every match starts in. Seen in the
+/// playback Dolphin: Battlefield starts dark (only its faint swirl, part 5) and later shows a
+/// green warp (part 2), the grid tunnel (part 3) and an orange sunset (part 4), part 1 being the
+/// blue one of the same kind; Final Destination starts with the galaxy, without its dark swirl
+/// tunnel (part 9).
+pub fn later_phase_parts(file: &str) -> &'static [usize] {
+    match file {
+        "GrNBa.dat" => &[1, 2, 3, 4],
+        "GrNLa.dat" => &[9],
+        _ => &[],
+    }
 }
 
 /// Fountain of Dreams' side platforms: joints right under the part's root at x = ±47, y = -1.5
@@ -190,7 +207,7 @@ impl StageScene {
         let sources = std::iter::once((None, &file)).chain(extras.iter().map(|(k, f)| (Some(*k), f)));
         for (src, (kind, file)) in sources.enumerate() {
             for (pi, p) in file.parts.iter().enumerate() {
-                let model = PreparedModel::new(&file.archive, &p.tree, &mut textures, &|_| true)?;
+                let model = PreparedModel::with_hidden(&file.archive, &p.tree, &mut textures, &|_| true)?;
                 let anim = (!p.anims.is_empty()).then_some(0);
                 let mat = (!p.mat_anims.is_empty()).then_some(0);
                 let mesh_mat: Vec<Option<(usize, usize)>> = model
@@ -230,6 +247,7 @@ impl StageScene {
                     by_offset: p.tree.index_by_offset(),
                     platforms: platform_joints(&p.tree),
                     blow: blow_sets(&p.anims),
+                    left_out: false,
                 });
             }
         }
@@ -242,12 +260,32 @@ impl StageScene {
         })
     }
 
+    /// Leave the stage file's parts with these `map_head` indices out (see
+    /// [`later_phase_parts`]).
+    pub fn without_parts(mut self, parts: &[usize]) -> StageScene {
+        for ps in &mut self.parts {
+            if ps.src == 0
+                && self
+                    .file
+                    .parts
+                    .get(ps.part)
+                    .is_some_and(|p| parts.contains(&p.index))
+            {
+                ps.left_out = true;
+            }
+        }
+        self
+    }
+
     /// The meshes at replay frame `frame` (see [`FIRST_FRAME`]), with what the replay recorded.
     pub fn pose(&self, frame: i32, events: &StageEvents) -> StagePose {
         let t = (frame - FIRST_FRAME).max(0) as f32;
         let mut out = StagePose::default();
         let fields = events.stadium.unwrap_or_default();
         for (g, ps) in self.parts.iter().enumerate() {
+            if ps.left_out {
+                continue;
+            }
             let file = match ps.src.checked_sub(1) {
                 None => &self.file,
                 Some(k) => match self.extras.get(k) {
@@ -352,7 +390,7 @@ fn joint_values(
     let mut srt = rest_pose(tree);
     let mut paths = Vec::new();
     let n = tree.joints.len();
-    let (mut node, mut branch) = (vec![false; n], vec![false; n]);
+    let (mut node, mut branch) = (vec![None; n], vec![None; n]);
     for (j, a) in anims.unwrap_or(&[]).iter().enumerate().take(n) {
         let (Some(a), Some(s)) = (a, srt.get_mut(j)) else {
             continue;
@@ -382,25 +420,30 @@ fn joint_values(
                 _ => {}
             }
         }
-        let (nd, br) = visibility(a, at);
-        node[j] = nd.is_some_and(|v| !v);
-        branch[j] = br.is_some_and(|v| !v);
+        (node[j], branch[j]) = visibility(a, at);
     }
-    // a hidden branch hides its subtree (parents come before their children)
-    let mut hidden = node;
-    for j in 0..n {
-        let parent_hidden = tree.joints[j]
-            .parent
-            .and_then(|p| branch.get(p).copied())
-            .unwrap_or(false);
-        if parent_hidden {
-            branch[j] = true;
-        }
-        if branch[j] {
-            hidden[j] = true;
-        }
+    (srt, paths, hidden_joints(tree, &node, &branch))
+}
+
+/// Which joints' meshes are hidden: a joint's `HIDDEN` flag, changed by the visibility tracks
+/// as HSD plays them (parents before children): `BRANCH` shows or hides the joint and its whole
+/// subtree, `NODE` the joint alone, and a joint's own track wins over its parent's `BRANCH`.
+fn hidden_joints(tree: &JointTree, node: &[Option<bool>], branch: &[Option<bool>]) -> Vec<bool> {
+    let n = tree.joints.len();
+    // the BRANCH value a joint's subtree gets from it or its ancestors
+    let mut down: Vec<Option<bool>> = vec![None; n];
+    let mut hidden = vec![false; n];
+    for (j, joint) in tree.joints.iter().enumerate() {
+        let inherited = joint.parent.and_then(|p| down.get(p).copied().flatten());
+        let own = branch.get(j).copied().flatten();
+        down[j] = own.or(inherited);
+        let shown = node.get(j).copied().flatten().or(down[j]);
+        hidden[j] = match shown {
+            Some(v) => !v,
+            None => joint.flags & jflag::HIDDEN != 0,
+        };
     }
-    (srt, paths, hidden)
+    hidden
 }
 
 /// [`pose`], with each joint on a path moved to its point carried through its spline joint's
@@ -512,6 +555,72 @@ pub fn spline_point(s: &Spline, f: f32) -> Option<Vec3> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::hsd::scene::JObj;
+
+    /// A chain root → 1 → 2, plus 3 under the root; `hidden` joints carry the HIDDEN flag.
+    fn tree(hidden: &[usize]) -> JointTree {
+        let parents = [None, Some(0), Some(1), Some(0)];
+        JointTree {
+            joints: parents
+                .iter()
+                .enumerate()
+                .map(|(index, &parent)| JObj {
+                    offset: index as u32 * 0x40,
+                    index,
+                    parent,
+                    flags: if hidden.contains(&index) { jflag::HIDDEN } else { 0 },
+                    rot: [0.0; 3],
+                    scale: [1.0; 3],
+                    trans: [0.0; 3],
+                    inv_bind: None,
+                    children: Vec::new(),
+                    dobjs: Vec::new(),
+                    spline: None,
+                    instance: None,
+                })
+                .collect(),
+            dobjs: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn visibility_tracks_show_and_hide_joints() {
+        let none = [None; 4];
+        // the flag alone
+        assert_eq!(
+            hidden_joints(&tree(&[2]), &none, &none),
+            [false, false, true, false]
+        );
+        // a BRANCH track showing joint 1 shows its hidden child; a NODE track only its joint
+        let mut branch = none;
+        branch[1] = Some(true);
+        assert_eq!(
+            hidden_joints(&tree(&[1, 2]), &none, &branch),
+            [false, false, false, false]
+        );
+        let mut node = none;
+        node[1] = Some(true);
+        assert_eq!(
+            hidden_joints(&tree(&[1, 2]), &node, &none),
+            [false, false, true, false]
+        );
+        // hiding the root's branch hides all; a child's own track wins
+        let mut branch = none;
+        branch[0] = Some(false);
+        let mut node = none;
+        node[3] = Some(true);
+        assert_eq!(
+            hidden_joints(&tree(&[]), &node, &branch),
+            [true, true, true, false]
+        );
+    }
+
+    #[test]
+    fn later_phases_by_stage() {
+        assert_eq!(later_phase_parts("GrNBa.dat"), [1, 2, 3, 4]);
+        assert_eq!(later_phase_parts("GrNLa.dat"), [9]);
+        assert!(later_phase_parts("GrIz.dat").is_empty());
+    }
 
     fn spline(kind: u8, pts: &[[f32; 3]], seg: Vec<f32>) -> Spline {
         Spline {

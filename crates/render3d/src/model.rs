@@ -330,12 +330,34 @@ impl PreparedModel {
         textures: &mut Textures,
         show: &dyn Fn(usize) -> bool,
     ) -> Result<PreparedModel> {
+        Self::decode(a, tree, textures, show, false)
+    }
+
+    /// Like [`PreparedModel::new`], with the meshes of hidden joints kept too: an animation's
+    /// visibility track may show them (a stage's background phases). The caller decides what
+    /// is shown, starting from [`jflag::HIDDEN`].
+    pub fn with_hidden(
+        a: &Archive,
+        tree: &JointTree,
+        textures: &mut Textures,
+        show: &dyn Fn(usize) -> bool,
+    ) -> Result<PreparedModel> {
+        Self::decode(a, tree, textures, show, true)
+    }
+
+    fn decode(
+        a: &Archive,
+        tree: &JointTree,
+        textures: &mut Textures,
+        show: &dyn Fn(usize) -> bool,
+        keep_hidden: bool,
+    ) -> Result<PreparedModel> {
         let mut out = Vec::new();
         for d in &tree.dobjs {
             let Some(j) = tree.joints.get(d.joint) else {
                 continue;
             };
-            if j.flags & jflag::HIDDEN != 0 || !show(d.index) {
+            if (j.flags & jflag::HIDDEN != 0 && !keep_hidden) || !show(d.index) {
                 continue;
             }
             let tex = tex_uses(a, d.mobj.as_ref(), textures);
