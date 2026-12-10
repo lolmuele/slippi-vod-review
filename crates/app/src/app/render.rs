@@ -145,7 +145,7 @@ impl Renders {
                 },
                 describe(s),
             ),
-            Some(RenderState::Done { .. }) => ("HQ video ✔".into(), "Rendered; see Renders".into()),
+            Some(RenderState::Done { .. }) => ("HQ video ready".into(), "Rendered; see Renders".into()),
             _ => (
                 "Render HQ".into(),
                 "Make a video of this game with Slippi's playback Dolphin (takes as long as the game)".into(),

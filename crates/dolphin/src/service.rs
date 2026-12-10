@@ -634,8 +634,8 @@ mod tests {
     }
 
     /// A stand-in playback Dolphin for renders: prints what the real one prints with `--cout`
-    /// for a game ending on frame `END`, writes its "dump" with ffmpeg (5 frames short, like the
-    /// real one), and waits for SIGINT. With `SLOW`, it shows a frame every 50 ms and never ends.
+    /// for a game ending on frame 60 when asked to start at -110, writes its "dump" with ffmpeg
+    /// (frames -109 to 57, like the real one), and waits for SIGINT. With `SLOW`, it shows a frame every 50 ms and never ends.
     #[cfg(unix)]
     fn fake_render_dolphin(dir: &Path, slow: bool) -> PathBuf {
         use std::os::unix::fs::PermissionsExt;
@@ -651,14 +651,14 @@ while [ $# -gt 0 ]; do
   shift
 done
 trap 'exit 0' INT TERM
-echo "[PLAYBACK_START_FRAME] -124"
+echo "[PLAYBACK_START_FRAME] -110"
 echo "[GAME_END_FRAME] 60"
 if [ {slow} = 1 ]; then
-  f=-123
+  f=-110
   while true; do echo "[CURRENT_FRAME] $f"; f=$((f+1)); sleep 0.05; done
 fi
-ffmpeg -nostdin -loglevel error -y -f lavfi -i testsrc=size=64x48:rate=60 -frames:v 179 -c:v mpeg4 "$out/$name.avi"
-f=-123
+ffmpeg -nostdin -loglevel error -y -f lavfi -i testsrc=size=64x48:rate=60 -frames:v 167 -c:v mpeg4 "$out/$name.avi"
+f=-110
 while [ $f -le 60 ]; do echo "[CURRENT_FRAME] $f"; f=$((f+1)); done
 while true; do sleep 0.05; done
 "#,
@@ -762,7 +762,7 @@ while true; do sleep 0.05; done
                 info.padded_tail,
                 info.verified
             ),
-            (-123, 184, 2, 3, true)
+            (-123, 184, 14, 3, true)
         );
         assert!(video.starts_with(&cache));
         let cancel = AtomicBool::new(false);

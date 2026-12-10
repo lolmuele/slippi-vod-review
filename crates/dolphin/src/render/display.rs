@@ -24,9 +24,10 @@ fn on_path(name: &str) -> Option<PathBuf> {
         .find(|p| p.is_file())
 }
 
-/// Whether hidden renders are possible here.
+/// Whether hidden renders are possible here (looked up once per run).
 pub fn available() -> bool {
-    cfg!(target_os = "linux") && on_path("Xvfb").is_some()
+    static FOUND: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *FOUND.get_or_init(|| cfg!(target_os = "linux") && on_path("Xvfb").is_some())
 }
 
 fn taken(n: u32) -> bool {

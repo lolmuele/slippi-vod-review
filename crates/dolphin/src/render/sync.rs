@@ -1,27 +1,29 @@
 //! Which replay frames a whole-game dump holds, and the sync check (R1, measured again for
 //! whole games in 6.2).
 //!
-//! Dolphin is asked to start one frame before the game ([`REQUEST_START`]). It then shows every
-//! frame from [`FIRST_FRAME`] on, but its dump starts [`HEAD_NOT_DUMPED`] frames later (measured on
-//! three dumps of two replays with the game timer and the frame a hit's percent appears), and the
-//! last 3–4 frames before it is stopped are never dumped (R1). Dolphin is given the game's last
-//! frame as its end frame and stopped once it shows it, so the final video is: the first dumped frame repeated to fill the head, the dump, and
-//! its last frame repeated to fill the tail (the frozen "GAME!" screen). Video frame `k` then
-//! shows replay frame `FIRST_FRAME + k`.
+//! Dolphin is asked to start at [`REQUEST_START`], a little after the game's first frame: it
+//! fast-forwards there and dumps from the frame after it on (R1's rule, video frame k = replay
+//! frame `startFrame + 1 + k`; measured again in 6.2 by the game timer, also with a second
+//! Dolphin running). Asked to start before the game instead, its dump starts whenever it has
+//! booted: 2 frames late in one run, 4 in another, so that isn't used. Dolphin is given the game's
+//! last frame as its end frame and stopped once it shows it; the last 3–4 frames before the stop
+//! are never dumped (R1). The final video is the first dumped frame repeated for the
+//! [`HEAD`] frames before it (the "Ready" zoom), the dump, and its last frame repeated for the
+//! missing tail (the frozen "GAME!" screen), so video frame `k` shows replay frame
+//! `FIRST_FRAME + k`.
 
 use svr_core::Frame;
 use svr_core::consts::FIRST_FRAME;
 use svr_core::msg::RenderInfo;
 
 /// The comm file's `startFrame` for a whole game.
-pub const REQUEST_START: Frame = FIRST_FRAME - 1;
+pub const REQUEST_START: Frame = -110;
 
-/// Frames at the start of a game that are shown but not dumped.
-pub const HEAD_NOT_DUMPED: u32 = 2;
+/// Frames before the first dumped one (`REQUEST_START + 1`), filled with copies of it.
+pub const HEAD: u32 = (REQUEST_START + 1 - FIRST_FRAME) as u32;
 
-/// The frames before the stop that are never dumped: R1 saw 3 or 4 when Dolphin was given the
-/// end frame (it then waits on the frame after it); fewer when it plays on while stopping.
-pub const TAIL_NOT_DUMPED: std::ops::RangeInclusive<u32> = 0..=4;
+/// The frames before the stop that are never dumped: R1 saw 3 (six runs) or 4 (one).
+pub const TAIL_NOT_DUMPED: std::ops::RangeInclusive<u32> = 3..=4;
 
 /// More missing frames than this at the end, and the dump is treated as broken.
 const TAIL_LIMIT: u32 = 30;
@@ -59,8 +61,8 @@ pub fn check(log: &FrameLog, game_end: Frame, dumped: u32) -> Result<RenderInfo,
     if dumped == 0 {
         return Err("Dolphin dumped no frames".into());
     }
-    let shown_all = log.first == Some(FIRST_FRAME) && log.last.is_some_and(|l| l >= game_end);
-    let wanted = total.saturating_sub(HEAD_NOT_DUMPED);
+    let shown_all = log.first == Some(REQUEST_START) && log.last.is_some_and(|l| l >= game_end);
+    let wanted = total.saturating_sub(HEAD);
     if dumped > wanted {
         // More than expected: keep the start (where the mapping was measured), cut the rest.
         return Ok(RenderInfo {
@@ -68,7 +70,7 @@ pub fn check(log: &FrameLog, game_end: Frame, dumped: u32) -> Result<RenderInfo,
             frame_count: total,
             fps: FPS,
             verified: false,
-            padded_head: HEAD_NOT_DUMPED,
+            padded_head: HEAD,
             padded_tail: 0,
         });
     }
@@ -83,7 +85,7 @@ pub fn check(log: &FrameLog, game_end: Frame, dumped: u32) -> Result<RenderInfo,
         frame_count: total,
         fps: FPS,
         verified: shown_all && log.out_of_order == 0 && TAIL_NOT_DUMPED.contains(&tail),
-        padded_head: HEAD_NOT_DUMPED,
+        padded_head: HEAD,
         padded_tail: tail,
     })
 }
@@ -102,70 +104,69 @@ mod tests {
 
     #[test]
     fn frame_log_notices_skips_and_repeats() {
-        let l = log(-123, 120);
+        let l = log(-110, 120);
         assert_eq!(
             (l.first, l.last, l.count, l.out_of_order),
-            (Some(-123), Some(120), 244, 0)
+            (Some(-110), Some(120), 231, 0)
         );
-        let mut l = log(-123, 10);
+        let mut l = log(-110, 10);
         l.push(10);
         l.push(12);
         assert_eq!(l.out_of_order, 2);
     }
 
-    /// The dumps measured for 6.2 (Xvfb, Dolphin 3.7.0): stopped on frame 120 and 200, they
-    /// held 239 and 319 frames, the first one being frame -121.
+    /// The dumps measured for 6.2 (Xvfb, Dolphin 3.7.0, two runs, one with a second Dolphin
+    /// running): asked to start at -110 and stopped on frame 30, they held 137 frames, the first
+    /// being frame -109 (the timer reads 7:59.98 on frame 1, video frame 110).
     #[test]
     fn measured_dumps_verify() {
-        for (end, dumped) in [(120, 239), (200, 319)] {
-            let info = check(&log(-123, end), end, dumped).unwrap();
-            assert_eq!(
-                info,
-                RenderInfo {
-                    start_frame: -123,
-                    frame_count: (end + 124) as u32,
-                    fps: 60,
-                    verified: true,
-                    padded_head: 2,
-                    padded_tail: 3,
-                }
-            );
-            assert_eq!(info.padded_head + dumped + info.padded_tail, info.frame_count);
-        }
+        assert_eq!(HEAD, 14);
+        let info = check(&log(-110, 30), 30, 137).unwrap();
+        assert_eq!(
+            info,
+            RenderInfo {
+                start_frame: -123,
+                frame_count: 154,
+                fps: 60,
+                verified: true,
+                padded_head: 14,
+                padded_tail: 3,
+            }
+        );
+        assert_eq!(info.padded_head + 137 + info.padded_tail, info.frame_count);
         // Four frames short at the end is still what R1 saw.
-        assert!(check(&log(-123, 120), 120, 238).unwrap().verified);
+        assert!(check(&log(-110, 30), 30, 136).unwrap().verified);
     }
 
     #[test]
     fn suspicious_dumps_are_not_verified() {
         // A skipped frame.
-        let mut l = log(-123, 50);
-        l.push(52);
-        for f in 53..=120 {
+        let mut l = log(-110, 0);
+        l.push(2);
+        for f in 3..=30 {
             l.push(f);
         }
-        assert!(!check(&l, 120, 239).unwrap().verified);
-        // Didn't start at the first frame.
-        assert!(!check(&log(-100, 120), 120, 239).unwrap().verified);
+        assert!(!check(&l, 30, 137).unwrap().verified);
+        // Didn't start where asked.
+        assert!(!check(&log(-123, 30), 30, 137).unwrap().verified);
         // Stopped before the game's end.
-        assert!(!check(&log(-123, 110), 120, 239).unwrap().verified);
+        assert!(!check(&log(-110, 20), 30, 137).unwrap().verified);
         // Too many frames: cut to the game's length, not verified.
-        let info = check(&log(-123, 120), 120, 300).unwrap();
+        let info = check(&log(-110, 30), 30, 200).unwrap();
         assert_eq!(
             (info.verified, info.frame_count, info.padded_tail),
-            (false, 244, 0)
+            (false, 154, 0)
         );
-        // One frame short (Dolphin played on while stopping) is fine.
-        assert!(check(&log(-123, 120), 120, 241).unwrap().verified);
-        // Ten frames short: padded, but not what Dolphin normally does.
-        let info = check(&log(-123, 120), 120, 232).unwrap();
+        // One frame short or ten: padded, but not what Dolphin does.
+        assert!(!check(&log(-110, 30), 30, 138).unwrap().verified);
+        let info = check(&log(-110, 30), 30, 130).unwrap();
         assert_eq!((info.verified, info.padded_tail), (false, 10));
     }
 
     #[test]
     fn broken_dumps_fail() {
-        assert!(check(&log(-123, 120), 120, 0).is_err());
-        assert!(check(&log(-123, 120), 120, 100).is_err(), "100 frames missing");
+        assert!(check(&log(-110, 30), 30, 0).is_err());
+        assert!(check(&log(-110, 30), 30, 50).is_err(), "90 frames missing");
         assert!(check(&FrameLog::default(), -200, 10).is_err());
     }
 }
