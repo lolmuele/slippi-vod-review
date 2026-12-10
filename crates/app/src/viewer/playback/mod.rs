@@ -45,6 +45,23 @@ pub trait FrameSource {
     fn on_seek(&mut self, frame: Frame);
     /// Whether `frame` can be shown now. While it can't, playback holds (buffering).
     fn is_ready(&self, frame: Frame) -> bool;
+    /// Called on every tick with the controller's state, before it moves. A source that plays on
+    /// its own clock (HQ video, 6.3) answers where it is, and the controller follows it while
+    /// playing; the default is the controller's own real-time clock.
+    fn clock(&mut self, _playing: bool, _speed: f32) -> SourceClock {
+        SourceClock::Real
+    }
+}
+
+/// Who moves the frame while playing (see [`FrameSource::clock`]).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum SourceClock {
+    /// The controller's clock: real time × speed.
+    Real,
+    /// The source is showing this frame; the controller follows it forward.
+    At(Frame),
+    /// The source can't play yet (seeking, loading): hold.
+    Waiting,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -253,17 +270,51 @@ impl<C: Clock> PlaybackController<C> {
         }
     }
 
-    /// Advance by the real time since the last tick and hand the current frame to `source`.
-    /// Call once per UI frame.
+    /// The source changed (2D ⇄ video): tell the new one where playback is on the next tick.
+    pub fn resync_source(&mut self) {
+        self.pending_seek = true;
+    }
+
+    /// Advance by the real time since the last tick (or as far as the source's own clock got)
+    /// and hand the current frame to `source`. Call once per UI frame.
     pub fn tick(&mut self, source: &mut dyn FrameSource) {
         if self.pending_seek {
             self.pending_seek = false;
             source.on_seek(self.frame);
         }
+        let clock = source.clock(self.playing, self.speed);
         if self.playing {
-            self.advance(source);
+            match clock {
+                SourceClock::Real => self.advance(source),
+                SourceClock::At(frame) => self.follow(frame),
+                SourceClock::Waiting => {
+                    self.last_tick = Some(self.clock.now());
+                    self.carry = 0.0;
+                    self.set_buffering(true);
+                }
+            }
         }
         source.render_frame(self.frame);
+    }
+
+    /// Playing on the source's clock: move forward to the frame it shows. A source behind the
+    /// controller (it just started) holds it; nothing is ever played backwards.
+    fn follow(&mut self, frame: Frame) {
+        // Real time is kept up to date, so a switch back to it doesn't jump.
+        self.last_tick = Some(self.clock.now());
+        self.carry = 0.0;
+        self.set_buffering(false);
+        let target = frame.clamp(self.first_frame, self.last_frame);
+        let from = self.frame;
+        if target > from {
+            self.frame = target;
+            self.events.push(PlaybackEvent::Crossed { from, to: target });
+            self.events.push(PlaybackEvent::FrameChanged(target));
+        }
+        if self.frame >= self.last_frame {
+            self.pause();
+            self.events.push(PlaybackEvent::ReachedEnd);
+        }
     }
 
     fn advance(&mut self, source: &mut dyn FrameSource) {
@@ -330,11 +381,14 @@ mod tests {
     }
 
     /// Records what the controller asked for; frames above `ready_up_to` aren't ready.
+    /// `own_clock` makes it play on its own clock (like video), answering that value.
     #[derive(Default)]
     struct TestSource {
         rendered: Vec<Frame>,
         seeks: Vec<Frame>,
         ready_up_to: Option<Frame>,
+        own_clock: Option<SourceClock>,
+        clock_calls: Vec<(bool, f32)>,
     }
 
     impl FrameSource for TestSource {
@@ -346,6 +400,10 @@ mod tests {
         }
         fn is_ready(&self, frame: Frame) -> bool {
             self.ready_up_to.is_none_or(|r| frame <= r)
+        }
+        fn clock(&mut self, playing: bool, speed: f32) -> SourceClock {
+            self.clock_calls.push((playing, speed));
+            self.own_clock.unwrap_or(SourceClock::Real)
         }
     }
 
@@ -637,6 +695,92 @@ mod tests {
         c.tick(&mut src);
         assert_eq!(c.frame(), 5);
         assert!(!c.is_playing());
+    }
+
+    #[test]
+    fn follows_a_source_with_its_own_clock() {
+        let (mut c, clock, mut src) = setup(0, 1000);
+        c.set_speed(0.5);
+        c.play();
+        c.take_events();
+        // The source decides: real time doesn't move the frame.
+        src.own_clock = Some(SourceClock::At(0));
+        clock.advance_ms(1000);
+        c.tick(&mut src);
+        assert_eq!(c.frame(), 0);
+        assert_eq!(src.clock_calls.last(), Some(&(true, 0.5)));
+        src.own_clock = Some(SourceClock::At(3));
+        c.tick(&mut src);
+        assert_eq!(c.frame(), 3);
+        src.own_clock = Some(SourceClock::At(7));
+        c.tick(&mut src);
+        let ev = c.take_events();
+        // Every frame reached is crossed once, as with the real clock (markers fire the same).
+        assert_eq!(crossed(&ev), vec![(0, 3), (3, 7)]);
+        assert_eq!(src.rendered.last(), Some(&7));
+        // A source behind the controller holds it; it never plays backwards.
+        src.own_clock = Some(SourceClock::At(5));
+        c.tick(&mut src);
+        assert_eq!(c.frame(), 7);
+        assert!(crossed(&c.take_events()).is_empty());
+    }
+
+    #[test]
+    fn a_waiting_source_holds_then_its_clock_goes_on() {
+        let (mut c, clock, mut src) = setup(0, 1000);
+        c.play();
+        c.take_events();
+        src.own_clock = Some(SourceClock::Waiting);
+        clock.advance_ms(500);
+        c.tick(&mut src);
+        assert_eq!(c.frame(), 0);
+        assert!(c.is_buffering());
+        src.own_clock = Some(SourceClock::At(2));
+        c.tick(&mut src);
+        assert_eq!(c.frame(), 2);
+        assert!(!c.is_buffering());
+        // Back on real time (the video ended): no jump for the time spent on the source's clock.
+        src.own_clock = None;
+        clock.advance(UI_FRAME);
+        c.tick(&mut src);
+        assert_eq!(c.frame(), 3);
+    }
+
+    #[test]
+    fn the_source_clock_stops_at_the_last_frame_and_is_told_when_paused() {
+        let (mut c, _, mut src) = setup(0, 100);
+        c.seek(90);
+        c.play();
+        c.take_events();
+        src.own_clock = Some(SourceClock::At(140));
+        c.tick(&mut src);
+        assert_eq!(c.frame(), 100);
+        assert!(!c.is_playing());
+        let ev = c.take_events();
+        assert_eq!(crossed(&ev), vec![(90, 100)]);
+        assert_eq!(ev.last(), Some(&PlaybackEvent::ReachedEnd));
+        // Paused, the source still hears the state every tick (so it can pause itself), and its
+        // clock moves nothing.
+        src.own_clock = Some(SourceClock::At(10));
+        c.tick(&mut src);
+        assert_eq!(src.clock_calls.last(), Some(&(false, 1.0)));
+        assert_eq!(c.frame(), 100);
+    }
+
+    #[test]
+    fn resync_tells_a_new_source_where_playback_is() {
+        let (mut c, _, mut src) = setup(0, 100);
+        c.seek(40);
+        c.tick(&mut src);
+        let mut other = TestSource::default();
+        c.resync_source();
+        c.tick(&mut other);
+        assert_eq!(other.seeks, vec![40]);
+        assert!(
+            c.take_events()
+                .iter()
+                .all(|e| !matches!(e, PlaybackEvent::Crossed { .. }))
+        );
     }
 
     #[test]

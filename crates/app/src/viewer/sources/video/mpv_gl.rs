@@ -1,6 +1,7 @@
-//! libmpv glue: mpv's render API draws each video frame into an OpenGL framebuffer whose colour
-//! texture is registered with egui, so the video is an ordinary `egui::Image` that overlays can
-//! be painted on top of.
+//! libmpv glue: mpv's render API draws each video frame into an OpenGL framebuffer of ours, and
+//! [`MpvGl::paint`] copies it into the view with an `egui::PaintCallback` (a framebuffer blit), so
+//! overlays painted after it show on top. Copying instead of registering the texture with egui
+//! means a player can be made anywhere the GL context is current, without eframe's `Frame`.
 //!
 //! This is the only module in the workspace that may use `unsafe` (see AGENTS.md). Everything
 //! here must run on the UI thread, with eframe's GL context current (i.e. inside `App::ui` or
@@ -38,28 +39,29 @@ pub struct MpvGl {
     gl: Arc<glow::Context>,
     fbo: glow::Framebuffer,
     texture: glow::Texture,
-    texture_id: egui::TextureId,
     size: [i32; 2],
     frames_rendered: u64,
 }
 
 impl MpvGl {
-    /// Create mpv with the options proven in R0b and connect it to eframe's GL context.
-    pub fn new(
-        frame: &mut eframe::Frame,
-        gpa: GetProcAddress,
-        egui_ctx: egui::Context,
-    ) -> Result<Self, String> {
-        let gl = frame
-            .gl()
-            .cloned()
-            .ok_or("eframe is not using the glow renderer")?;
-
+    /// Create mpv with the options proven in R0b and connect it to eframe's GL context (`gl`
+    /// must be current: call from `App::ui`). It starts paused.
+    pub fn new(gl: Arc<glow::Context>, gpa: GetProcAddress, egui_ctx: egui::Context) -> Result<Self, String> {
         let mpv = Mpv::with_initializer(|init| {
             init.set_property("vo", "libmpv")?;
             init.set_property("hwdec", "auto-safe")?;
             init.set_property("hr-seek", "yes")?;
             init.set_property("keep-open", "yes")?;
+            init.set_property("pause", "yes")?;
+            // no mpv config files, scripts or terminal output: the app decides everything
+            init.set_property("config", "no")?;
+            init.set_property("load-scripts", "no")?;
+            init.set_property("terminal", "no")?;
+            // no on-screen display: its seek bar redraws the old picture while a seek is in
+            // flight, which the frame sync would take for the new one
+            init.set_property("osd-level", 0)?;
+            init.set_property("osd-bar", "no")?;
+            init.set_property("osd-on-seek", "no")?;
             Ok(())
         })
         .map_err(|e| format!("mpv init failed: {e}"))?;
@@ -86,30 +88,40 @@ impl MpvGl {
         render.set_update_callback(move || egui_ctx.request_repaint());
 
         // SAFETY: plain GL object creation with the context current (we are inside `App::ui`).
-        let (fbo, texture) = unsafe {
-            let texture = gl.create_texture()?;
-            gl.bind_texture(glow::TEXTURE_2D, Some(texture));
-            alloc_texture(&gl, 1, 1);
-            gl.tex_parameter_i32(glow::TEXTURE_2D, glow::TEXTURE_MIN_FILTER, glow::LINEAR as i32);
-            gl.tex_parameter_i32(glow::TEXTURE_2D, glow::TEXTURE_MAG_FILTER, glow::LINEAR as i32);
-            gl.tex_parameter_i32(glow::TEXTURE_2D, glow::TEXTURE_WRAP_S, glow::CLAMP_TO_EDGE as i32);
-            gl.tex_parameter_i32(glow::TEXTURE_2D, glow::TEXTURE_WRAP_T, glow::CLAMP_TO_EDGE as i32);
-            gl.bind_texture(glow::TEXTURE_2D, None);
-            let fbo = gl.create_framebuffer()?;
-            gl.bind_framebuffer(glow::FRAMEBUFFER, Some(fbo));
-            gl.framebuffer_texture_2d(
-                glow::FRAMEBUFFER,
-                glow::COLOR_ATTACHMENT0,
-                glow::TEXTURE_2D,
-                Some(texture),
-                0,
-            );
-            gl.bind_framebuffer(glow::FRAMEBUFFER, None);
-            (fbo, texture)
+        let made = unsafe {
+            (|| -> Result<_, String> {
+                let texture = gl.create_texture()?;
+                gl.bind_texture(glow::TEXTURE_2D, Some(texture));
+                alloc_texture(&gl, 1, 1);
+                gl.tex_parameter_i32(glow::TEXTURE_2D, glow::TEXTURE_MIN_FILTER, glow::LINEAR as i32);
+                gl.tex_parameter_i32(glow::TEXTURE_2D, glow::TEXTURE_MAG_FILTER, glow::LINEAR as i32);
+                gl.tex_parameter_i32(glow::TEXTURE_2D, glow::TEXTURE_WRAP_S, glow::CLAMP_TO_EDGE as i32);
+                gl.tex_parameter_i32(glow::TEXTURE_2D, glow::TEXTURE_WRAP_T, glow::CLAMP_TO_EDGE as i32);
+                gl.bind_texture(glow::TEXTURE_2D, None);
+                let fbo = gl.create_framebuffer()?;
+                gl.bind_framebuffer(glow::FRAMEBUFFER, Some(fbo));
+                gl.framebuffer_texture_2d(
+                    glow::FRAMEBUFFER,
+                    glow::COLOR_ATTACHMENT0,
+                    glow::TEXTURE_2D,
+                    Some(texture),
+                    0,
+                );
+                gl.bind_framebuffer(glow::FRAMEBUFFER, None);
+                Ok((fbo, texture))
+            })()
         };
-        // egui takes ownership of the GL texture. We keep its name and only re-allocate its
-        // storage when the video size changes, so the egui id stays valid.
-        let texture_id = frame.register_native_glow_texture(texture);
+        let (fbo, texture) = match made {
+            Ok(m) => m,
+            Err(e) => {
+                // SAFETY: the render context is dropped before the `Mpv` it borrows, each once.
+                unsafe {
+                    drop(render);
+                    drop(Box::from_raw(mpv.as_ptr()));
+                }
+                return Err(format!("OpenGL framebuffer for mpv: {e}"));
+            }
+        };
 
         Ok(Self {
             render: ManuallyDrop::new(render),
@@ -117,7 +129,6 @@ impl MpvGl {
             gl,
             fbo,
             texture,
-            texture_id,
             size: [1, 1],
             frames_rendered: 0,
         })
@@ -148,8 +159,25 @@ impl MpvGl {
         self.mpv().get_property::<String>(name).unwrap_or_default()
     }
 
-    /// Render the newest video frame into the texture, if mpv has one. Call once per UI frame,
-    /// before painting. Returns true when the texture changed.
+    /// Read a number property (`None` if mpv doesn't have it now, e.g. `time-pos` before load).
+    pub fn property_f64(&self, name: &str) -> Option<f64> {
+        self.mpv().get_property::<f64>(name).ok()
+    }
+
+    /// Read a yes/no property (`false` if unavailable).
+    pub fn property_bool(&self, name: &str) -> bool {
+        self.mpv().get_property::<bool>(name).unwrap_or(false)
+    }
+
+    /// Run an mpv command, e.g. `seek 2.05 absolute+exact`.
+    pub fn command(&self, name: &str, args: &[&str]) -> Result<(), String> {
+        self.mpv()
+            .command(name, args)
+            .map_err(|e| format!("mpv {name} failed: {e}"))
+    }
+
+    /// Render the newest video frame into the framebuffer, if mpv has one. Call once per UI
+    /// frame, before painting. Returns true when the picture changed.
     pub fn update(&mut self) -> bool {
         let flags = self.render.update().unwrap_or(0);
         if flags & mpv_render_update::Frame == 0 {
@@ -173,16 +201,51 @@ impl MpvGl {
             self.size = [w, h];
         }
         let fbo = self.fbo.0.get() as i32;
-        // flip = false: row 0 of the texture is the top of the image, which is what egui samples at v = 0.
-        if self.render.render::<GetProcAddress>(fbo, w, h, false).is_err() {
+        // flip = true: upright in GL's bottom-up rows, so `paint` blits it unflipped.
+        if self.render.render::<GetProcAddress>(fbo, w, h, true).is_err() {
             return false;
         }
         self.frames_rendered += 1;
         true
     }
 
-    pub fn texture_id(&self) -> egui::TextureId {
-        self.texture_id
+    /// Show the last rendered picture stretched over `rect` (keep the video's aspect ratio when
+    /// choosing it). Does nothing before the first picture.
+    pub fn paint(&self, painter: &egui::Painter, rect: egui::Rect) {
+        if self.frames_rendered == 0 {
+            return;
+        }
+        let (fbo, [w, h]) = (self.fbo, self.size);
+        let cb = eframe::egui_glow::CallbackFn::new(move |info, painter| {
+            let gl = painter.gl();
+            let vp = info.viewport_in_pixels();
+            // SAFETY: GL calls on egui's paint thread with its context current. `fbo` is only
+            // deleted in `Drop`, which runs on this same thread between frames; a callback queued
+            // in the frame a player was dropped would blit from a deleted name, which GL reports
+            // as an error instead of misbehaving. The blit obeys egui's scissor (the clip rect).
+            // eframe's window has no multisampling (a blit into a multisampled target would fail).
+            unsafe {
+                gl.bind_framebuffer(glow::READ_FRAMEBUFFER, Some(fbo));
+                gl.bind_framebuffer(glow::DRAW_FRAMEBUFFER, painter.intermediate_fbo());
+                gl.blit_framebuffer(
+                    0,
+                    0,
+                    w,
+                    h,
+                    vp.left_px,
+                    vp.from_bottom_px,
+                    vp.left_px + vp.width_px,
+                    vp.from_bottom_px + vp.height_px,
+                    glow::COLOR_BUFFER_BIT,
+                    glow::LINEAR,
+                );
+                gl.bind_framebuffer(glow::FRAMEBUFFER, painter.intermediate_fbo());
+            }
+        });
+        painter.add(egui::PaintCallback {
+            rect,
+            callback: Arc::new(cb),
+        });
     }
 
     /// Video size in pixels once the first frame has been rendered.
@@ -196,25 +259,32 @@ impl MpvGl {
 
     /// Read one RGBA pixel of the last rendered frame (x, y from the top-left). For self-tests.
     pub fn read_pixel(&self, x: i32, y: i32) -> Option<[u8; 4]> {
-        if self.frames_rendered == 0 || x < 0 || y < 0 || x >= self.size[0] || y >= self.size[1] {
+        self.read_row(y, x, 1).and_then(|row| row.first().copied())
+    }
+
+    /// Read `len` RGBA pixels of row `y` from `x` on (from the top-left) of the last rendered
+    /// frame. For self-tests (the frame-number barcode).
+    pub fn read_row(&self, y: i32, x: i32, len: i32) -> Option<Vec<[u8; 4]>> {
+        let [w, h] = self.size;
+        if self.frames_rendered == 0 || x < 0 || y < 0 || len < 1 || x + len > w || y >= h {
             return None;
         }
-        let mut px = [0u8; 4];
-        // SAFETY: GL calls with the context current; the buffer holds exactly one RGBA pixel.
+        let mut buf = vec![0u8; len as usize * 4];
+        // SAFETY: GL calls with the context current; the buffer holds exactly `len` RGBA pixels.
         unsafe {
             self.gl.bind_framebuffer(glow::FRAMEBUFFER, Some(self.fbo));
             self.gl.read_pixels(
                 x,
-                y,
-                1,
+                h - 1 - y, // rows are bottom-up (rendered with flip)
+                len,
                 1,
                 glow::RGBA,
                 glow::UNSIGNED_BYTE,
-                glow::PixelPackData::Slice(Some(&mut px)),
+                glow::PixelPackData::Slice(Some(&mut buf)),
             );
             self.gl.bind_framebuffer(glow::FRAMEBUFFER, None);
         }
-        Some(px)
+        Some(buf.as_chunks::<4>().0.to_vec())
     }
 }
 
@@ -243,12 +313,12 @@ impl Drop for MpvGl {
     /// Must run with the GL context current: drop the player from `App::on_exit` at the latest.
     fn drop(&mut self) {
         // SAFETY: the render context is dropped exactly once, before the `Mpv` it borrows; then
-        // the `Mpv` box is freed exactly once. The texture belongs to egui, so only the
-        // framebuffer is deleted here.
+        // the `Mpv` box is freed exactly once, and our GL objects are deleted.
         unsafe {
             ManuallyDrop::drop(&mut self.render);
             drop(Box::from_raw(self.mpv.as_ptr()));
             self.gl.delete_framebuffer(self.fbo);
+            self.gl.delete_texture(self.texture);
         }
     }
 }

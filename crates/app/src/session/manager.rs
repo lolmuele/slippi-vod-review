@@ -221,6 +221,12 @@ impl Sessions {
     }
 
     /// Whether leaving the open tabs would lose something.
+    /// Let the window close without asking about unsaved tabs (the dev self-checks, which
+    /// change their tab and quit by themselves).
+    pub fn quit_without_asking(&mut self) {
+        self.allow_close = true;
+    }
+
     pub fn unsaved(&self, tabs: &OpenTabs) -> bool {
         tabs.any_unsaved() || tabs_closed(&self.saved_ids, &tabs.uuids())
     }

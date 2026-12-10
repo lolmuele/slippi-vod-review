@@ -1,6 +1,6 @@
 //! slippi-vod-review: a desktop app for reviewing Slippi replays with students.
 //!
-//! Usage: `slippi-vod-review [--video <file>] [--smoke-test] [--session <file.svrsession>] [--replay <file.slp>... [--frame <n>] [--3d] [--screenshot <out.ppm>]]`
+//! Usage: `slippi-vod-review [--video <file>] [--smoke-test] [--session <file.svrsession>] [--replay <file.slp>... [--frame <n>] [--3d] [--hq-video <render.mp4> [--video-check]] [--screenshot <out.ppm>]]`
 //!
 //! The Library tab lists the replays; opening one shows it in a viewer tab of its own. The open
 //! tabs can be saved as a session and opened again (`--session` opens one at start). `--video` plays
@@ -10,6 +10,9 @@
 //! screenshot of the window once that frame is drawn and exits (a dev check for the viewer). `--smoke-test` plays the video (by default the
 //! test clip in `test/media/`) until 30 frames were rendered with real pixels, prints a
 //! summary and exits with 0 (or 1 after a 15 s timeout). It checks the libmpv → GL → egui path.
+//! `--hq-video` shows the replay tabs' HQ video from that file (its sidecar `.json` next to it,
+//! as 6.2's cache writes it); `--video-check` then runs the frame-sync self-check on a render with
+//! a burned-in frame barcode (`viewer::sources::video::check`) and exits with 0 when it's exact.
 
 // Unsafe code is only allowed in the libmpv glue module (viewer::sources::video::mpv_gl).
 #![deny(unsafe_code)]
@@ -41,7 +44,8 @@ use svr_core::Frame;
 use svr_core::msg::{Command, DolphinEvent, Event, IndexEvent, SettingsCommand, SettingsEvent};
 use svr_core::settings::Settings;
 use viewer::events::EventPrefs;
-use viewer::sources::video::{GetProcAddress, VideoPlayer};
+use viewer::sources::video::check::SyncCheck;
+use viewer::sources::video::{GetProcAddress, VideoGl, VideoPlayer};
 use viewer::tab::ViewerTab;
 
 const APP_NAME: &str = "slippi-vod-review";
@@ -65,9 +69,13 @@ struct Args {
     screenshot: Option<PathBuf>,
     /// Show the replay in the 3D view (6.6).
     three_d: bool,
+    /// Show this HQ render in the replay tabs (6.3).
+    hq_video: Option<PathBuf>,
+    /// Run the HQ video sync self-check (6.3).
+    video_check: bool,
 }
 
-const USAGE: &str = "usage: slippi-vod-review [--video <file>] [--smoke-test] [--session <file.svrsession>] [--replay <file.slp>... [--frame <n>] [--3d] [--screenshot <out.ppm>]]";
+const USAGE: &str = "usage: slippi-vod-review [--video <file>] [--smoke-test] [--session <file.svrsession>] [--replay <file.slp>... [--frame <n>] [--3d] [--hq-video <render.mp4> [--video-check]] [--screenshot <out.ppm>]]";
 
 fn parse_args() -> Result<Args, String> {
     let mut args = Args {
@@ -78,6 +86,8 @@ fn parse_args() -> Result<Args, String> {
         frame: None,
         screenshot: None,
         three_d: false,
+        hq_video: None,
+        video_check: false,
     };
     let mut it = std::env::args_os().skip(1);
     while let Some(a) = it.next() {
@@ -85,6 +95,8 @@ fn parse_args() -> Result<Args, String> {
             Some("--video") => args.video = Some(it.next().ok_or("--video needs a path")?.into()),
             Some("--smoke-test") => args.smoke_test = true,
             Some("--3d") => args.three_d = true,
+            Some("--hq-video") => args.hq_video = Some(it.next().ok_or("--hq-video needs a path")?.into()),
+            Some("--video-check") => args.video_check = true,
             Some("--session") => args.session = Some(it.next().ok_or("--session needs a path")?.into()),
             Some("--replay") => args
                 .replays
@@ -109,6 +121,9 @@ fn parse_args() -> Result<Args, String> {
     }
     if args.screenshot.is_some() && args.replays.is_empty() && args.session.is_none() {
         return Err("--screenshot needs --replay or --session".into());
+    }
+    if args.video_check && (args.hq_video.is_none() || args.replays.is_empty()) {
+        return Err("--video-check needs --replay and --hq-video".into());
     }
     if args.smoke_test && args.video.is_none() {
         args.video = default_test_video();
@@ -138,8 +153,19 @@ struct ScreenshotJob {
     ok: Arc<AtomicBool>,
 }
 
+/// `--video-check`: the sync self-check and where its result goes.
+struct VideoCheckJob {
+    check: SyncCheck,
+    ok: Arc<AtomicBool>,
+}
+
 struct SvrApp {
     gpa: Option<GetProcAddress>,
+    /// eframe's GL context and loader, for the viewer tabs' HQ video (6.3).
+    video_gl: Option<VideoGl>,
+    /// `--hq-video`: the render shown in every replay tab, with its sidecar.
+    hq_video: Option<(PathBuf, svr_core::msg::RenderInfo)>,
+    video_check: Option<VideoCheckJob>,
     video: Option<PathBuf>,
     player: Player,
     smoke: Option<SmokeTest>,
@@ -375,6 +401,22 @@ impl SvrApp {
         ctx.request_repaint();
     }
 
+    /// `--video-check`: run the sync self-check on the shown tab, then print and quit.
+    fn check_video(&mut self, ctx: &egui::Context) {
+        let Some(job) = &mut self.video_check else { return };
+        let Some(tab) = self.tabs.active_tab_mut() else {
+            return;
+        };
+        if let Some((summary, ok)) = job.check.update(tab) {
+            println!("{summary}");
+            job.ok.store(ok, Ordering::SeqCst);
+            self.video_check = None;
+            self.sessions.quit_without_asking();
+            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+        }
+        ctx.request_repaint();
+    }
+
     fn start_player(&mut self, ui: &egui::Ui, frame: &mut eframe::Frame) {
         let Some(path) = self.video.clone() else {
             return;
@@ -383,9 +425,14 @@ impl SvrApp {
             self.player = Player::Failed("no OpenGL loader from eframe".into());
             return;
         };
-        let started = VideoPlayer::new(frame, gpa, ui.ctx().clone()).and_then(|p| {
+        let Some(gl) = frame.gl().cloned() else {
+            self.player = Player::Failed("eframe is not using the glow renderer".into());
+            return;
+        };
+        let started = VideoPlayer::new(gl, gpa, ui.ctx().clone()).and_then(|p| {
             p.set_property("loop-file", "inf")?;
             p.set_property("mute", "yes")?;
+            p.set_property("pause", "no")?;
             p.load(&path)?;
             Ok(p)
         });
@@ -425,8 +472,16 @@ impl SvrApp {
             eprintln!("smoke test failed: {e}");
             ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
         } else if smoke.started.elapsed() > SMOKE_TIMEOUT {
+            let (rendered, centre) = match &self.player {
+                Player::Running(p) => {
+                    let size = p.video_size().unwrap_or_default();
+                    let centre = p.read_pixel(size.x as i32 / 2, size.y as i32 / 2);
+                    (p.frames_rendered(), centre)
+                }
+                _ => (0, None),
+            };
             eprintln!(
-                "smoke test failed: only {} good frames after {SMOKE_TIMEOUT:?}",
+                "smoke test failed: only {} good frames after {SMOKE_TIMEOUT:?} ({rendered} rendered, centre pixel {centre:?})",
                 smoke.good_frames
             );
             ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
@@ -599,9 +654,10 @@ impl eframe::App for SvrApp {
             egui::Window::new("Video test")
                 .default_size([480.0, 270.0])
                 .show(ui.ctx(), |ui| {
-                    let image =
-                        egui::Image::new((p.texture_id(), size)).fit_to_exact_size(ui.available_size());
-                    ui.add(image.maintain_aspect_ratio(true));
+                    let avail = ui.available_size();
+                    let scale = (avail.x / size.x).min(avail.y / size.y).max(0.01);
+                    let (rect, _) = ui.allocate_exact_size(size * scale, egui::Sense::hover());
+                    p.paint(ui.painter(), rect);
                 });
         }
         if !in_viewer {
@@ -623,6 +679,14 @@ impl eframe::App for SvrApp {
         }
         if let Some(v) = self.tabs.active_tab_mut() {
             v.iso = self.settings.as_ref().and_then(|s| s.iso_path.clone());
+            v.video_gl = self.video_gl.clone();
+            v.hq_video = match &self.hq_video {
+                Some(given) => Some(given.clone()),
+                None => self
+                    .renders
+                    .video(v.path())
+                    .map(|(p, info)| (p.to_path_buf(), info.clone())),
+            };
             if let Some(s) = &self.settings {
                 v.event_prefs = EventPrefs::from_settings(s);
             }
@@ -653,12 +717,14 @@ impl eframe::App for SvrApp {
         self.show_shortcuts(ui.ctx());
         self.sessions.windows(ui.ctx(), &mut self.tabs);
         self.check_screenshot(ui);
+        self.check_video(ui.ctx());
     }
 
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
         self.sessions.on_exit(&self.tabs);
         // mpv's render context must be freed while the GL context is still current.
         self.player = Player::NotStarted;
+        self.tabs.release_video();
         if let Some(services) = self.services.take() {
             services.shutdown();
         }
@@ -689,6 +755,22 @@ fn main() -> std::process::ExitCode {
         ok: screenshot_ok.clone(),
     });
     let wants_screenshot = screenshot.is_some();
+
+    let hq_video = match &args.hq_video {
+        Some(path) => match read_render_info(path) {
+            Ok(info) => Some((path.clone(), info)),
+            Err(e) => {
+                eprintln!("{e}");
+                return std::process::ExitCode::from(2);
+            }
+        },
+        None => None,
+    };
+    let video_check_ok = Arc::new(AtomicBool::new(false));
+    let video_check = args.video_check.then(|| VideoCheckJob {
+        check: SyncCheck::default(),
+        ok: video_check_ok.clone(),
+    });
 
     let options = eframe::NativeOptions {
         // libmpv's render API needs OpenGL, so always use the glow renderer.
@@ -728,9 +810,14 @@ fn main() -> std::process::ExitCode {
                 {
                     t.set_show_3d(true);
                 }
+                if args.hq_video.is_some()
+                    && let Some(t) = tabs.active_tab_mut()
+                {
+                    t.set_show_video(true);
+                }
             }
-            // The dev screenshot never shows (or touches) the real recovery file.
-            let session_paths = if wants_screenshot {
+            // The dev screenshot and video check never show (or touch) the real recovery file.
+            let session_paths = if wants_screenshot || video_check.is_some() {
                 None
             } else {
                 SessionPaths::platform_default()
@@ -739,8 +826,18 @@ fn main() -> std::process::ExitCode {
             if let Some(path) = args.session {
                 sessions.open(&cc.egui_ctx, &mut tabs, path);
             }
+            let video_gl = match (&cc.gl, &cc.get_proc_address) {
+                (Some(gl), Some(gpa)) => Some(VideoGl {
+                    gl: gl.clone(),
+                    gpa: gpa.clone(),
+                }),
+                _ => None,
+            };
             Ok(Box::new(SvrApp {
                 gpa: cc.get_proc_address.clone(),
+                video_gl,
+                hq_video,
+                video_check,
                 video: args.video,
                 player: Player::NotStarted,
                 smoke,
@@ -775,7 +872,18 @@ fn main() -> std::process::ExitCode {
     if wants_screenshot && !screenshot_ok.load(Ordering::SeqCst) {
         return std::process::ExitCode::FAILURE;
     }
+    if args.video_check && !video_check_ok.load(Ordering::SeqCst) {
+        return std::process::ExitCode::FAILURE;
+    }
     std::process::ExitCode::SUCCESS
+}
+
+/// The sidecar of an HQ render (`<name>.json` next to `<name>.mp4`, as 6.2's cache writes it).
+fn read_render_info(video: &Path) -> Result<svr_core::msg::RenderInfo, String> {
+    let sidecar = video.with_extension("json");
+    let text = std::fs::read_to_string(&sidecar)
+        .map_err(|e| format!("--hq-video: can't read {}: {e}", sidecar.display()))?;
+    serde_json::from_str(&text).map_err(|e| format!("--hq-video: {}: {e}", sidecar.display()))
 }
 
 /// Save an image as binary PPM (no image-encoding dependency needed for a dev check).
