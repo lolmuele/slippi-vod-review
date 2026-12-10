@@ -21,6 +21,7 @@ mod session;
 mod viewer;
 
 use app::dolphin::{DolphinAction, DolphinWindow};
+use app::file_drop::{DropAction, FileDrop};
 use app::keybinds::{self, CommandId, KeyContext, Keymap, ShortcutsWindow};
 use app::tabs::OpenTabs;
 use eframe::egui;
@@ -164,6 +165,8 @@ struct SvrApp {
     /// Shortcut commands taken from the input in `raw_input_hook`, handled in `ui`.
     pending_keys: Vec<CommandId>,
     dolphin: DolphinWindow,
+    /// Files dragged onto the window (2.7).
+    file_drop: FileDrop,
 }
 
 impl SvrApp {
@@ -253,6 +256,34 @@ impl SvrApp {
             }
         }
         viewer
+    }
+
+    /// Open what was dropped on the window, whichever tab is shown (2.7).
+    fn dropped_files(&mut self, ctx: &egui::Context) {
+        for action in self.file_drop.update(ctx, self.settings.as_ref()) {
+            match action {
+                DropAction::OpenReplays(paths) => {
+                    for path in paths {
+                        self.tabs.open(ctx, path, None);
+                    }
+                }
+                DropAction::OpenSession { session, then } => {
+                    self.sessions.open_then(ctx, &mut self.tabs, session, then);
+                }
+                DropAction::AddFolder(path) => {
+                    let Some(settings) = &self.settings else { continue };
+                    let mut new = settings.clone();
+                    match new.add_replay_dir(path) {
+                        Ok(()) => {
+                            if let Some(services) = &self.services {
+                                services.send(Command::Settings(SettingsCommand::Update(new)));
+                            }
+                        }
+                        Err(e) => self.service_warning = Some(e.to_string()),
+                    }
+                }
+            }
+        }
     }
 
     /// The shortcuts window and the cheat sheet; saves changed keys.
@@ -405,6 +436,7 @@ impl eframe::App for SvrApp {
         };
         self.check_smoke_test(ui, new_frame);
         let viewer_commands = self.shortcuts(ui.ctx());
+        self.dropped_files(ui.ctx());
         // Fullscreen and presentation mode show only the viewer.
         let presenting =
             self.tabs.viewer_shown() && self.tabs.active_tab().is_some_and(ViewerTab::presenting);
@@ -691,6 +723,7 @@ fn main() -> std::process::ExitCode {
                 cheat_sheet: false,
                 pending_keys: Vec::new(),
                 dolphin: DolphinWindow::default(),
+                file_drop: FileDrop::default(),
             }))
         }),
     );
