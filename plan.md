@@ -930,8 +930,8 @@ Goal: at frame N of a replay, hand control of port X to a real controller with t
         and star after the blast explosion. HSDLib (MIT) has a portable particle system (`ParticleSystem.cs`, `ParticleGenerator.cs`,
         `Particle.cs`, `ParticleEncoding.cs`). Which effect the game spawns when, where and turned how must come from observation, not
         from melee-3d-viewer's `fx/` (decompilation-derived). The blast dome is a bit brighter than the game's.
-  - [ ] Items: item 0x38 is unidentified (6 frames under the stage in `lras-fod-fox-puff-v3.19.0.slp` from frame 1092); items are drawn
-        after see-through shields (draw order).
+  - [ ] Items: item 0x38 is unidentified (6 frames under the stage in `lras-fod-fox-puff-v3.19.0.slp` from frame 1092); ~~items are drawn
+        after see-through shields (draw order)~~ _fixed: shields are drawn after the items now._
   - [x] Replay reading: `stadiumTransformations.slp` (slippi-js test replay, v3.17) fails with "failed to fill whole buffer"; a v0.1.0
         replay screenshots at frame -123 instead of the asked frame. _Fixed in `crates/replay`: the scan lost the open frame before
         v2.2; events shorter than their version says are retried zero-padded; stage events before v3.18 are kept (see the notes)._

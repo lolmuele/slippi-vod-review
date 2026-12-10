@@ -272,8 +272,9 @@ impl FighterGpu {
         self.bodies.into_iter().chain(self.shields).chain(self.platforms)
     }
 
-    /// Take the new looks, if any, then draw: platforms and bodies, then the see-through
-    /// shields over them. Clears as `f` says on the first draw and turns that off.
+    /// Take the new looks, if any, then draw the platforms and bodies. The see-through shields
+    /// come later ([`FighterGpu::paint_shields`]), after everything solid (items too), so what is
+    /// behind a shield shows through it. Clears as `f` says on the first draw and turns that off.
     pub fn paint(&mut self, gl: &glow::Context, f: &mut GlFrame, looks: Option<Vec<Look>>) {
         for (k, look) in looks.into_iter().flatten().enumerate() {
             let Some(now) = self.now.get_mut(k) else { break };
@@ -294,25 +295,30 @@ impl FighterGpu {
             update(self.shields.get(k), look.shield);
             update(self.platforms.get(k), look.platform);
         }
-        let draw = |r: &StageRenderer, tint: [f32; 4], f: &mut GlFrame| {
-            r.paint_tinted(gl, f, tint);
-            f.clear = None;
-            f.clear_depth = false;
-        };
         for (k, &(body, tint, _, on_platform)) in self.now.iter().enumerate() {
             if let (true, Some(r)) = (on_platform, self.platforms.get(k)) {
-                draw(r, [0.0; 4], f);
+                draw(gl, r, [0.0; 4], f);
             }
             if let (true, Some(r)) = (body, self.bodies.get(k)) {
-                draw(r, tint, f);
-            }
-        }
-        for (k, &(_, _, shield, _)) in self.now.iter().enumerate() {
-            if let (true, Some(r)) = (shield, self.shields.get(k)) {
-                draw(r, [0.0; 4], f);
+                draw(gl, r, tint, f);
             }
         }
     }
+
+    /// The see-through shields of the fighters drawn by the last [`FighterGpu::paint`].
+    pub fn paint_shields(&self, gl: &glow::Context, f: &mut GlFrame) {
+        for (k, &(_, _, shield, _)) in self.now.iter().enumerate() {
+            if let (true, Some(r)) = (shield, self.shields.get(k)) {
+                draw(gl, r, [0.0; 4], f);
+            }
+        }
+    }
+}
+
+fn draw(gl: &glow::Context, r: &StageRenderer, tint: [f32; 4], f: &mut GlFrame) {
+    r.paint_tinted(gl, f, tint);
+    f.clear = None;
+    f.clear_depth = false;
 }
 
 #[cfg(test)]

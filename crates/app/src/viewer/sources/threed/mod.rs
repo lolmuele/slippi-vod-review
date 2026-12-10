@@ -349,6 +349,9 @@ impl ThreeDSource {
             let new = item_pending.lock().ok().and_then(|mut p| p.take());
             let g = &mut *g;
             g.items.paint(gl, &scene.items, new, &f);
+            if let Some(fg) = &g.fighters {
+                fg.paint_shields(gl, &mut f);
+            }
             let new = effect_pending.lock().ok().and_then(|mut p| p.take());
             g.effects.paint(gl, &scene.effects, new, &f);
         });
