@@ -122,9 +122,9 @@ fn exit(cx: &Ctx, p: u8, o: u8, start: usize, e: usize, edge: f32) -> (&'static 
     };
     // Positions along the ledge's direction: larger is closer to the ledge.
     let dir = at_start.x.signum();
-    let how = if q.x * dir < other.x * dir {
-        let rolled = (e.saturating_sub(3)..=e)
-            .any(|k| cx.post(k, p).is_some_and(|r| matches!(r.state, 0xe9 | 0xea)));
+    let how = if q.x * dir <= other.x * dir {
+        let rolled =
+            (e.saturating_sub(3)..=e).any(|k| cx.post(k, p).is_some_and(|r| matches!(r.state, 0xe9 | 0xea)));
         if q.airborne == Some(true) {
             "jumped over"
         } else if rolled {

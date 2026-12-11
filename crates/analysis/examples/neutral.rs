@@ -13,7 +13,9 @@ fn main() {
         };
         let n = svr_analysis::neutral::analyze_replay(&replay);
         for o in &n.openings {
-            let side = |s: &svr_analysis::neutral::Side| format!("{}{}", s.position, if s.airborne { " (air)" } else { "" });
+            let side = |s: &svr_analysis::neutral::Side| {
+                format!("{}{}", s.position, if s.airborne { " (air)" } else { "" })
+            };
             println!(
                 "{:>6} P{} on P{}  {:<13} {:<15} {:<14} {} hits {:.0}%{}  [{} vs {}] after {}",
                 o.frame,
@@ -41,7 +43,13 @@ fn main() {
             );
         }
         for c in &n.control {
-            let pct = |x: u32| if c.neutral_frames == 0 { 0.0 } else { 100.0 * f64::from(x) / f64::from(c.neutral_frames) };
+            let pct = |x: u32| {
+                if c.neutral_frames == 0 {
+                    0.0
+                } else {
+                    100.0 * f64::from(x) / f64::from(c.neutral_frames)
+                }
+            };
             println!(
                 "P{} neutral {} frames: centre {:.0}%, cornered {:.0}%, {} corners, {} escaped",
                 c.port + 1,
@@ -60,7 +68,11 @@ fn main() {
                 r.value,
                 r.wins,
                 r.losses,
-                if r.trades > 0 { format!(" ({} trades)", r.trades) } else { String::new() },
+                if r.trades > 0 {
+                    format!(" ({} trades)", r.trades)
+                } else {
+                    String::new()
+                },
                 r.rate * 100.0
             );
         }

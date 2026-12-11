@@ -52,7 +52,9 @@ pub(super) fn analyze(cx: &Ctx, stats: &Stats, events: &[GameEvent]) -> Vec<Open
             OpeningType::Trade if a < d => true,
             _ => continue,
         };
-        let Some(first) = combo.moves.first() else { continue };
+        let Some(first) = combo.moves.first() else {
+            continue;
+        };
         let h = at(cx, combo.start_frame);
         let before = h.saturating_sub(1);
         let (class, detail) = if trade {
@@ -85,7 +87,13 @@ pub(super) fn analyze(cx: &Ctx, stats: &Stats, events: &[GameEvent]) -> Vec<Open
 }
 
 /// The class and detail of an opening by `a` on `d` whose first hit is at frame index `h`.
-pub(super) fn classify(cx: &Ctx, a: u8, d: u8, h: usize, move_id: u8) -> (&'static str, Option<&'static str>) {
+pub(super) fn classify(
+    cx: &Ctx,
+    a: u8,
+    d: u8,
+    h: usize,
+    move_id: u8,
+) -> (&'static str, Option<&'static str>) {
     let before = h.saturating_sub(1);
     let (Some(pa), Some(pd)) = (cx.post(before, a), cx.post(before, d)) else {
         return ("other", None);
@@ -101,8 +109,10 @@ pub(super) fn classify(cx: &Ctx, a: u8, d: u8, h: usize, move_id: u8) -> (&'stat
         }
     }
 
-    let shielded = (h.saturating_sub(OOS_WITHIN)..h)
-        .any(|k| cx.post(k, a).is_some_and(|q| (GUARD_START..=GUARD_END).contains(&q.state)));
+    let shielded = (h.saturating_sub(OOS_WITHIN)..h).any(|k| {
+        cx.post(k, a)
+            .is_some_and(|q| (GUARD_START..=GUARD_END).contains(&q.state))
+    });
     if shielded {
         let grab = GRAB_MOVES.contains(&move_id);
         return ("out-of-shield", Some(if grab { "grab" } else { "attack" }));
@@ -121,14 +131,20 @@ pub(super) fn classify(cx: &Ctx, a: u8, d: u8, h: usize, move_id: u8) -> (&'stat
 
     let from = h.saturating_sub(LOOK_BACK);
     let towards = |me: u8, them: u8| -> f32 {
-        let (Some(start), Some(end), Some(other)) = (cx.post(from, me), cx.post(before, me), cx.post(from, them)) else {
+        let (Some(start), Some(end), Some(other)) =
+            (cx.post(from, me), cx.post(before, me), cx.post(from, them))
+        else {
             return 0.0;
         };
         (end.x - start.x) * (other.x - start.x).signum()
     };
     let (da, dd) = (towards(a, d), towards(d, a));
     if da >= APPROACH_MIN && da >= dd {
-        let how = if airborne(cx, a, before) { "aerial" } else { "dash-in" };
+        let how = if airborne(cx, a, before) {
+            "aerial"
+        } else {
+            "dash-in"
+        };
         return ("approach", Some(how));
     }
     if dd >= APPROACH_MIN {

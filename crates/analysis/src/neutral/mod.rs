@@ -168,7 +168,14 @@ pub const POSITIONS: [&str; 6] = ["centre", "middle", "ledge", "platform", "offs
 /// What a neutral came after: the first frame of the game, a respawn after a stock was taken,
 /// someone leaving the ledge, someone getting back from offstage, a tech or missed tech, or a
 /// punish that ended on the stage.
-pub const RESETS: [&str; 6] = ["game start", "respawn", "ledge", "recovery", "tech", "punish ended"];
+pub const RESETS: [&str; 6] = [
+    "game start",
+    "respawn",
+    "ledge",
+    "recovery",
+    "tech",
+    "punish ended",
+];
 
 /// A player's stage control over a game's neutral frames.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -254,7 +261,9 @@ pub fn win_rates(openings: &[Opening]) -> Vec<WinRate<u8>> {
 /// Win rates for any player key, e.g. a connect code across a set of replays (9.8): pass each
 /// opening with its attacker's and defender's keys. Sorted by key, then [`DIMENSIONS`] order, then
 /// value.
-pub fn win_rates_by<'a, K: Ord + Clone>(items: impl IntoIterator<Item = (&'a Opening, K, K)>) -> Vec<WinRate<K>> {
+pub fn win_rates_by<'a, K: Ord + Clone>(
+    items: impl IntoIterator<Item = (&'a Opening, K, K)>,
+) -> Vec<WinRate<K>> {
     let mut rows: Vec<WinRate<K>> = Vec::new();
     for (o, a, d) in items {
         for (key, me, them, won) in [
@@ -306,7 +315,11 @@ pub fn win_rates_by<'a, K: Ord + Clone>(items: impl IntoIterator<Item = (&'a Ope
     }
     for r in &mut rows {
         let n = r.wins + r.losses;
-        r.rate = if n == 0 { 0.0 } else { f64::from(r.wins) / f64::from(n) };
+        r.rate = if n == 0 {
+            0.0
+        } else {
+            f64::from(r.wins) / f64::from(n)
+        };
     }
     let rank = |d: &str| DIMENSIONS.iter().position(|k| *k == d).unwrap_or(usize::MAX);
     rows.sort_by(|a, b| {
