@@ -214,6 +214,23 @@ impl FighterData {
         (s.is_finite() && s > 0.0 && s < 1000.0).then_some(s)
     }
 
+    /// The fighter's camera box (`ftData` +0x3C → six floats: the point's height, the box's
+    /// front, back, top and bottom; the sixth isn't used by the camera); `None` when absent or
+    /// absurd.
+    pub fn camera_box(&self) -> Option<crate::gamecam::SubjectBox> {
+        let a = &self.archive;
+        let p = a.ptr(self.root.checked_add(0x3c)?).ok()??;
+        let f = |k: u32| a.f32(p.checked_add(k * 4)?).ok();
+        crate::gamecam::SubjectBox {
+            y_offset: f(0)?,
+            front: f(1)?,
+            back: f(2)?,
+            up: f(3)?,
+            down: f(4)?,
+        }
+        .checked()
+    }
+
     /// The joint the shield sits on (`SBM_PlayerModelLookupTables` +0x11, HSDLib's `ShieldBone`);
     /// `None` when the file has no tables. Not used: it doesn't index our preorder joint list
     /// (Captain Falcon's lands at his feet, Kirby's is past his model's last joint), so the 3D
@@ -360,6 +377,9 @@ pub struct FighterAssets {
     pub state_entries: Vec<Option<usize>>,
     /// The sword trail's look, for the fighters that have one ([`crate::trail`]).
     pub trail: Option<crate::trail::TrailDesc>,
+    /// The fighter's camera box ([`FighterData::camera_box`]; the common box when the file
+    /// doesn't have one).
+    pub camera_box: crate::gamecam::SubjectBox,
 }
 
 /// The shield size used when a data file has none (about the cast's middle; our own number).
@@ -485,6 +505,7 @@ impl FighterAssets {
         }
         let scripts = crate::script::action_scripts(&data.archive, data.root());
         let trail = crate::trail::TrailDesc::read(&data.archive, data.root(), code);
+        let camera_box = data.camera_box().unwrap_or_default();
         let state_entries = motion.map_or_else(Vec::new, |m| {
             let n = usize::from(crate::motion::COMMON_STATES) + m.own_states(code);
             (0..n)
@@ -516,6 +537,7 @@ impl FighterAssets {
             scripts,
             state_entries,
             trail,
+            camera_box,
         })
     }
 

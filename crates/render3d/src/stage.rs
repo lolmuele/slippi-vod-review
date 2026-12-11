@@ -55,6 +55,7 @@ pub struct Part {
 
 /// What a general point marks (HSDLib's `PointType`).
 pub mod point {
+    pub const CAMERA_CENTER: i16 = 148;
     pub const CAMERA_TOP_LEFT: i16 = 149;
     pub const CAMERA_BOTTOM_RIGHT: i16 = 150;
     pub const BLAST_TOP_LEFT: i16 = 151;
@@ -193,15 +194,67 @@ impl StageFile {
         self.rect(point::CAMERA_TOP_LEFT, point::CAMERA_BOTTOM_RIGHT)
     }
 
-    /// The camera settings in `grGroundParam` (`None` without one or with an unreadable one).
-    pub fn camera_view(&self) -> Option<crate::camera::StageView> {
+    /// The game camera's settings ([`crate::gamecam::StageCamera`]): the camera points (148
+    /// centre, 149/150 limits; without all three the game's fallback limits and a zero centre,
+    /// as the game does) and `grGroundParam`'s camera fields; `None` without a readable
+    /// `grGroundParam`.
+    pub fn game_camera(&self) -> Option<crate::gamecam::StageCamera> {
+        use crate::gamecam::StageCamera;
         let a = &self.archive;
         let g = a.public("grGroundParam")?;
-        Some(crate::camera::StageView {
-            fov: f32::from(a.i16(g + 0x08).ok()?),
-            hrot: a.f32(g + 0x1c).ok()?,
-            bubble: a.f32(g + 0x24).ok()?,
-            smooth: a.f32(g + 0x28).ok()?,
+        let int = |o: u32| a.i32(g + o).ok().map(|v| v as f32);
+        let (limits, center) = match (self.camera_limits(), self.point(point::CAMERA_CENTER)) {
+            (Some(l), Some(c)) => (l, glam::Vec2::new(c[0], c[1])),
+            _ => (StageCamera::FALLBACK_LIMITS, glam::Vec2::ZERO),
+        };
+        let blast_top = self
+            .blast_zones()
+            .map_or(StageCamera::FALLBACK_BLAST_TOP, |b| b.top);
+        Some(
+            StageCamera {
+                limits,
+                center,
+                blast_top,
+                fov: f32::from(a.i16(g + 0x08).ok()?),
+                min_distance: int(0x0c)?,
+                max_distance: int(0x10)?,
+                pan: int(0x14)?,
+                turn_y: a.f32(g + 0x18).ok()?,
+                turn_x: a.f32(g + 0x1c).ok()?,
+                track_ratio: a.f32(g + 0x20).ok()?,
+                fixed_zoom: a.f32(g + 0x24).ok()?,
+                track_smooth: a.f32(g + 0x28).ok()?,
+            }
+            .sane(),
+        )
+    }
+
+    /// The stage's quake model (`quake_model_set`: a joint and its animations, HSDLib's
+    /// `SBM_ModelGroup` layout; animations 1, 2 and 3 are the small, medium and large shake):
+    /// each shake's root-joint x and y on every frame it plays. `None` without one.
+    pub fn quake_model(&self) -> Option<crate::gamecam::QuakeModel> {
+        use crate::animjoint::JointAnimation;
+        let a = &self.archive;
+        let at = a.public("quake_model_set")?;
+        let tree = load_joint(a, a.ptr(at).ok()??).ok()?;
+        let anims = pointer_array(a, a.ptr(at + 4).ok()?).ok()?;
+        let shake = |i: usize| -> Vec<glam::Vec2> {
+            let Some(anim) = anims.get(i).and_then(|&o| JointAnimation::parse(a, o).ok()) else {
+                return Vec::new();
+            };
+            // frames 0 to the end frame, each played once (the game frees it after its end)
+            let end = anim.tree.frame_count.clamp(0.0, 600.0) as usize;
+            (0..=end)
+                .map(|f| {
+                    let root = anim.tree.pose(&tree, f as f32).first().map(|j| j.trans);
+                    root.map_or(glam::Vec2::ZERO, |t| glam::Vec2::new(t[0], t[1]))
+                })
+                .collect()
+        };
+        Some(crate::gamecam::QuakeModel {
+            small: shake(1),
+            medium: shake(2),
+            large: shake(3),
         })
     }
 

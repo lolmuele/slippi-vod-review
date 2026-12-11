@@ -11,6 +11,7 @@
 mod cleanup;
 mod effects;
 mod fighters;
+mod follow;
 mod items;
 
 use super::twod::frames::GameFrames;
@@ -21,16 +22,12 @@ use glam::Vec3;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use svr_core::Frame;
-use svr_render3d::camera::{Bounds, Camera, FollowTuning, StageView, follow_smooth};
+use svr_render3d::camera::{Bounds, Camera};
+use svr_render3d::gamecam::{QuakeModel, StageCamera, projection_for, screen_ko_quake_delay};
 use svr_render3d::iso::GameFiles;
-use svr_render3d::stage::{Rect2, StageFile, stage_file};
+use svr_render3d::stage::{StageFile, stage_file};
 use svr_render3d::stage_scene::{FIRST_FRAME, StageEvents, StagePose, StageScene, later_phase_parts};
 use svr_render3d_gl::{Frame as GlFrame, StageRenderer};
-
-/// How many frames before the one shown the follow camera starts from (enough for it to settle).
-const FOLLOW_FRAMES: usize = 300;
-/// How far past the stage's camera limits a fighter still counts for the follow camera.
-const FOLLOW_PAST_LIMITS: f32 = 20.0;
 
 /// What the background thread loads: the stage's meshes and every character's assets.
 pub struct Scene {
@@ -38,10 +35,11 @@ pub struct Scene {
     /// The stage at the first frame (what the GL objects are made from).
     stage_start: StagePose,
     bounds: Bounds,
-    /// The stage's camera limits (the camera doesn't look past them), if the file has them.
-    limits: Option<Rect2>,
-    /// The stage's camera settings (field of view, how it turns).
-    view: StageView,
+    /// The game camera's settings for the stage, its screen shakes, and how long after a screen
+    /// KO's hit the second shake comes.
+    camera: StageCamera,
+    quakes: QuakeModel,
+    screen_ko_delay: Option<usize>,
     /// Every character model (see [`fighters`]).
     fighters: Vec<fighters::Fighter>,
     /// The models of the replay's items and projectiles (see `items`).
@@ -57,8 +55,13 @@ pub fn load(iso: &Path, stage: u16, cast: &Cast) -> Result<Scene, String> {
     let mut files = GameFiles::open_iso(iso).map_err(|e| format!("{}: {e}", iso.display()))?;
     let name = stage_file(stage).ok_or("this stage isn't drawn in 3D yet (only the six legal stages are)")?;
     let file = StageFile::load(&mut files, name).map_err(|e| e.to_string())?;
-    let limits = file.camera_limits();
-    let view = file.camera_view().unwrap_or_default();
+    let camera = file.game_camera().unwrap_or_default();
+    let quakes = file.quake_model().unwrap_or_default();
+    let screen_ko_delay = files
+        .read(svr_render3d::thrown::COMMON_FILE)
+        .ok()
+        .and_then(|b| svr_render3d::hsd::archive::Archive::parse(&b).ok())
+        .and_then(|a| screen_ko_quake_delay(&a));
     let stage = if stage == 3 {
         stadium_scene(&mut files, file)?
     } else {
@@ -78,8 +81,9 @@ pub fn load(iso: &Path, stage: u16, cast: &Cast) -> Result<Scene, String> {
         stage,
         stage_start,
         bounds,
-        limits,
-        view,
+        camera,
+        quakes,
+        screen_ko_delay,
         fighters,
         items: Default::default(),
         effects: Default::default(),
@@ -310,36 +314,21 @@ impl ThreeDSource {
                 *p = Some(shown.models);
             }
         }
-        // the fighters' positions over the last frames, kept inside the stage's camera limits; a
-        // fighter well past them (flying to a blast zone) is left out, as the game's camera does,
-        // so a KO doesn't pull the camera away. Else the camera limits themselves.
-        let window: Vec<Vec<[f32; 2]>> = (i.saturating_sub(FOLLOW_FRAMES)..=i)
-            .map(|k| {
-                game.players
-                    .iter()
-                    .filter_map(|t| t.at(k))
-                    // not dead or respawning (action states 0-10, as the 2D follow camera)
-                    .filter(|s| s.state > 10)
-                    .map(|s| [s.x, s.y])
-                    .filter_map(|p| match scene.limits {
-                        Some(l) => {
-                            let c = l.clamp(p);
-                            let past = (c[0] - p[0]).abs().max((c[1] - p[1]).abs());
-                            (past <= FOLLOW_PAST_LIMITS).then_some(c)
-                        }
-                        None => Some(p),
-                    })
-                    .collect()
-            })
-            .collect();
-        let rest = scene.limits.map_or(scene.bounds, |l| l.bounds(40.0));
-        let tuning = FollowTuning::for_stage(&scene.view);
-        let focus = follow_smooth(window.iter().map(Vec::as_slice), &tuning).unwrap_or(rest);
-        let aspect = rect.width() / rect.height().max(1.0);
-        let center = scene
-            .limits
-            .map_or(Vec3::ZERO, |l| l.bounds(0.0).center() * Vec3::new(1.0, 0.0, 0.0));
-        let mut camera = Camera::following(&focus, center, &scene.view, &tuning, &scene.bounds, aspect);
+        // the game's camera, its picture shown 4:3 as big as fits
+        let setup = follow::CameraSetup {
+            stage: &scene.camera,
+            quakes: &scene.quakes,
+            screen_ko_delay: scene.screen_ko_delay,
+            fighters: &scene.fighters,
+        };
+        let game_cam = follow::camera_at(&setup, game, i);
+        let (fov_y, aspect) = projection_for(game_cam.fov, rect.width() / rect.height().max(1.0));
+        let mut camera = Camera::looking(
+            game_cam.shown_eye(),
+            game_cam.shown_interest(),
+            fov_y,
+            &scene.bounds,
+        );
         camera.yaw += self.yaw;
         camera.pitch += self.pitch;
         camera.zoom(self.zoom);
