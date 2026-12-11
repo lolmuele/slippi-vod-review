@@ -55,6 +55,10 @@ pub struct Post {
     pub last_hit_by: Option<u8>,
     /// 0 = vulnerable, 1 = invulnerable, 2 = intangible (9.1); missing before Slippi 2.1.
     pub hurtbox: Option<u8>,
+    /// Hitlag frames left (9.6); missing before Slippi 3.8.
+    pub hitlag: Option<f32>,
+    /// Knockback velocity (x, y) in units per frame, after DI (9.6); missing before Slippi 3.5.
+    pub knockback: Option<[f32; 2]>,
 }
 
 /// One player (the port's leader; Nana is ignored, like slippi-js) on one frame.
@@ -149,6 +153,13 @@ fn read_player(data: &Data, row: usize) -> Option<PlayerFrame> {
             shield: at!(post.shield, row),
             last_hit_by: Some(at!(post.last_hit_by, row)).filter(|&p: &u8| p < 4),
             hurtbox: opt_at!(post.hurtbox_state, row),
+            hitlag: opt_at!(post.hitlag, row),
+            knockback: post.velocities.as_ref().and_then(|v| {
+                Some([
+                    v.knockback_x.values().get(row).copied()?,
+                    v.knockback_y.values().get(row).copied()?,
+                ])
+            }),
         },
     })
 }
