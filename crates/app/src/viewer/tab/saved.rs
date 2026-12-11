@@ -3,7 +3,7 @@
 
 use super::ViewerTab;
 use crate::session::state::{Baseline, Camera, TabContent, TabDisplay, unsaved};
-use crate::viewer::events::TabEvents;
+use crate::viewer::events::{EventLayout, TabEvents};
 use crate::viewer::markers::Markers;
 use crate::viewer::sources::twod::camera::CameraMode;
 use eframe::egui;
@@ -63,7 +63,10 @@ impl ViewerTab {
         // the user switched every type off.
         let types = &state.view.enabled_event_types;
         let chosen = (display.no_event_types || !types.is_empty()).then(|| types.clone());
-        tab.events = TabEvents::new(chosen, display.combined_events);
+        tab.events = TabEvents::new(
+            chosen,
+            EventLayout::from_flags(display.combined_events, display.events_by_player),
+        );
         tab.session = TabSession {
             uuid: state.id,
             saved: Some(Box::new(Baseline::new(state.clone()))),
@@ -174,7 +177,8 @@ impl ViewerTab {
             markers_armed: self.marker_rt.armed(),
             bind_drawings: self.marker_rt.bind_drawings(),
             captions: self.captions,
-            combined_events: self.events.combined,
+            combined_events: self.events.layout == EventLayout::Combined,
+            events_by_player: self.events.layout == EventLayout::ByPlayer,
             no_event_types: self.events.chosen().is_some_and(<[String]>::is_empty),
         }
     }
@@ -192,6 +196,6 @@ impl ViewerTab {
         self.marker_rt.set_armed(d.markers_armed);
         self.marker_rt.set_bind_drawings(d.bind_drawings);
         self.captions = d.captions;
-        self.events.combined = d.combined_events;
+        self.events.layout = EventLayout::from_flags(d.combined_events, d.events_by_player);
     }
 }

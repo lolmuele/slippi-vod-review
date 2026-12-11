@@ -97,7 +97,7 @@ It is written so that independent agents can each pick up one step, finish it, a
 | 9.6 | Punish quality and DI | 5.1, 9.3 (soft) | done |
 | 9.7 | Analysis tracks in the viewer + coach confirm/override | 9.2, 5.2, 5.3 | todo |
 | 9.8 | Student report across replays | 9.2, 9.4, 9.6 | todo |
-| I.1 | Fix the issues the owner recorded in `issues.txt` (the last step) | every step above | in progress (the two timeline issues, early at the owner's request: `step/I.1-timeline`) |
+| I.1 | Fix the issues the owner recorded in `issues.txt` (the last step) | every step above | todo |
 | F.x | Future work (see §11) | — | later |
 
 **Parallel lanes once 0.x is done** (each lane can have its own agent):
@@ -256,6 +256,7 @@ but they aren't tested), live spectating of games in progress.
 | 2026-12-11 | 8.2 **Releases come from the `Package` workflow on a `v*` tag** that must equal Cargo.toml's version (a `-` suffix = pre-release of that version), after the packages passed their install tests; notes generated from merged PRs; `SHA256SUMS.txt` attached | One workflow builds, tests and publishes the same files; no separate release build that could differ. A PR touching packaging runs the job as a dry run (all but publishing) |
 | 2026-12-11 | 8.2 **The first-run setup is one window, not a paged wizard**, shown until finished or closed (`Settings::setup_done`, so existing installs see it once): the replay folder list (reused from 1.1), Dolphin/ISO status (6.1, optional: warnings, not errors), the essential keys, then "Open the newest replay" | Everything needed fits on one screen; each part stays reachable from the top bar; started with `--replay`/`--session`/`--video`/`--smoke-test` it isn't shown (tests and dev screenshots) |
 | 2026-12-11 | 3D **the game's camera is ported from the Melee decompilation** (`doldecomp/melee` `src/melee/cm/camera.c` and the fighter/stage code that feeds it): our own Rust written from it, with its tuning constants restated in our code; the per-stage and per-fighter values are read from the user's files at run time. Supersedes the "camera is our own" and the fitted-by-eye follow-camera rows. The rest of the 3D view keeps the no-decompilation rule | Owner's decision (2026-12-11): the camera should be exactly like the game's, and the decompilation may be used for camera behaviour. No decompilation code is copied, no game data is committed |
+| 2026-12-11 | Timeline event rows have three layouts (**By type** / **One row** / **By player**), chosen in the Events panel and saved per tab (`combined_events` + new `events_by_player`). By player puts each player's stock losses and every shown event they started (actor, else target) on that player's row, replacing the `stocks.pN` rows; events with no player go to an "Other events" row. Middle-drag pans the zoomed timeline; only the left button seeks or drags items | Owner's issues in `issues.txt`. Reusing the stock rows' ids/labels keeps the player colours; the two saved flags stay readable by older builds |
 
 ---
 
@@ -2545,3 +2546,9 @@ _(Append here: gotchas, deviations from the plan, things the next agent must kno
     more of the scene around it. Compare with `crop=<4:3 part of the 3D rect>` against Dolphin's 640×480 dumps.
   - Removed: `camera::{StageView, FollowTuning, follow_smooth, Camera::following}` and `StageFile::camera_view`;
     `Camera::looking(eye, target, fov, scene)` builds the view; `Camera::framing`/`follow` stay for the dev examples.
+- **2026-12-11 · I.1 (timeline issues)** — `viewer::events::EventLayout` replaces the `combined` bool. By-player rows are
+  built in `TabEvents::tracks` from the `stocks.p*` tracks passed in; `viewer::tab::shown_rows` then hides those stock
+  rows and orders player rows → markers → other event rows. Rows sort ranges before points so a point marker isn't
+  painted under a long punish bar. An event's row is `actor_port`, falling back to `target_port`, so "Stock taken" sits
+  on the taker's row while the stock-loss marks stay on the loser's row, as before. Timeline buttons: left
+  seeks/drags, middle drag pans when zoomed, right does nothing on the timeline itself.

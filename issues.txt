@@ -20,7 +20,9 @@ Open issues
 -----------
 
 - The timelines under the viewer are nice and i like this layout for some things, but i feel like sometimes it'd be better to have them sorted by P1 and P2 and have everything in the respective line (like dying, neutral win, hitting a punish) so you can see which player won/lost or did something good/bad without hovering over it. the option to switch would be cool. [taken: step/I.1-timeline]
+  ! Events panel (right side) → "Timeline rows: By type | One row | By player". By player gives P1 and P2 one row each with their stock losses and every shown event they did (the stock "taken" mark is on the taker's row); events with no player go to an "Other events" row. The choice is saved with the tab in a session.
 
 - Scrolling through the timeline should be possible with middle mouse click, currently middle mouse, left and right mouse all just move the scrubber. (Linux) [taken: step/I.1-timeline]
+  ! Middle-drag now pans the timeline while it's zoomed in (zoom with Ctrl+wheel or the +/− buttons). Only the left button seeks; right click no longer moves the scrubber.
 
 

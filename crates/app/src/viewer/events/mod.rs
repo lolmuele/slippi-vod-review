@@ -74,13 +74,58 @@ impl Detection {
     }
 }
 
+/// How the events are laid out on the timeline.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum EventLayout {
+    /// A row per event type (5.2).
+    #[default]
+    ByType,
+    /// One row for every type, coloured by type (5.2).
+    Combined,
+    /// A row per player, in place of the stock rows: their stock losses and every event they did
+    /// (or that happened to them, when nobody did it), coloured by type (I.1). Shows at a glance
+    /// who won the exchanges.
+    ByPlayer,
+}
+
+impl EventLayout {
+    pub const ALL: [EventLayout; 3] = [Self::ByType, Self::Combined, Self::ByPlayer];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::ByType => "By type",
+            Self::Combined => "One row",
+            Self::ByPlayer => "By player",
+        }
+    }
+
+    pub fn description(self) -> &'static str {
+        match self {
+            Self::ByType => "A timeline row per event type",
+            Self::Combined => "All events in one timeline row, coloured by type",
+            Self::ByPlayer => {
+                "A row per player with their stock losses and everything they did (punishes, neutral wins, \
+                 stocks taken, …) or that happened to them (missed techs, self-destructs, …), coloured by type"
+            }
+        }
+    }
+
+    /// From a saved tab's two flags (`by_player` wins).
+    pub fn from_flags(combined: bool, by_player: bool) -> Self {
+        match (combined, by_player) {
+            (_, true) => Self::ByPlayer,
+            (true, false) => Self::Combined,
+            (false, false) => Self::ByType,
+        }
+    }
+}
+
 /// A tab's events: which types it shows, how, and what was found.
 #[derive(Clone, Debug, Default)]
 pub struct TabEvents {
     /// The types the user picked; `None` = whatever the settings' defaults are.
     chosen: Option<Vec<String>>,
-    /// One combined track instead of one per type.
-    pub combined: bool,
+    pub layout: EventLayout,
     pub detection: Detection,
     /// The list's filter text (not saved).
     pub filter: String,
@@ -92,17 +137,17 @@ pub struct TabEvents {
 
 impl TabEvents {
     /// A tab opened from a session: `chosen` is what it saved (`None` if it followed the defaults).
-    pub fn new(chosen: Option<Vec<String>>, combined: bool) -> Self {
+    pub fn new(chosen: Option<Vec<String>>, layout: EventLayout) -> Self {
         Self {
             chosen,
-            combined,
+            layout,
             ..Self::default()
         }
     }
 
     /// The same choices, nothing detected yet (a duplicated tab).
     pub fn duplicate(&self) -> Self {
-        Self::new(self.chosen.clone(), self.combined)
+        Self::new(self.chosen.clone(), self.layout)
     }
 
     /// The types shown, in registry order.
@@ -221,20 +266,67 @@ impl TabEvents {
 
     /// The timeline tracks for the enabled types (empty until events are detected). A click on
     /// an item seeks `lead_in` frames before the event, but not before `first_frame`.
-    pub fn tracks(&self, prefs: &EventPrefs, lead_in: Frame, first_frame: Frame) -> Vec<Track> {
+    ///
+    /// `players` are the stock-loss rows (`stocks.pN`, 2.5): [`EventLayout::ByPlayer`] makes a
+    /// row from each of them (`events.pN`, same label and colour, its stock losses kept) and adds
+    /// the player's events; the tab then shows those rows in place of the stock rows.
+    pub fn tracks(
+        &self,
+        prefs: &EventPrefs,
+        lead_in: Frame,
+        first_frame: Frame,
+        players: &[Track],
+    ) -> Vec<Track> {
         let Some(events) = self.events() else {
             return Vec::new();
         };
         let enabled = self.enabled(prefs);
         let shown = |e: &&GameEvent| enabled.contains(&e.kind);
         let item = |e: &GameEvent| item(e, event_type(&e.kind), watch_from(e, lead_in, first_frame));
-        if self.combined {
-            if enabled.is_empty() {
-                return Vec::new();
+        match self.layout {
+            EventLayout::ByType => {}
+            EventLayout::Combined => {
+                if enabled.is_empty() {
+                    return Vec::new();
+                }
+                let mut t = Track::new(TRACK_PREFIX, "Events");
+                t.items = events.iter().filter(shown).map(item).collect();
+                return vec![t];
             }
-            let mut t = Track::new(TRACK_PREFIX, "Events");
-            t.items = events.iter().filter(shown).map(item).collect();
-            return vec![t];
+            EventLayout::ByPlayer => {
+                let mut out: Vec<Track> = players
+                    .iter()
+                    .filter_map(|p| Some((stock_track_port(&p.id)?, p)))
+                    .map(|(port, p)| {
+                        let mut t = Track::new(player_track_id(port), p.label.clone());
+                        t.label_color = p.label_color;
+                        t.items = p.items.clone();
+                        t.items.extend(
+                            events
+                                .iter()
+                                .filter(shown)
+                                .filter(|e| row_port(e) == Some(port))
+                                .map(item),
+                        );
+                        stack_for_drawing(&mut t.items);
+                        t
+                    })
+                    .collect();
+                // Events that belong to no player row (none of the 1v1 types today).
+                let mut rest: Vec<TrackItem> = events
+                    .iter()
+                    .filter(shown)
+                    .filter(|e| !row_port(e).is_some_and(|p| out.iter().any(|t| t.id == player_track_id(p))))
+                    .map(item)
+                    .collect();
+                if !rest.is_empty() {
+                    rest.sort_by_key(|i| i.start);
+                    let mut t = Track::new(TRACK_PREFIX, "Other events");
+                    t.items = rest;
+                    out.push(t);
+                }
+                return out;
+            }
         }
         enabled
             .iter()
@@ -291,6 +383,33 @@ pub fn in_registry_order(list: &[String]) -> Vec<String> {
 
 pub fn track_id(type_id: &str) -> String {
     format!("{TRACK_PREFIX}.{type_id}")
+}
+
+/// The id of a player's row in [`EventLayout::ByPlayer`]: `events.p1` for port index 0.
+pub fn player_track_id(port: u8) -> String {
+    format!("{TRACK_PREFIX}.p{}", u16::from(port) + 1)
+}
+
+/// The port index of a stock row (`stocks.p2` → 1).
+fn stock_track_port(id: &str) -> Option<u8> {
+    let n: u8 = id.strip_prefix("stocks.p")?.parse().ok()?;
+    n.checked_sub(1)
+}
+
+/// The player whose row an event goes on: whoever did it (the punisher, the one who took the
+/// stock, the edgeguarder, the self-destructing player), else whoever it happened to (a missed
+/// tech, a stock lost to nobody).
+pub fn row_port(e: &GameEvent) -> Option<u8> {
+    e.actor_port.or(e.target_port)
+}
+
+/// Draw order within a row: ranges first, the longest at the bottom, then single frames on top,
+/// so a neutral win or a stock loss isn't hidden under the punish it starts.
+fn stack_for_drawing(items: &mut [TrackItem]) {
+    items.sort_by_key(|i| match i.end {
+        Some(end) => (0, -(end - i.start), i.start),
+        None => (1, 0, i.start),
+    });
 }
 
 /// Whether a timeline track is one of the event tracks.
@@ -383,7 +502,10 @@ mod tests {
     #[test]
     fn ids_from_a_newer_version_are_kept() {
         let prefs = EventPrefs::default();
-        let mut e = TabEvents::new(Some(vec!["future-thing".into(), "edgeguard".into()]), false);
+        let mut e = TabEvents::new(
+            Some(vec!["future-thing".into(), "edgeguard".into()]),
+            EventLayout::ByType,
+        );
         assert_eq!(e.enabled(&prefs), ["edgeguard"]);
         e.set_enabled(&prefs, "stock-taken", true);
         assert_eq!(e.saved_list(&prefs), ["stock-taken", "edgeguard", "future-thing"]);
@@ -400,7 +522,7 @@ mod tests {
             ..EventPrefs::default()
         };
         let e = ready(sample());
-        let tracks = e.tracks(&prefs, 60, -123);
+        let tracks = e.tracks(&prefs, 60, -123, &[]);
         let ids: Vec<_> = tracks.iter().map(|t| t.id.as_str()).collect();
         assert_eq!(
             ids,
@@ -433,7 +555,7 @@ mod tests {
         assert_eq!(e.counts().get("tech-chase"), None);
 
         // Never seeks before the first frame.
-        assert_eq!(e.tracks(&prefs, 1000, -123)[0].items[0].seek, Some(-123));
+        assert_eq!(e.tracks(&prefs, 1000, -123, &[])[0].items[0].seek, Some(-123));
     }
 
     #[test]
@@ -443,22 +565,81 @@ mod tests {
             ..EventPrefs::default()
         };
         let mut e = ready(sample());
-        e.combined = true;
-        let tracks = e.tracks(&prefs, 60, -123);
+        e.layout = EventLayout::Combined;
+        let tracks = e.tracks(&prefs, 60, -123, &[]);
         assert_eq!(tracks.len(), 1);
         assert_eq!(tracks[0].id, TRACK_PREFIX);
         let starts: Vec<_> = tracks[0].items.iter().map(|i| i.start).collect();
         assert_eq!(starts, [500, 2500, 3000]);
         assert_ne!(tracks[0].items[0].color, tracks[0].items[1].color);
         e.set_all(Vec::new());
-        assert!(e.tracks(&prefs, 60, -123).is_empty());
+        assert!(e.tracks(&prefs, 60, -123, &[]).is_empty());
+    }
+
+    #[test]
+    fn by_player_rows_keep_the_stock_losses_and_add_what_each_player_did() {
+        let prefs = EventPrefs {
+            defaults: vec![
+                "stock-taken".into(),
+                "punish".into(),
+                "missed-tech".into(),
+                "self-destruct".into(),
+            ],
+            ..EventPrefs::default()
+        };
+        let mut events = sample(); // all done by P2 (port 1) to P1
+        let mut missed = ev("missed-tech", 1500, None, None);
+        missed.actor_port = None; // nobody did it: P1's row
+        events.push(missed);
+        let mut sd = ev("self-destruct", 4000, None, None);
+        sd.actor_port = Some(0);
+        sd.target_port = None;
+        events.push(sd);
+        let mut e = ready(events);
+        e.layout = EventLayout::ByPlayer;
+        let mut p1 = Track::new("stocks.p1", "P1 Puff");
+        p1.label_color = Some(Color32::RED);
+        p1.items = vec![TrackItem::at(3000, Color32::RED)];
+        let p2 = Track::new("stocks.p2", "P2 Falcon");
+        let tracks = e.tracks(&prefs, 60, -123, &[p1, p2]);
+        let ids: Vec<_> = tracks.iter().map(|t| t.id.as_str()).collect();
+        assert_eq!(ids, ["events.p1", "events.p2"]);
+        assert!(tracks.iter().all(|t| is_event_track(&t.id)));
+        assert_eq!(tracks[0].label, "P1 Puff");
+        assert_eq!(tracks[0].label_color, Some(Color32::RED));
+        let starts = |t: &Track| t.items.iter().map(|i| i.start).collect::<Vec<_>>();
+        // P1: the stock loss kept, the missed tech nobody caused, the self-destruct.
+        assert_eq!(starts(&tracks[0]), [1500, 3000, 4000]);
+        // P2: the punish range drawn first (under), then the stocks they took.
+        assert_eq!(starts(&tracks[1]), [2500, 500, 3000]);
+        assert_eq!(tracks[1].items[0].end, Some(2600));
+        // Off-player events (none here) would get their own row; a type switched off is gone.
+        e.set_enabled(&prefs, "punish", false);
+        assert_eq!(
+            starts(&e.tracks(&prefs, 60, -123, &[])[0]),
+            [500, 1500, 3000, 4000],
+            "no player rows: all in one"
+        );
+    }
+
+    #[test]
+    fn layouts_round_trip_through_the_saved_flags() {
+        for l in EventLayout::ALL {
+            let (combined, by_player) = (l == EventLayout::Combined, l == EventLayout::ByPlayer);
+            assert_eq!(EventLayout::from_flags(combined, by_player), l);
+        }
+        assert_eq!(EventLayout::from_flags(true, true), EventLayout::ByPlayer);
+        assert_eq!(stock_track_port("stocks.p2"), Some(1));
+        assert_eq!(stock_track_port("stocks.p0"), None);
+        assert_eq!(stock_track_port("markers"), None);
+        assert_eq!(player_track_id(0), "events.p1");
     }
 
     #[test]
     fn nothing_until_detected_and_requests_follow_the_thresholds() {
         let mut e = TabEvents::default();
         let t = EventThresholds::default();
-        assert!(e.tracks(&EventPrefs::default(), 60, -123).is_empty());
+        assert!(e.tracks(&EventPrefs::default(), 60, -123, &[]).is_empty());
         assert!(e.needs_request(&t));
         e.detection = Detection::Waiting(t.clone());
         assert!(!e.needs_request(&t));

@@ -1,7 +1,8 @@
 //! The timeline under the viewport (plan 2.5): a ruler with the game clock, a playhead, and
-//! rows of [`Track`]s. Click or drag anywhere on it to seek; Ctrl+scroll zooms around the
-//! pointer, scrolling pans while zoomed, and the overview strip above the ruler shows (and
-//! drags) the visible stretch. Hovering shows the frame and time, and an item's tooltip.
+//! rows of [`Track`]s. Click or drag anywhere on it with the left button to seek; Ctrl+scroll
+//! zooms around the pointer, scrolling or dragging with the middle button pans while zoomed, and
+//! the overview strip above the ruler shows (and drags) the visible stretch. The right button
+//! does nothing yet. Hovering shows the frame and time, and an item's tooltip.
 //!
 //! Tracks come from outside ([`Track`], [`TrackItem`]): the viewer tab adds the stock-loss
 //! tracks itself; markers (3.3) and game events (5.2) add theirs the same way. The widget only
@@ -206,13 +207,27 @@ impl Timeline {
             }
         }
 
-        // Seeking: press or drag anywhere; a click on an item jumps to it.
+        // Middle-button drag: grab the timeline and move it (while zoomed), never seek.
+        if r.dragged_by(egui::PointerButton::Middle) {
+            ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
+            let px = r.drag_delta().x;
+            if px != 0.0 && view.is_zoomed(first, last) {
+                let frames =
+                    -px / (layout.right - layout.left).max(1.0) * view.span() as f32 + self.pan_carry;
+                let whole = frames.trunc();
+                self.pan_carry = frames - whole;
+                view = view.pan(whole as Frame, first, last);
+            }
+        }
+        let primary_down = ui.input(|i| i.pointer.primary_down());
+
+        // Seeking: press or drag anywhere with the left button; a click on an item jumps to it.
         let pointer_frame = |pos: Pos2| view.frame_at(pos.x, layout.left, layout.right);
         // egui reports neither a click nor a drag for a press and release in the same pass (a
         // quick tap); treat it as a click at the hover position.
         let tapped = r.hovered() && ui.input(|i| i.pointer.primary_pressed() && i.pointer.primary_released());
         // Grab a draggable item when a drag starts on it.
-        if r.drag_started()
+        if r.drag_started_by(egui::PointerButton::Primary)
             && let Some(origin) = ui.input(|i| i.pointer.press_origin())
             && let Some((t, index)) = item_under(tracks, &layout, view, origin)
             && tracks[t].items[index].draggable
@@ -258,7 +273,8 @@ impl Timeline {
             } else if let Some(pos) = r.interact_pointer_pos().or(hover) {
                 push_seek(&mut actions, p.frame, pointer_frame(pos));
             }
-        } else if (r.is_pointer_button_down_on() || r.dragged())
+        } else if primary_down
+            && (r.is_pointer_button_down_on() || r.dragged_by(egui::PointerButton::Primary))
             && let Some(pos) = r.interact_pointer_pos()
         {
             push_seek(&mut actions, p.frame, pointer_frame(pos));
@@ -660,6 +676,57 @@ mod tests {
         assert!((h.frame - 20_000).abs() <= 30, "{}", h.frame);
         h.run(vec![Harness::button(b, false)]);
         assert!((h.frame - 20_000).abs() <= 30);
+    }
+
+    #[test]
+    fn middle_drag_pans_and_other_buttons_dont_seek() {
+        let mut h = Harness::new(Vec::new());
+        // Zoom in so there is something to pan.
+        let y = h.ruler_y();
+        let mid = pos2(h.x(10_000), y);
+        h.run(vec![Event::PointerMoved(mid)]);
+        h.run(vec![Event::Zoom(8.0)]);
+        h.run(Vec::new());
+        let before = h.view();
+        assert!(before.is_zoomed(FIRST, LAST));
+        let frame = h.frame;
+        let press = |button, pressed, pos| Event::PointerButton {
+            pos,
+            button,
+            pressed,
+            modifiers: Modifiers::NONE,
+        };
+        // Middle-drag 200 px to the right: earlier frames come into view, the playhead stays.
+        let y = h.ruler_y();
+        let a = pos2(600.0, y);
+        h.run(vec![Event::PointerMoved(a)]);
+        h.run(vec![press(PointerButton::Middle, true, a)]);
+        for k in 1..=10 {
+            h.run(vec![Event::PointerMoved(pos2(600.0 + 20.0 * k as f32, y))]);
+        }
+        h.run(vec![press(PointerButton::Middle, false, pos2(800.0, y))]);
+        h.run(Vec::new());
+        let after = h.view();
+        let expected = (200.0 / (1090.0 - GUTTER) * before.span() as f32) as Frame;
+        assert!(
+            ((before.start - after.start) - expected).abs() <= expected / 10 + 2,
+            "moved {} frames, expected about {expected}",
+            before.start - after.start
+        );
+        assert_eq!(after.span(), before.span());
+        assert_eq!(h.frame, frame, "the middle button never seeks");
+        // A right click doesn't seek either.
+        let b = pos2(300.0, y);
+        h.run(vec![Event::PointerMoved(b)]);
+        h.run(vec![press(PointerButton::Secondary, true, b)]);
+        h.run(vec![press(PointerButton::Secondary, false, b)]);
+        h.run(Vec::new());
+        assert_eq!(h.frame, frame, "the right button doesn't seek");
+        assert!(
+            !h.actions.iter().any(|a| matches!(a, TimelineAction::Seek(_))),
+            "{:?}",
+            h.actions
+        );
     }
 
     #[test]
