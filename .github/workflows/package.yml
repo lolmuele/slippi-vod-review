@@ -77,10 +77,12 @@ jobs:
           - name: Ubuntu 24.04
             os: ubuntu-24.04
             container: ""
+            distro-packages: libasound2t64
           # The oldest supported distro, as a minimal container (no FUSE in containers: extracted).
           - name: Debian 12
             os: ubuntu-latest
             container: debian:12
+            distro-packages: libasound2
     runs-on: ${{ matrix.os }}
     container: ${{ matrix.container }}
     steps:
@@ -102,7 +104,7 @@ jobs:
           DEBIAN_FRONTEND=noninteractive $SUDO apt-get install -y --no-install-recommends \
             xvfb xauth libgl1 libegl1 libgl1-mesa-dri libx11-6 libx11-xcb1 libxcursor1 libxi6 libxrandr2 \
             libwayland-client0 libwayland-cursor0 libwayland-egl1 libdrm2 libgbm1 \
-            libasound2 libpipewire-0.3-0 libusb-1.0-0 libfontconfig1 libfreetype6 libharfbuzz0b libfribidi0 \
+            ${{ matrix.distro-packages }} libpipewire-0.3-0 libusb-1.0-0 libfontconfig1 libfreetype6 libharfbuzz0b libfribidi0 \
             ffmpeg sqlite3
           if [ -n "${{ matrix.container }}" ]; then echo "APPIMAGE_EXTRACT_AND_RUN=1" >> "$GITHUB_ENV"; fi
           if dpkg -s libfuse2 >/dev/null 2>&1 || dpkg -s libfuse2t64 >/dev/null 2>&1; then
