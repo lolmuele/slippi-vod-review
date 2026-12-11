@@ -1,0 +1,262 @@
+name: Package
+
+# Builds the Linux AppImage and the Windows installer, then installs and starts each on a clean
+# machine (plan step 8.1). Releases (8.2) reuse these jobs' artifacts.
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+    paths:
+      - "packaging/**"
+      - ".github/workflows/package.yml"
+      - "Cargo.lock"
+  workflow_dispatch:
+
+env:
+  CARGO_TERM_COLOR: always
+  # Same pinned Windows libmpv as ci.yml (https://github.com/shinchiro/mpv-winbuild-cmake/releases).
+  MPV_DEV_TAG: "20261207"
+  MPV_DEV_FILE: mpv-dev-x86_64-20261207-git-afd386480c.7z
+  MPV_DEV_SHA256: b3a816437948ed2bd93400f671006004f6c87c900023a18a7678f43bd8b9d1f6
+  # Windows ffmpeg for HQ renders (GPL build, https://github.com/GyanD/codexffmpeg/releases).
+  FFMPEG_WIN_URL: https://github.com/GyanD/codexffmpeg/releases/download/8.0.1/ffmpeg-8.0.1-essentials_build.zip
+  FFMPEG_WIN_SHA256: e2aaeaa0fdbc397d4794828086424d4aaa2102cef1fb6874f6ffd29c0b88b673
+  # Software OpenGL for the Windows test only (the runners have no GPU); never shipped.
+  MESA_WIN_URL: https://github.com/pal1000/mesa-dist-win/releases/download/26.3.1/mesa3d-26.3.1-release-msvc.7z
+  MESA_WIN_SHA256: 64e84cf13d67dd354640bf443ed0445e6a83afd06a5729f0750b3744d633b3f1
+
+jobs:
+  appimage:
+    name: AppImage (built on Debian 12)
+    runs-on: ubuntu-latest
+    # The oldest base we support: the AppImage needs a glibc at least this new (2.36), and it
+    # bundles this distro's libmpv (0.35, client API 2) and ffmpeg.
+    container: debian:12
+    steps:
+      - name: Build dependencies
+        run: |
+          apt-get update
+          DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+            ca-certificates curl git build-essential pkg-config file \
+            libmpv-dev ffmpeg libxkbcommon-x11-0
+
+      - uses: actions/checkout@v4
+
+      - name: Install Rust (rust-toolchain.toml)
+        run: |
+          curl -fsSL --retry 4 https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain none
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: debian12-release
+
+      - name: Build the app
+        run: |
+          rustup toolchain install
+          cargo build --release --locked -p app
+
+      - name: Build the AppImage
+        run: packaging/linux/build-appimage.sh
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: appimage
+          path: dist/*.AppImage
+          if-no-files-found: error
+
+  appimage-test:
+    name: AppImage on ${{ matrix.name }}
+    needs: appimage
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # A stock Ubuntu 24.04 (no libfuse2): the AppImage runs through FUSE 3 as users run it.
+          - name: Ubuntu 24.04
+            os: ubuntu-24.04
+            container: ""
+          # The oldest supported distro, as a minimal container (no FUSE in containers: extracted).
+          - name: Debian 12
+            os: ubuntu-latest
+            container: debian:12
+    runs-on: ${{ matrix.os }}
+    container: ${{ matrix.container }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: appimage
+          path: dist
+
+      - name: Desktop libraries a user has (display server, OpenGL)
+        shell: bash
+        run: |
+          SUDO=""; [ "$(id -u)" = 0 ] || SUDO=sudo
+          $SUDO apt-get update
+          # Mesa's software OpenGL, a virtual X server, and what every desktop has installed:
+          # X11/Wayland, ALSA/PipeWire and font libraries (on linuxdeploy's excludelist, not bundled).
+          # No libfuse2.
+          DEBIAN_FRONTEND=noninteractive $SUDO apt-get install -y --no-install-recommends \
+            xvfb xauth libgl1 libegl1 libgl1-mesa-dri libx11-6 libx11-xcb1 libxcursor1 libxi6 libxrandr2 \
+            libwayland-client0 libwayland-cursor0 libwayland-egl1 libdrm2 libgbm1 \
+            libasound2 libpipewire-0.3-0 libusb-1.0-0 libfontconfig1 libfreetype6 libharfbuzz0b libfribidi0 \
+            ffmpeg sqlite3
+          if [ -n "${{ matrix.container }}" ]; then echo "APPIMAGE_EXTRACT_AND_RUN=1" >> "$GITHUB_ENV"; fi
+          if dpkg -s libfuse2 >/dev/null 2>&1 || dpkg -s libfuse2t64 >/dev/null 2>&1; then
+            echo "libfuse2 is installed on this machine"; else echo "libfuse2 is not installed"; fi
+
+      - name: Libraries missing on this machine
+        shell: bash
+        run: |
+          app="$(ls dist/*.AppImage)"; chmod +x "$app"
+          cd "$RUNNER_TEMP" && "$GITHUB_WORKSPACE/$app" --appimage-extract >/dev/null
+          missing="$(find squashfs-root/usr -type f \( -name '*.so*' -o -path '*/bin/*' -o -path '*/libexec/*' \) \
+            -exec ldd {} \; 2>/dev/null | grep 'not found' | sort -u || true)"
+          echo "${missing:-none}"
+          [ -z "$missing" ]
+
+      - name: Start, play a video, open a replay
+        shell: bash
+        run: |
+          app="$PWD/$(ls dist/*.AppImage)"
+          export HOME="$RUNNER_TEMP/home" XDG_CONFIG_HOME="$RUNNER_TEMP/home/.config" XDG_DATA_HOME="$RUNNER_TEMP/home/.local/share"
+          mkdir -p "$XDG_CONFIG_HOME"
+          ffmpeg -loglevel error -f lavfi -i testsrc=duration=5:size=640x360:rate=60 -c:v libx264 -pix_fmt yuv420p "$RUNNER_TEMP/test.mp4"
+          xvfb-run -a -s "-screen 0 1600x900x24" timeout 120 "$app" --smoke-test --video "$RUNNER_TEMP/test.mp4"
+          xvfb-run -a -s "-screen 0 1600x900x24" timeout 120 "$app" \
+            --replay test/fixtures/ko-fd-puff-falcon-v3.20.slp --frame 2001 --screenshot "$RUNNER_TEMP/replay.ppm"
+          test -s "$RUNNER_TEMP/replay.ppm"
+
+      - name: Index replays
+        shell: bash
+        run: |
+          app="$PWD/$(ls dist/*.AppImage)"
+          export HOME="$RUNNER_TEMP/home" XDG_CONFIG_HOME="$RUNNER_TEMP/home/.config" XDG_DATA_HOME="$RUNNER_TEMP/home/.local/share"
+          mkdir -p "$RUNNER_TEMP/replays" "$XDG_CONFIG_HOME/slippi-vod-review"
+          cp test/fixtures/ko-*.slp test/fixtures/timeout-*.slp "$RUNNER_TEMP/replays/"
+          printf '{"schema_version":1,"replay_dirs":[{"path":"%s","recursive":true}]}\n' "$RUNNER_TEMP/replays" \
+            > "$XDG_CONFIG_HOME/slippi-vod-review/settings.json"
+          # The indexer fills its cache database at start; give it a few seconds, then count the rows.
+          xvfb-run -a -s "-screen 0 1600x900x24" timeout 20 "$app" || [ $? = 124 ]
+          n="$(sqlite3 "$HOME/.cache/slippi-vod-review/library.sqlite3" 'select count(*) from replays')"
+          echo "indexed $n replays"
+          [ "$n" = 3 ]
+
+  windows:
+    name: Windows installer
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust (rust-toolchain.toml)
+        run: rustup toolchain install
+
+      - uses: ilammy/msvc-dev-cmd@v1
+
+      - name: Download libmpv, ffmpeg and Mesa
+        shell: pwsh
+        run: |
+          function Get-Pinned($url, $sha, $out) {
+            Invoke-WebRequest $url -OutFile $out
+            $hash = (Get-FileHash $out -Algorithm SHA256).Hash.ToLower()
+            if ($hash -ne $sha) { throw "hash mismatch for ${url}: $hash" }
+          }
+          $t = $env:RUNNER_TEMP
+          $mpv = Join-Path $t "mpv"; $stage = Join-Path $t "stage"; $mesa = Join-Path $t "mesa"
+          New-Item -ItemType Directory -Force $mpv, $stage, $mesa | Out-Null
+          Get-Pinned "https://github.com/shinchiro/mpv-winbuild-cmake/releases/download/$env:MPV_DEV_TAG/$env:MPV_DEV_FILE" $env:MPV_DEV_SHA256 "$t\mpv.7z"
+          7z x "$t\mpv.7z" "-o$mpv" -y | Out-Null
+          # The archive has no .lib for MSVC: build an import library from the DLL's exports (as ci.yml).
+          $exports = dumpbin /exports "$mpv\libmpv-2.dll" |
+            Select-String '^\s+\d+\s+[0-9A-F]+\s+[0-9A-F]{8}\s+(\S+)' |
+            ForEach-Object { $_.Matches[0].Groups[1].Value }
+          if ($exports.Count -lt 50) { throw "unexpected export count: $($exports.Count)" }
+          (@("EXPORTS") + $exports) | Set-Content "$mpv\mpv.def" -Encoding ascii
+          lib /nologo "/def:$mpv\mpv.def" /name:libmpv-2.dll /machine:x64 "/out:$mpv\mpv.lib"
+          Copy-Item "$mpv\libmpv-2.dll" $stage
+          Get-Pinned $env:FFMPEG_WIN_URL $env:FFMPEG_WIN_SHA256 "$t\ffmpeg.zip"
+          Expand-Archive "$t\ffmpeg.zip" "$t\ffmpeg"
+          $ff = Get-ChildItem "$t\ffmpeg" -Directory | Select-Object -First 1
+          Copy-Item "$($ff.FullName)\bin\ffmpeg.exe" $stage
+          Copy-Item "$($ff.FullName)\LICENSE" "$stage\ffmpeg-LICENSE.txt"
+          Get-Pinned $env:MESA_WIN_URL $env:MESA_WIN_SHA256 "$t\mesa.7z"
+          7z x "$t\mesa.7z" "-o$mesa" -y | Out-Null
+          "LIB=$mpv;$env:LIB" | Out-File $env:GITHUB_ENV -Append -Encoding utf8
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: windows-release
+
+      - name: Build the app
+        run: cargo build --release --locked -p app
+
+      - name: Build the installer
+        shell: pwsh
+        run: |
+          $version = (Select-String -Path Cargo.toml -Pattern '^version\s*=\s*"(.+)"' | Select-Object -First 1).Matches[0].Groups[1].Value
+          Copy-Item target\release\slippi-vod-review.exe "$env:RUNNER_TEMP\stage"
+          New-Item -ItemType Directory -Force dist | Out-Null
+          $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+          if (-not (Test-Path $iscc)) { choco install innosetup -y --no-progress; }
+          & $iscc /Q "/DAppVersion=$version" "/DStage=$env:RUNNER_TEMP\stage" "/DOutDir=$PWD\dist" packaging\windows\slippi-vod-review.iss
+          if ($LASTEXITCODE -ne 0) { throw "iscc failed: $LASTEXITCODE" }
+          Get-ChildItem dist
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows-installer
+          path: dist/*.exe
+          if-no-files-found: error
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install, start, play a video, open a replay, index replays, uninstall
+        shell: pwsh
+        run: |
+          # A clean PATH: the installed app must not depend on the build's libmpv or ffmpeg.
+          $env:PATH = "$env:SystemRoot\System32;$env:SystemRoot;$env:SystemRoot\System32\WindowsPowerShell\v1.0"
+          $setup = (Get-ChildItem dist\*.exe | Select-Object -First 1).FullName
+          $p = Start-Process $setup -ArgumentList "/VERYSILENT", "/CURRENTUSER", "/SUPPRESSMSGBOXES", "/NORESTART", "/LOG=$env:RUNNER_TEMP\install.log" -Wait -PassThru
+          if ($p.ExitCode -ne 0) { Get-Content "$env:RUNNER_TEMP\install.log"; throw "install failed: $($p.ExitCode)" }
+          $dir = "$env:LOCALAPPDATA\Programs\Slippi VOD Review"
+          Get-ChildItem $dir -Recurse | Select-Object FullName, Length
+          if (-not (Test-Path "$env:APPDATA\Microsoft\Windows\Start Menu\Programs\Slippi VOD Review.lnk")) { throw "no Start menu shortcut" }
+          # Test only: the runners have no OpenGL driver, so put Mesa's software one next to the exe.
+          Copy-Item "$env:RUNNER_TEMP\mesa\x64\opengl32.dll", "$env:RUNNER_TEMP\mesa\x64\libgallium_wgl.dll" $dir
+          $env:GALLIUM_DRIVER = "llvmpipe"
+          & "$dir\ffmpeg.exe" -loglevel error -f lavfi -i testsrc=duration=5:size=640x360:rate=60 -c:v libx264 -pix_fmt yuv420p "$env:RUNNER_TEMP\test.mp4"
+          if ($LASTEXITCODE -ne 0) { throw "bundled ffmpeg failed" }
+          $exe = "$dir\slippi-vod-review.exe"
+          $run = Start-Process $exe -ArgumentList "--smoke-test", "--video", "`"$env:RUNNER_TEMP\test.mp4`"" -Wait -PassThru `
+            -RedirectStandardOutput "$env:RUNNER_TEMP\smoke.out" -RedirectStandardError "$env:RUNNER_TEMP\smoke.err"
+          Get-Content "$env:RUNNER_TEMP\smoke.out", "$env:RUNNER_TEMP\smoke.err"
+          if ($run.ExitCode -ne 0) { throw "smoke test failed: $($run.ExitCode)" }
+          $shot = "$env:RUNNER_TEMP\replay.ppm"
+          $run = Start-Process $exe -ArgumentList "--replay", "`"$PWD\test\fixtures\ko-fd-puff-falcon-v3.20.slp`"", "--frame", "2001", "--screenshot", "`"$shot`"" -Wait -PassThru `
+            -RedirectStandardOutput "$env:RUNNER_TEMP\shot.out" -RedirectStandardError "$env:RUNNER_TEMP\shot.err"
+          Get-Content "$env:RUNNER_TEMP\shot.out", "$env:RUNNER_TEMP\shot.err"
+          if ($run.ExitCode -ne 0 -or -not (Test-Path $shot)) { throw "replay screenshot failed: $($run.ExitCode)" }
+          # Index replays: a replay folder in the settings, start the app, count the indexed rows.
+          $replays = "$env:RUNNER_TEMP\replays"; New-Item -ItemType Directory -Force $replays | Out-Null
+          Copy-Item test\fixtures\ko-*.slp, test\fixtures\timeout-*.slp $replays
+          $cfg = "$env:APPDATA\slippi-vod-review\config"; New-Item -ItemType Directory -Force $cfg | Out-Null
+          @{ schema_version = 1; replay_dirs = @(@{ path = $replays; recursive = $true }) } | ConvertTo-Json -Depth 4 |
+            Set-Content "$cfg\settings.json" -Encoding utf8NoBOM
+          $app = Start-Process $exe -PassThru
+          Start-Sleep 20
+          Stop-Process -Id $app.Id -Force
+          Start-Sleep 2
+          $db = "$env:LOCALAPPDATA\slippi-vod-review\cache\library.sqlite3"
+          $n = & "$env:pythonLocation\python.exe" -c "import sqlite3,sys; print(sqlite3.connect(sys.argv[1]).execute('select count(*) from replays').fetchone()[0])" $db
+          "indexed $n replays"
+          if ("$n".Trim() -ne "3") { throw "expected 3 indexed replays" }
+          Remove-Item "$dir\opengl32.dll", "$dir\libgallium_wgl.dll"
+          $p = Start-Process "$dir\unins000.exe" -ArgumentList "/VERYSILENT", "/SUPPRESSMSGBOXES" -Wait -PassThru
+          if ($p.ExitCode -ne 0) { throw "uninstall failed: $($p.ExitCode)" }
+          Start-Sleep 3
+          if (Test-Path $exe) { throw "the app is still installed after the uninstall" }
