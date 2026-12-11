@@ -17,6 +17,7 @@ pub mod material;
 pub mod motion;
 
 pub mod fighter;
+pub mod gamecam;
 pub mod gx;
 pub mod hsd;
 pub mod model;

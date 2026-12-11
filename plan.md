@@ -82,7 +82,7 @@ It is written so that independent agents can each pick up one step, finish it, a
 | 6.4 | Source switching (2D ⇄ video) | 6.3 | done |
 | 6.5 | HQ 3D render backend (melee-3d-viewer in a headless browser → video) | R2, 6.2 | todo |
 | 6.6 | Live 3D view (Rust port of melee-3d-viewer's renderer) | R2, 2.3 | done (first version; open work in 6.7) |
-| 6.7 | 3D view polish and missing pieces (follow-ups to 6.6) | 6.6 | in progress (parts 1–2 merged: replay reading, shield draw order, status tints, stage backgrounds; part 3: particles, hit sparks, dust, sword trails, Fox/Falco shine and Firebird, game-like follow camera; open items listed in the step) |
+| 6.7 | 3D view polish and missing pieces (follow-ups to 6.6) | 6.6 | in progress (parts 1–2 merged: replay reading, shield draw order, status tints, stage backgrounds; part 3: particles, hit sparks, dust, sword trails, Fox/Falco shine and Firebird, game-like follow camera; part 4: the game's camera ported from the decompilation; open items listed in the step) |
 | 7.1 | Take-over stage A (simplest working approach from R3) | R3, 6.1 | todo |
 | 7.2 | Take-over UX in the viewer | 7.1, 2.3 | todo |
 | 7.3 | Take-over stage B: patched playback Dolphin (optional) | 7.2 | todo |
@@ -943,14 +943,14 @@ Goal: at frame N of a replay, hand control of port X to a real controller with t
         _Done (fitted to frame dumps): no tint for dodges, ledge, throws, Rest or hits; white in `EntryStart`/`EntryEnd`; a white pulse
         every 11 frames for the 120 invulnerable frames after a respawn. Still open: the smash-charge flash, element hit flashes
         (electric, fire; the replay doesn't record the element), the pulse pausing during hitlag._
-  - [ ] Camera: during a KO ours zooms into the blast zone while the game stays wide on the stage; FoD's angle differs. The game's
+  - [x] Camera: during a KO ours zooms into the blast zone while the game stays wide on the stage; FoD's angle differs. The game's
         camera code isn't ported (melee-3d-viewer's `camera.ts` is excluded); fit the behaviour by observation. _(Owner, 2026-12-11:
         port it from the decompilation instead, exactly like the game; see the decision log.)_
-        _Part 3: a follow camera fitted by eye to Dolphin (FD, PS, DL): it reads each stage's FOV, sideways turn, framing margin
-        and smoothness from the stage file (HSDLib's `SBM_GroundParam`), turns toward the middle like the game, zooms out fast and
-        in slowly, and ignores fighters more than 20 units past the camera limits (KO flights). Still open: the game zooms out
-        further for fast-moving fighters (DL 3000); the stage's vertical turn (`vrot`) is unused (applied per unit it tilts DL
-        far too much)._
+        _Part 4: the game's match camera ported from the decompilation (`svr_render3d::gamecam`, run by
+        `threed/follow.rs`): fighters' camera boxes, framing, turn, smoothing, the view kept inside the camera limits, KO
+        and bounce screen shakes. Matches Dolphin to the pixel through FD's 3296 KO (every frame 3286–3320) and at the FD,
+        DL and PS reference frames. Still open: character moves' shakes (Jigglypuff's Rollout bounce, Yoshi's down-B,
+        Pikachu's down-B, Bowser), the stage's looping quake, items with a camera box (Poké Ball Pokémon)._
   - [ ] Stage backgrounds: FD's galaxy and grid backgrounds are dark in ours; Battlefield's background is a bright swirl where the game
         is dark. What decides FD's galaxy → grid switch (around frames 1900–2100 in some replays, not in others) is unknown.
         _Part 2: FD's galaxy shows (its joints are flagged hidden and shown by their animation's visibility tracks, which we
@@ -2520,3 +2520,28 @@ _(Append here: gotchas, deviations from the plan, things the next agent must kno
     newest replay" → the replay plays (14 s from start); without them, `~/Slippi` is offered → Add → Open; after
     that the window stays closed. (Under Xvfb without a window manager, keys need `xdotool windowfocus` first.)
   - Not done: Dolphin and ISO can't be set from inside the window (its button opens the Dolphin window).
+- **2026-12-11 · 6.7 part 4** — branch `step/6.7-game-camera`: the game's camera, ported from the decompilation (owner's
+  decision, see the decision log; sources: `doldecomp/melee` `src/melee/cm/camera.c`, `ft/ftcamera.c`, `gr/stage.c`,
+  `gr/ground.c`, `gr/grlib.c`, `lb/lbvector.c`).
+  - `svr_render3d::gamecam::GameCamera::step` is the game's standard-mode update: each fighter's subject (point = position
+    + the box's height; box from `ftData` +0x3C, front × the stage's fixed zoom, eased 0.5 a frame per side), the framed
+    box (× 1.5/1.32/1.16/1 for 1–4 subjects × track ratio, clamped into the camera limits, bottom lowered with distance),
+    the aim (`Camera_80029CF8`), the corners kept inside the limits (`Camera_8002A768`), then the look-at point and eye
+    move a share of the way. The tuning constants are restated in `gamecam::k`; stage values come from `grGroundParam`
+    (`StageFile::game_camera`), the centre from point 148 (without it the game uses its fallback limits ±170/120/−60:
+    Pokémon Stadium's file has none).
+  - The game's polynomial sine (`lbvector_sin`) is used for the corner rays: with the exact sine the view sat 13 px (of
+    480) higher whenever the bottom limit was pushing it (fighters below the stage). Measured with a magenta-edge
+    alignment script against frame-by-frame Dolphin dumps; after the change every frame 3286–3320 lines up at (0, 0).
+  - KO states: 0–3 freeze the subject, 4–10 lift it to the top blast zone, Sleep (11) switches it off, Rebirth (12)
+    respawns it with its point where the platform stops (the first non-Rebirth frame's position). Kirby's up throw
+    freezes both fighters' points. `threed/follow.rs` runs the camera over the 600 frames before the shown one (from
+    the match's first frame when nearer), settling it on the first.
+  - Quakes: `quake_model_set` in the stage file, animations 1–3 (small/medium/large); the root joint's x/y × 10 × a pixel's
+    size at the framed distance, × 1 → 0.6 with distance. Large on the first frame of a blast KO and of a screen KO's hit
+    (states 7/8/10) and again `PlCo.dat` common +0x52C + +0x530 frames later (43); small on a `DownReflect` bounce. A quake
+    asked for on frame N shakes from N+1.
+  - The 3D view shows the game's 4:3 picture as big as the tab allows (projection aspect = viewport × 1.2173/1.3333) and
+    more of the scene around it. Compare with `crop=<4:3 part of the 3D rect>` against Dolphin's 640×480 dumps.
+  - Removed: `camera::{StageView, FollowTuning, follow_smooth, Camera::following}` and `StageFile::camera_view`;
+    `Camera::looking(eye, target, fov, scene)` builds the view; `Camera::framing`/`follow` stay for the dev examples.
