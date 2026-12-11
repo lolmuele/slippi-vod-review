@@ -61,8 +61,17 @@ fn dropped(cx: &Ctx, c: &Conversion, starts: &[usize]) -> Option<Dropped> {
     let last = combo.moves.last()?;
     let t = super::index(cx, last.frame)?;
     let start = super::index(cx, combo.start_frame)?;
-    let next = starts.iter().copied().filter(|&s| s > start).min().unwrap_or(cx.len());
-    let limit = |n: usize| (t + n).min(next.saturating_sub(1)).min(cx.len().saturating_sub(1));
+    let next = starts
+        .iter()
+        .copied()
+        .filter(|&s| s > start)
+        .min()
+        .unwrap_or(cx.len());
+    let limit = |n: usize| {
+        (t + n)
+            .min(next.saturating_sub(1))
+            .min(cx.len().saturating_sub(1))
+    };
     let state = |j: usize| cx.post(j, d).map_or(0, |q| q.state);
     let make = |kind: &str, at: usize, until: usize| Dropped {
         frame: combo.start_frame,
@@ -77,7 +86,9 @@ fn dropped(cx: &Ctx, c: &Conversion, starts: &[usize]) -> Option<Dropped> {
     let mut found: Vec<Dropped> = Vec::new();
 
     // A missed tech.
-    if let Some(m) = (t + 1..=limit(TECH_WITHIN)).find(|&j| matches!(state(j), states::DOWN_UP | states::DOWN_DOWN)) {
+    if let Some(m) =
+        (t + 1..=limit(TECH_WITHIN)).find(|&j| matches!(state(j), states::DOWN_UP | states::DOWN_DOWN))
+    {
         let up = (m..cx.len())
             .find(|&j| !(DOWN_START..=DOWN_END).contains(&state(j)))
             .unwrap_or(cx.len());
@@ -98,8 +109,9 @@ fn dropped(cx: &Ctx, c: &Conversion, starts: &[usize]) -> Option<Dropped> {
         };
         if let Some(h) = (t + 1..=limit(OFFSTAGE_WITHIN)).find(|&j| helpless(j)) {
             let back = (h..cx.len()).find(|&j| {
-                cx.post(j, d)
-                    .is_some_and(|q| is_dead(q.state) || states::hanging(q.state) || !stage.offstage(q.x, q.y))
+                cx.post(j, d).is_some_and(|q| {
+                    is_dead(q.state) || states::hanging(q.state) || !stage.offstage(q.x, q.y)
+                })
             });
             if let Some(b) = back
                 && !is_dead(state(b))
@@ -112,8 +124,12 @@ fn dropped(cx: &Ctx, c: &Conversion, starts: &[usize]) -> Option<Dropped> {
 
     // A regrab that missed.
     if THROWS.contains(&last.move_id) {
-        let grab = (t + 1..=limit(REGRAB_WITHIN))
-            .find(|&j| cx.post(j, a).is_some_and(|q| matches!(q.state, GRAB | DASH_GRAB)) && cx.post(j - 1, a).is_some_and(|q| !matches!(q.state, GRAB | DASH_GRAB)));
+        let grab = (t + 1..=limit(REGRAB_WITHIN)).find(|&j| {
+            cx.post(j, a).is_some_and(|q| matches!(q.state, GRAB | DASH_GRAB))
+                && cx
+                    .post(j - 1, a)
+                    .is_some_and(|q| !matches!(q.state, GRAB | DASH_GRAB))
+        });
         if let Some(g) = grab
             && !followed(cx, a, d, t + 1, g + FOLLOW)
         {

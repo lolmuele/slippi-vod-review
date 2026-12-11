@@ -158,7 +158,11 @@ pub fn analyze(game: &Game, stats: &Stats, bench: &Benchmark) -> Report {
     let t = EventThresholds::default();
     let cx = Ctx::new(game, &t);
     Report {
-        conversions: stats.conversions.iter().filter_map(|c| quality(&cx, c, bench)).collect(),
+        conversions: stats
+            .conversions
+            .iter()
+            .filter_map(|c| quality(&cx, c, bench))
+            .collect(),
         dropped: dropped::detect(&cx, stats),
         missed_kills: missed_kills(&cx, stats, bench),
         hits: di::hits(&cx, stats),
@@ -184,7 +188,10 @@ fn quality(cx: &Ctx, c: &Conversion, bench: &Benchmark) -> Option<ConversionQual
         return None;
     }
     let (a, d) = (combo.last_hit_by, combo.player_index);
-    let cell = match (character(cx, a, combo.start_frame), character(cx, d, combo.start_frame)) {
+    let cell = match (
+        character(cx, a, combo.start_frame),
+        character(cx, d, combo.start_frame),
+    ) {
         (Some(ca), Some(cd)) => bench.damage(ca, cd, combo.start_percent),
         _ => None,
     };
@@ -217,13 +224,18 @@ fn missed_kills(cx: &Ctx, stats: &Stats, bench: &Benchmark) -> Vec<MissedKill> {
     for c in stats.conversions.iter().filter(|c| !c.combo.did_kill) {
         let combo = &c.combo;
         let (a, d) = (combo.last_hit_by, combo.player_index);
-        let (Some(ca), Some(cd)) = (character(cx, a, combo.start_frame), character(cx, d, combo.start_frame)) else {
+        let (Some(ca), Some(cd)) = (
+            character(cx, a, combo.start_frame),
+            character(cx, d, combo.start_frame),
+        ) else {
             continue;
         };
         let Some(cell) = bench.kills(ca, cd).filter(|k| k.count() >= MIN_KILLS) else {
             continue;
         };
-        let Some(kill_percent) = cell.median_percent() else { continue };
+        let Some(kill_percent) = cell.median_percent() else {
+            continue;
+        };
         let hit = combo.moves.iter().find(|m| {
             percent_before(cx, d, m.frame) >= kill_percent && cell.move_count(m.move_id) >= MIN_KILL_MOVE
         });

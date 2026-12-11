@@ -130,6 +130,26 @@ them. Print them with `cargo run -p svr-analysis --example neutral -- <file.slp>
 | `ko-ps-roy-puff-v3.19.1.slp` | 89, 776 | P1: other | Puff stands still; Roy up-Bs from right beside her |
 | | 1438, 2295 | P1: approach (dash-in) | Roy runs in and up-Bs |
 
+## Reviewed dropped punishes and DI (step 9.6)
+
+Reviewed frame by frame (action states, positions, jumps left, the stick on the last hitlag frame and the knockback
+velocity after it); `crates/analysis/src/punish_quality/tests.rs` asserts them. Print a report with
+`cargo run -p svr-analysis --example punish_quality -- <file.slp>…`.
+
+| File | Frame | Finding | What happens |
+|---|---|---|---|
+| `ko-fd-puff-falcon-v3.20.slp` | 961 → 1199…1218 | dropped: offstage | Falcon's dair sends Puff to x −155; she uses all five mid-air jumps (the last at 1199) and two Pounds and grabs the ledge at 1218; Falcon stays on the stage |
+| | 4465 → 4506…4567 | dropped: missed tech | After Falcon's fair Puff misses the tech and rolls away; nobody follows (5.1's `missed-tech` without a `tech-chase`) |
+| | — | no other dropped punish | Every other conversion ends in a kill, a landing or a recovery Falcon edgeguards (4164); none ends with a throw |
+| | 2001, 4780 | DI none / in, died | Falcon Punch at 80 % and 85 % (6.7 and 7.5 units/frame): no DI would have kept Puff in |
+| | 2962, 5798 | DI in, died | Dair spikes offstage held towards the stage: the launch turns 17° towards it; dead anyway |
+| | 1426, 2344, 2605 | DI none, combo (mechanical) | Down throws with the stick neutral (launch exactly 65° / 115°), then regrabbed or up-aired |
+| | 5573 / 5627 | DI out (away) / in (combo, knowledge) | Down throw held right → 50°, held left → 79°: the base 65° estimated within 2° both times |
+| | 2907 | DI survival | Up-air at 58 % held left from x −41: turned from 130° to 144°, towards the top-left corner of the blast zones |
+| `timeout-dl-puff-ditto-v3.19.1.slp` | all | no dropped punish | Six one-hit conversions; every defender lands, shields or recovers with jumps left |
+| | 23808 | DI out | Pound held right: 65° → 55° |
+| `ko-ps-roy-puff-v3.19.1.slp` | 89, 776, 1438, 2295 | DI none, died | Puff stands still; Roy's up-B at 4–5 % launches at 5.8 units/frame: nothing would have saved her |
+
 ## Adding a fixture
 
 ```sh

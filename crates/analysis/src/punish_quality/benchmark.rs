@@ -69,7 +69,10 @@ impl KillCell {
     }
 
     pub fn move_count(&self, move_id: u8) -> u32 {
-        self.moves.iter().find(|(m, _)| *m == move_id).map_or(0, |(_, n)| *n)
+        self.moves
+            .iter()
+            .find(|(m, _)| *m == move_id)
+            .map_or(0, |(_, n)| *n)
     }
 }
 
@@ -86,7 +89,10 @@ impl Benchmark {
         for c in &stats.conversions {
             let combo = &c.combo;
             let (a, d) = (combo.last_hit_by, combo.player_index);
-            let (Some(ca), Some(cd)) = (character(&cx, a, combo.start_frame), character(&cx, d, combo.start_frame)) else {
+            let (Some(ca), Some(cd)) = (
+                character(&cx, a, combo.start_frame),
+                character(&cx, d, combo.start_frame),
+            ) else {
                 continue;
             };
             let Some(last) = combo.moves.last() else { continue };
@@ -112,7 +118,11 @@ impl Benchmark {
             if !combo.did_kill {
                 continue;
             }
-            let i = match self.kills.iter().position(|k| (k.attacker, k.defender) == (ca, cd)) {
+            let i = match self
+                .kills
+                .iter()
+                .position(|k| (k.attacker, k.defender) == (ca, cd))
+            {
                 Some(i) => i,
                 None => {
                     self.kills.push(KillCell {
@@ -123,10 +133,15 @@ impl Benchmark {
                     self.kills.len() - 1
                 }
             };
-            let Some(cell) = self.kills.get_mut(i) else { continue };
+            let Some(cell) = self.kills.get_mut(i) else {
+                continue;
+            };
             cell.percents.push(percent_before(&cx, d, last.frame));
             let n = combo.moves.len();
-            let mut setup: Vec<u8> = combo.moves[n.saturating_sub(2)..].iter().map(|m| m.move_id).collect();
+            let mut setup: Vec<u8> = combo.moves[n.saturating_sub(2)..]
+                .iter()
+                .map(|m| m.move_id)
+                .collect();
             setup.dedup();
             for m in setup {
                 match cell.moves.iter_mut().find(|(id, _)| *id == m) {
@@ -148,6 +163,8 @@ impl Benchmark {
 
     /// The kills by `attacker` on `defender`.
     pub fn kills(&self, attacker: u8, defender: u8) -> Option<&KillCell> {
-        self.kills.iter().find(|k| (k.attacker, k.defender) == (attacker, defender))
+        self.kills
+            .iter()
+            .find(|k| (k.attacker, k.defender) == (attacker, defender))
     }
 }

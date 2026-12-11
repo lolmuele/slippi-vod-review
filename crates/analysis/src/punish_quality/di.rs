@@ -5,12 +5,13 @@
 //!   [`MIN_SPEED`] (a flinch, a crouch cancel) aren't counted.
 //! - **The stick** is read on the last frame of hitlag (on the hit frame for a throw, which has
 //!   none). Melee turns the launch by up to [`DI_DEGREES`] times the stick's part perpendicular to
-//!   it (a stick within [`DEADZONE`] does nothing). So the launch without DI is estimated as the
-//!   launch angle minus that turn.
+//!   the launch without DI (a stick within [`DEADZONE`] does nothing). So the launch without DI is
+//!   estimated by solving launch = base + turn(base) for the base angle.
 //! - **DI**: `none` when the stick is neutral or its perpendicular part is under [`PARALLEL`];
 //!   `survival` when the launch is upwards, at least [`STRONG`] units per frame, and the DI turned
-//!   it towards the 45° diagonal on its side; otherwise `in` when it turned the launch towards the
-//!   middle of the stage, `out` when away. `away` says whether it turned the launch away from the
+//!   it towards the far top corner of the blast zones on its side (the 45° diagonal on other
+//!   stages); otherwise `in` when it turned the launch towards the middle of the stage, `out` when
+//!   away. `away` says whether it turned the launch away from the
 //!   attacker (combo DI).
 //! - **Outcome**: `died` if the defender lost the stock before being hit again or safe again
 //!   (standing, on the ledge), `combo` if the same attacker hit them again in the same
@@ -65,7 +66,12 @@ pub fn blast_zones(stage: u16) -> Option<BlastZones> {
         32 => (-246.0, 246.0, 188.0, -140.0),   // Final Destination
         _ => return None,
     };
-    Some(BlastZones { left, right, top, bottom })
+    Some(BlastZones {
+        left,
+        right,
+        top,
+        bottom,
+    })
 }
 
 impl BlastZones {
@@ -75,7 +81,10 @@ impl BlastZones {
         let d = speed * speed / (2.0 * KNOCKBACK_DECAY);
         let (s, c) = angle.to_radians().sin_cos();
         let (ex, ey) = (x + c * d, y + s * d);
-        (ex - self.right).max(self.left - ex).max(ey - self.top).max(self.bottom - ey)
+        (ex - self.right)
+            .max(self.left - ex)
+            .max(ey - self.top)
+            .max(self.bottom - ey)
     }
 }
 
@@ -111,7 +120,8 @@ pub(super) fn hits(cx: &Ctx, stats: &Stats) -> Vec<HitDi> {
 fn hit(cx: &Ctx, stats: &Stats, a: u8, d: u8, i: usize) -> Option<HitDi> {
     let post = cx.post(i, d)?;
     // The first frame without hitlag: the launch.
-    let k = (i..(i + MAX_HITLAG).min(cx.len())).find(|&j| cx.post(j, d).is_some_and(|q| q.hitlag.unwrap_or(0.0) <= 0.0))?;
+    let k = (i..(i + MAX_HITLAG).min(cx.len()))
+        .find(|&j| cx.post(j, d).is_some_and(|q| q.hitlag.unwrap_or(0.0) <= 0.0))?;
     let launch = cx.post(k, d)?;
     let kb = launch.knockback?;
     let speed = kb[0].hypot(kb[1]);
@@ -122,20 +132,41 @@ fn hit(cx: &Ctx, stats: &Stats, a: u8, d: u8, i: usize) -> Option<HitDi> {
     let stick = cx.game.frames.get(read)?.player(d)?.pre.joystick;
     let angle = angle_of(kb);
     let l = unit(angle);
-    // Positive: the stick turns the launch counter-clockwise.
+    // The turn is measured against the launch without DI: solve for it (a few rounds converge).
+    // Positive perpendicular part: the stick turns the launch counter-clockwise.
     let held = stick[0].hypot(stick[1]) >= DEADZONE;
-    let perp = if held { l[0] * stick[1] - l[1] * stick[0] } else { 0.0 };
-    let base_angle = angle - DI_DEGREES * perp;
+    let mut base_angle = angle;
+    let mut perp = 0.0;
+    if held {
+        for _ in 0..4 {
+            let b = unit(base_angle);
+            perp = b[0] * stick[1] - b[1] * stick[0];
+            base_angle = angle - DI_DEGREES * perp;
+        }
+    }
     let b = unit(base_angle);
     let strong = speed >= STRONG;
+    let zones = blast_zones(cx.game.stage);
     let di = if perp.abs() < PARALLEL {
         "none"
     } else {
-        let diagonal = if l[0] >= 0.0 { 45.0 } else { 135.0 };
-        if strong && l[1] > 0.0 && diff(angle, diagonal) < diff(base_angle, diagonal) {
+        // Survival DI aims at the far top corner of the blast zones on the launch's side.
+        let corner = match zones {
+            Some(z) => angle_of([
+                if l[0] >= 0.0 { z.right } else { z.left } - launch.x,
+                z.top - launch.y,
+            ]),
+            None if l[0] >= 0.0 => 45.0,
+            None => 135.0,
+        };
+        if strong && l[1] > 0.0 && diff(angle, corner) < diff(base_angle, corner) {
             "survival"
         } else {
-            let middle = if launch.x.abs() > 5.0 { -launch.x.signum() } else { -l[0].signum() };
+            let middle = if launch.x.abs() > 5.0 {
+                -launch.x.signum()
+            } else {
+                -l[0].signum()
+            };
             if (l[0] - b[0]) * middle > 0.0 { "in" } else { "out" }
         }
     };
@@ -147,18 +178,22 @@ fn hit(cx: &Ctx, stats: &Stats, a: u8, d: u8, i: usize) -> Option<HitDi> {
 
     let outcome = outcome(cx, stats, a, d, i, k);
     let could = match outcome {
-        "died" if di != "survival" => {
-            let zones = blast_zones(cx.game.stage);
-            zones
-                .filter(|z| {
-                    let held = z.overshoot(launch.x, launch.y, speed, angle);
-                    let best = (-4..=4)
-                        .map(|t| z.overshoot(launch.x, launch.y, speed, base_angle + DI_DEGREES * t as f32 / 4.0))
-                        .fold(f32::INFINITY, f32::min);
-                    held > 0.0 && best < 0.0
-                })
-                .map(|_| "stock")
-        }
+        "died" if di != "survival" => zones
+            .filter(|z| {
+                let held = z.overshoot(launch.x, launch.y, speed, angle);
+                let best = (-4..=4)
+                    .map(|t| {
+                        z.overshoot(
+                            launch.x,
+                            launch.y,
+                            speed,
+                            base_angle + DI_DEGREES * t as f32 / 4.0,
+                        )
+                    })
+                    .fold(f32::INFINITY, f32::min);
+                held > 0.0 && best < 0.0
+            })
+            .map(|_| "stock"),
         "combo" if !away => Some("combo"),
         _ => None,
     };

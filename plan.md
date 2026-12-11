@@ -94,7 +94,7 @@ It is written so that independent agents can each pick up one step, finish it, a
 | 9.3 | Frame data (startup, IASA, landing lag; safety on shield) | R4 | todo |
 | 9.4 | Habits and predictability (+ "punished habit" events) | 5.1 | done |
 | 9.5 | Neutral and stage control | 5.1 | done |
-| 9.6 | Punish quality and DI | 5.1, 9.3 (soft) | in progress |
+| 9.6 | Punish quality and DI | 5.1, 9.3 (soft) | done |
 | 9.7 | Analysis tracks in the viewer + coach confirm/override | 9.2, 5.2, 5.3 | todo |
 | 9.8 | Student report across replays | 9.2, 9.4, 9.6 | todo |
 | I.1 | Fix the issues the owner recorded in `issues.txt` (the last step) | every step above | todo |
@@ -248,6 +248,8 @@ but they aren't tested), live spectating of games in progress.
 | 2026-12-11 | 9.4 **`punished-habit` lives in 5.1's event registry (off by default), computed in `events::detect` after the other detectors** | It is an event on the timeline like the others and 9.2 reads events; computing it inside `detect` keeps one cache and one worker. Off by default because it repeats a punish already shown |
 | 2026-12-11 | 9.5 **an opening is classified by the first rule that fits, in a fixed order** (trade, projectile, out of shield, whiff punish, approach, ran into, other), and **a whiff punish is judged at the start of the attacker's move**, not at the hit | One label per exchange, and the order puts what the attacker reacted to before how they moved. Judging at the hit misses the common case where the punish lands just after the lag ended (3 of 15 openings in the FD fixture) |
 | 2026-12-11 | 9.5 **stage control is counted only on neutral frames** (both on the stage, neither hit, grabbed, down, teching, dead or on the ledge); "cornered" = in the outer third next to a ledge with the opponent between you and the centre | Time in a punish or on the ledge isn't a fight for the stage; thirds of the stage's half-width work on every legal stage without per-stage tuning |
+| 2026-12-11 | 9.6 **DI is read from the replay's own knockback velocity** (peppi's post-frame `knockback_x/y`, v3.5+) and the stick on the last hitlag frame (`hitlag`, v3.8+); the launch without DI is solved from Melee's rule (up to 18° times the stick's part perpendicular to the base launch) | No per-move angle table is needed (9.3 has none yet): the estimate matches the moves' known angles within 2° on the fixtures (Falcon's down throw 65°, up-air 130°, dair 270°), and no-DI hits come out exactly at them |
+| 2026-12-11 | 9.6 **"could have saved the stock" uses a knockback-only model** (decay 0.051 units/frame², no gravity, the stage's blast zones): plausible when the held launch ends past a blast zone and the best DI angle wouldn't | A real trajectory needs per-character gravity and fall speed (9.3). The model is conservative for upward kills (no gravity: it overestimates how far they go), so it flags only clear cases |
 
 ---
 
@@ -1177,13 +1179,13 @@ Ground rules for every step here:
 ### 9.6 Punish quality and DI
 - **Touches:** `crates/analysis/src/punish_quality/`
 - **Do:**
-  - [ ] Damage per opening compared with what the same matchup, character and starting percent usually get
+  - [x] Damage per opening compared with what the same matchup, character and starting percent usually get
         (a benchmark built from the user's library, not shipped).
-  - [ ] **Dropped punishes:** the conversion ended while the opponent was still in a bad spot (missed tech they
+  - [x] **Dropped punishes:** the conversion ended while the opponent was still in a bad spot (missed tech they
         didn't follow, offstage without a jump and not edgeguarded, regrab missed).
-  - [ ] **Missed kill confirms:** the opponent was at kill percent in a situation the punisher usually kills from,
+  - [x] **Missed kill confirms:** the opponent was at kill percent in a situation the punisher usually kills from,
         and they didn't.
-  - [ ] **DI:** for each hit with knockback, the DI the defender held at the end of hitlag (in / out / survival /
+  - [x] **DI:** for each hit with knockback, the DI the defender held at the end of hitlag (in / out / survival /
         none), and whether a different DI would plausibly have saved a stock or escaped a combo (needs the
         knockback angle: from 9.3's data, or measured from the trajectory). Mechanical (no DI) vs knowledge (wrong DI) is reported apart.
 - **Done when:** dropped punishes and DI on two fixtures match a manual review.
@@ -2454,3 +2456,26 @@ _(Append here: gotchas, deviations from the plan, things the next agent must kno
     frames before the hit; positions are by x only (no per-platform split); stage control only in 1v1 on the six
     legal stages. Uses `events::states::multi_jump` (9.4) so Puff's and Kirby's jumps aren't commitments.
   - Outside Touches (additive): `lib.rs`, `examples/neutral.rs`, `test/fixtures/README.md`.
+- **2026-12-11 · 9.6** — Punish quality and DI: `svr_analysis::punish_quality` (`crates/analysis/src/punish_quality/`).
+  - Use: `punish_quality::analyze(&game, &stats, &bench)` (or `analyze_replay(&replay, &bench)`) → `Report {
+    conversions, dropped, missed_kills, hits }`. `Benchmark` is built from the user's replays with `bench.add(&game,
+    &stats)` (serde, so 9.8 can keep and update one per library); `Benchmark::default()` means no comparison.
+    `ConversionQuality`: damage next to the benchmark's average for the same characters from the same 20 %
+    starting-percent bucket (5+ samples). `Dropped`: `missed tech` / `offstage` / `regrab missed`, when (`at`) and
+    until when (`until`). `MissedKill`: a hit at or past the matchup's median kill percent (3+ kills) with a move
+    that killed or set up a kill 2+ times, in a conversion that didn't kill. `HitDi`: stick, knockback, launch and
+    estimated base angle, `di` (none / in / out / survival), `away` (from the attacker), `outcome` (died / combo /
+    escaped), `could_have_helped` (stock / combo) and `mistake` (mechanical: no DI / knowledge: DI held).
+    `cargo run -p svr-analysis --example punish_quality -- <file.slp>…` builds a benchmark from the files given and
+    prints every report.
+  - The rules and constants are in each module's doc (`dropped.rs`, `di.rs`, `benchmark.rs`).
+  - Checked: the FD game's dropped punishes (2) and DI on all 28 hits with knockback, the DL ditto (no dropped
+    punish, 5 hits) and the PS game (4 deaths, no DI) reviewed by hand (`test/fixtures/README.md`).
+  - Not done / limits: SDI and ASDI aren't read; crouch-cancelled and grounded flinches (no knockback) aren't hits;
+    "survival" is only judged for launches of 3+ units/frame; "combo" help only asks whether the DI turned away
+    from the attacker (which isn't right against every follow-up); "helpless" offstage = no jump left or special
+    fall (Puff with Pound left still counts); the fixtures have no missed kill confirm or missed regrab: hand-built
+    tests only. 9.3's frame data could replace the knockback model with real trajectories.
+  - Outside Touches (additive): `stats::Post::hitlag` and `stats::Post::knockback` (peppi post-frame fields; `None`
+    on replays too old to have them, and then no DI is reported), `lib.rs`, `examples/punish_quality.rs`,
+    `test/fixtures/README.md`.
