@@ -86,7 +86,7 @@ It is written so that independent agents can each pick up one step, finish it, a
 | 7.1 | Take-over stage A (simplest working approach from R3) | R3, 6.1 | todo |
 | 7.2 | Take-over UX in the viewer | 7.1, 2.3 | todo |
 | 7.3 | Take-over stage B: patched playback Dolphin (optional) | 7.2 | todo |
-| 8.1 | Packaging: Linux AppImage + Windows installer | 0.1 | todo |
+| 8.1 | Packaging: Linux AppImage + Windows installer | 0.1 | in progress |
 | 8.2 | Release workflow + first-run setup wizard | 8.1, 6.1 | todo |
 | R4  | Research: mistake taxonomy, signals and labelled ground truth (execution vs decision) | 5.1 | todo |
 | 9.1 | Execution checks (L-cancel, tech, wavedash, ledgedash timing …) | 5.1 | done |
