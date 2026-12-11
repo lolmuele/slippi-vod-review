@@ -97,7 +97,7 @@ It is written so that independent agents can each pick up one step, finish it, a
 | 9.6 | Punish quality and DI | 5.1, 9.3 (soft) | done |
 | 9.7 | Analysis tracks in the viewer + coach confirm/override | 9.2, 5.2, 5.3 | todo |
 | 9.8 | Student report across replays | 9.2, 9.4, 9.6 | todo |
-| I.1 | Fix the issues the owner recorded in `issues.txt` (the last step) | every step above | todo |
+| I.1 | Fix the issues the owner recorded in `issues.txt` (the last step) | every step above | in progress (the two timeline issues, early at the owner's request: `step/I.1-timeline`) |
 | F.x | Future work (see §11) | — | later |
 
 **Parallel lanes once 0.x is done** (each lane can have its own agent):
