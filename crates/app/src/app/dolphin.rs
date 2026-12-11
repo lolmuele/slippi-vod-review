@@ -314,8 +314,8 @@ impl DolphinWindow {
         }
     }
 
-    #[cfg(test)]
-    fn status(&self) -> Option<&DolphinStatus> {
+    /// The last Dolphin and ISO check (also shown by the first-run setup, 8.2).
+    pub fn status(&self) -> Option<&DolphinStatus> {
         self.status.as_ref()
     }
 }

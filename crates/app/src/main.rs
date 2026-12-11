@@ -30,6 +30,7 @@ use app::dolphin::{DolphinAction, DolphinWindow};
 use app::file_drop::{DropAction, FileDrop};
 use app::keybinds::{self, CommandId, KeyContext, Keymap, ShortcutsWindow};
 use app::render::Renders;
+use app::setup::{SetupAction, SetupWindow};
 use app::tabs::OpenTabs;
 use eframe::egui;
 use library::Library;
@@ -199,6 +200,8 @@ struct SvrApp {
     file_drop: FileDrop,
     /// HQ renders (6.2).
     renders: Renders,
+    /// The first-run setup window (8.2).
+    setup: SetupWindow,
 }
 
 impl SvrApp {
@@ -208,6 +211,10 @@ impl SvrApp {
             match event {
                 Event::Settings(SettingsEvent::Loaded { settings, warnings }) => {
                     self.replay_dirs.on_loaded(&settings);
+                    if self.setup.on_loaded(&settings) {
+                        // The setup window shows the folder list itself.
+                        self.replay_dirs.open = false;
+                    }
                     self.keymap = Keymap::from_overrides(&settings.keybind_overrides);
                     self.settings = Some(settings);
                     if let Some(w) = warnings.into_iter().next() {
@@ -615,6 +622,31 @@ impl eframe::App for SvrApp {
         let in_viewer = self.tabs.viewer_shown();
         // The app's windows wait while only the viewer is shown.
         if chrome && let Some(settings) = &self.settings {
+            let actions = self.setup.show(
+                ui.ctx(),
+                settings,
+                &mut self.replay_dirs,
+                self.dolphin.status(),
+                &self.library,
+                &self.keymap,
+            );
+            for action in actions {
+                match action {
+                    SetupAction::Settings(c) => {
+                        if let Some(services) = &self.services {
+                            services.send(Command::Settings(c));
+                        }
+                    }
+                    SetupAction::Dolphin(c) => {
+                        if let Some(services) = &self.services {
+                            services.send(Command::Dolphin(c));
+                        }
+                    }
+                    SetupAction::OpenDolphinWindow => self.dolphin.open = true,
+                    SetupAction::OpenShortcuts => self.shortcuts.open = true,
+                    SetupAction::OpenReplay(path) => self.tabs.open(ui.ctx(), path, None),
+                }
+            }
             for command in self.replay_dirs.show(ui.ctx(), settings) {
                 if let Some(services) = &self.services {
                     services.send(Command::Settings(command));
@@ -774,6 +806,9 @@ fn main() -> std::process::ExitCode {
         ok: screenshot_ok.clone(),
     });
     let wants_screenshot = screenshot.is_some();
+    // Started for one job: no first-run setup window this time (8.2).
+    let skip_setup =
+        !args.replays.is_empty() || args.session.is_some() || args.video.is_some() || args.smoke_test;
 
     let hq_video = match &args.hq_video {
         Some(path) => match read_render_info(path) {
@@ -878,6 +913,7 @@ fn main() -> std::process::ExitCode {
                 dolphin: DolphinWindow::default(),
                 file_drop: FileDrop::default(),
                 renders: Renders::default(),
+                setup: SetupWindow::skipped(skip_setup),
             }))
         }),
     );

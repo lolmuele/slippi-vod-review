@@ -1,7 +1,8 @@
 name: Package
 
 # Builds the Linux AppImage and the Windows installer, then installs and starts each on a clean
-# machine (plan step 8.1). Releases (8.2) reuse these jobs' artifacts.
+# machine (plan step 8.1). A `v*` tag (e.g. v0.2.0, matching Cargo.toml's version) then publishes
+# both as a GitHub Release (8.2); a tag with a `-` (v0.2.0-rc.1) makes a pre-release.
 on:
   push:
     branches: [main]
@@ -262,3 +263,46 @@ jobs:
           if ($p.ExitCode -ne 0) { throw "uninstall failed: $($p.ExitCode)" }
           Start-Sleep 3
           if (Test-Path $exe) { throw "the app is still installed after the uninstall" }
+
+  release:
+    name: GitHub Release
+    # Pull requests run it as a dry run: everything but publishing.
+    if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'pull_request'
+    needs: [appimage, appimage-test, windows]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+
+      - name: Check the version and the files
+        id: files
+        shell: bash
+        run: |
+          version="$(sed -n '/^\[workspace.package\]/,/^\[/s/^version *= *"\(.*\)"/\1/p' Cargo.toml)"
+          tag="${GITHUB_REF_NAME}"
+          if [[ "$GITHUB_REF" != refs/tags/* ]]; then tag="v$version"; echo "dry run as $tag"; fi
+          # Cargo.toml has no pre-release part: v0.2.0-rc.1 releases version 0.2.0.
+          [ "${tag%%-*}" = "v$version" ] || { echo "tag $tag doesn't match Cargo.toml's version $version"; exit 1; }
+          test -f "dist/slippi-vod-review-$version-x86_64.AppImage"
+          test -f "dist/slippi-vod-review-$version-windows-x64-setup.exe"
+          (cd dist && sha256sum -- * > SHA256SUMS.txt && cat SHA256SUMS.txt)
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+
+      - name: Publish
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.files.outputs.tag }}
+        shell: bash
+        run: |
+          tag="$TAG"
+          pre=(); [[ "$tag" == *-* ]] && pre=(--prerelease)
+          gh release create "$tag" dist/* --repo "$GITHUB_REPOSITORY" --verify-tag --title "$tag" \
+            --generate-notes "${pre[@]}"
+

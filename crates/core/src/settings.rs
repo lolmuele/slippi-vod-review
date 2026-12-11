@@ -28,6 +28,9 @@ pub struct Settings {
     pub default_event_types: Option<Vec<String>>,
     /// Players the browser offers as one-click filters (1.3): connect codes (`ABCD#123`) or names.
     pub pinned_players: Vec<String>,
+    /// The first-run setup window (8.2) was finished or closed; it isn't shown again. Missing in
+    /// files from before 8.2, so those users see it once too.
+    pub setup_done: bool,
 }
 
 impl Default for Settings {
@@ -42,6 +45,7 @@ impl Default for Settings {
             events: EventThresholds::default(),
             default_event_types: None,
             pinned_players: Vec::new(),
+            setup_done: false,
         }
     }
 }
@@ -381,8 +385,17 @@ mod tests {
             recursive: false,
         });
         s.keybind_overrides.insert("viewer.togglePlay".into(), "K".into());
+        s.setup_done = true;
         let json = serde_json::to_value(&s).unwrap();
         assert_eq!(migrate(json).unwrap(), s);
+    }
+
+    #[test]
+    fn files_from_before_setup_done_show_the_setup_once() {
+        let json = serde_json::json!({"schema_version": 1, "replay_dirs": [{"path": "/r"}]});
+        let s = migrate(json).unwrap();
+        assert!(!s.setup_done);
+        assert_eq!(s.replay_dirs.len(), 1);
     }
 
     #[test]
