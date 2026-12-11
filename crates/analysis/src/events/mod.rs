@@ -1,6 +1,6 @@
 //! Game event detection (plan step 5.1): stocks taken, punishes, edgeguards, openings, tech chases,
 //! ledge options, shield pressure, recoveries and self-destructs, as [`GameEvent`]s for the
-//! timeline (5.2) and markers (5.3).
+//! timeline (5.2) and markers (5.3). Step 9.4 adds punished habits ([`crate::habits`]).
 //!
 //! Every detector reads the same [`Game`] the stats use (plus the stats' conversions), so events
 //! and the details panel agree. Frames are Slippi frame indexes; ports are port indexes (0 = P1).
@@ -69,7 +69,7 @@ const fn ty(
 }
 
 /// Every event type, in the order the UI lists them.
-pub const EVENT_TYPES: [EventType; 14] = [
+pub const EVENT_TYPES: [EventType; 15] = [
     ty(
         "stock-taken",
         "Stock taken",
@@ -168,6 +168,13 @@ pub const EVENT_TYPES: [EventType; 14] = [
         [120, 113, 108],
         true,
     ),
+    ty(
+        "punished-habit",
+        "Punished habit",
+        "A player picks the same option again (3 times in a row, or most of the time) in a repeated situation, and the opponent punishes it (9.4).",
+        [244, 114, 182],
+        false,
+    ),
 ];
 
 /// The registry entry for an id.
@@ -194,6 +201,8 @@ pub fn detect(game: &Game, stats: &Stats, thresholds: &EventThresholds) -> Vec<G
     tech::detect(&cx, &mut out);
     ledge::detect(&cx, &mut out);
     shield::detect(&cx, &mut out);
+    let habits = crate::habits::punished_habit_events(&cx, &out);
+    out.extend(habits);
     let rank = |k: &str| EVENT_TYPES.iter().position(|t| t.id == k).unwrap_or(usize::MAX);
     out.sort_by(|a, b| {
         (a.frame_start, rank(&a.kind), a.actor_port, a.target_port).cmp(&(
@@ -267,6 +276,12 @@ pub(crate) mod states {
 
     pub fn double_jumping(s: u16) -> bool {
         s == DOUBLE_JUMP_FORWARD || s == DOUBLE_JUMP_BACKWARD
+    }
+
+    /// Kirby's and Jigglypuff's mid-air jumps (first to fifth): their character states
+    /// 0x155–0x159 (internal character ids 0x04 and 0x0f), not special moves.
+    pub fn multi_jump(character: u8, s: u16) -> bool {
+        matches!(character, 0x04 | 0x0f) && (0x155..=0x159).contains(&s)
     }
 
     /// In special fall (helpless) or a character-specific move (an up-B, a side-B …).

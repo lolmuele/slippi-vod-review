@@ -92,7 +92,7 @@ It is written so that independent agents can each pick up one step, finish it, a
 | 9.1 | Execution checks (L-cancel, tech, wavedash, ledgedash timing …) | 5.1 | done |
 | 9.2 | Why was this punished? (execution / decision / outplayed) | R4, 9.1, 9.3, 9.4 (soft) | todo |
 | 9.3 | Frame data (startup, IASA, landing lag; safety on shield) | R4 | todo |
-| 9.4 | Habits and predictability (+ "punished habit" events) | 5.1 | todo |
+| 9.4 | Habits and predictability (+ "punished habit" events) | 5.1 | done |
 | 9.5 | Neutral and stage control | 5.1 | in progress |
 | 9.6 | Punish quality and DI | 5.1, 9.3 (soft) | todo |
 | 9.7 | Analysis tracks in the viewer + coach confirm/override | 9.2, 5.2, 5.3 | todo |
@@ -244,6 +244,8 @@ but they aren't tested), live spectating of games in progress.
 | 2026-12-10 | 3D **effects matched by observation**: script effect ids ≥ 1000 through a hand-matched table, hit sparks on percent rises, character effects keyed by fighter code + animation name; particles drawn before the fighters | No decompilation tables allowed; animation names are stable across states and readable from the game files the user supplies; the game's fighters cover sparks |
 | 2026-12-11 | 9.1 **input timing counts only frames the player's logic ran** (a frame whose action state and frame counter didn't change is frozen in hitlag and doesn't count), and **a press is the first frame of a hold**: L-cancel = analog L/R ≥ 0.3 or a click or Z, whichever starts the hold; tech = the same without Z; air dodge = a new digital click only | Fitted to every L-cancel and air dodge in the fixtures: with these rules each L-cancel success has its press 0–6 frames before landing and each miss 7+ (an analog press at 7 then a click at 5 still misses), and all ~100 air dodges start on a click frame while earlier analog presses start none |
 | 2026-12-11 | 9.1 **the game's own verdicts where the replay has them** (L-cancel status, tech vs missed-tech state, the special landing), the input model only adds the timing; intent read only from inputs is marked `confident: false` | Keeps the checks from contradicting the game; an `unclear` miss is reported if the model ever disagrees. Coaches see which verdicts are inferences |
+| 2026-12-11 | 9.4 **a habit is the same option 3 times in a row, or more than 60 % of the time once the situation came up 5 times; only earlier choices count** (`STREAK`, `SHARE`, `MIN_SAMPLES`) | The opponent can only have read what they already saw. Both rules, because a player can be predictable without streaks (4 of 5) and a streak can matter before 5 samples. First guesses for 9.2/R4 to tune |
+| 2026-12-11 | 9.4 **`punished-habit` lives in 5.1's event registry (off by default), computed in `events::detect` after the other detectors** | It is an event on the timeline like the others and 9.2 reads events; computing it inside `detect` keeps one cache and one worker. Off by default because it repeats a punish already shown |
 
 ---
 
@@ -1150,13 +1152,13 @@ Ground rules for every step here:
 ### 9.4 Habits and predictability
 - **Touches:** `crates/analysis/src/habits/`
 - **Do:**
-  - [ ] Distributions per player of their options in repeated situations: ledge option (5.1), tech and missed-tech
+  - [x] Distributions per player of their options in repeated situations: ledge option (5.1), tech and missed-tech
         option and direction, get-up option, out-of-shield option, first action after landing, recovery route
         (high / low / ledge / stage, which move), response to shield pressure.
-  - [ ] A predictability score per situation (how often the most common option is chosen; entropy).
-  - [ ] **"Punished habit"**: an option chosen ≥ N times in a row (or > X % of the time) that the opponent then
+  - [x] A predictability score per situation (how often the most common option is chosen; entropy).
+  - [x] **"Punished habit"**: an option chosen ≥ N times in a row (or > X % of the time) that the opponent then
         punished, as an event type, which 9.2 uses as evidence for "committal option read".
-  - [ ] Works on one game and on a set of replays (input to 9.8).
+  - [x] Works on one game and on a set of replays (input to 9.8).
 - **Done when:** the habit tables for two fixtures match a manual count.
 
 ### 9.5 Neutral and stage control
@@ -2403,3 +2405,29 @@ _(Append here: gotchas, deviations from the plan, things the next agent must kno
     `lib.rs`, the crate description, `examples/execution.rs`, `test/fixtures/README.md`.
   - ~45 ms in release for the 8-minute fixture, reading and process start included (it also runs 5.1's detection for self-destructs).
     The app doesn't use it yet: 9.7 shows it; 9.2 reads `Attempt`s as evidence.
+- **2026-12-11 · 9.4** — Habits: `svr_analysis::habits` (`crates/analysis/src/habits/`).
+  - Use: `habits::analyze(&game, &events)` (5.1's events; or `analyze_replay(&replay)`) → `Vec<Choice>` sorted by
+    frame: `situation`, `port`, `frame`, `option`, `punished_by`, `punished_at` (serde camelCase). `tables(&choices)`
+    → per port and situation: options with counts and how many were punished, `top_share` (predictability) and
+    `entropy` (bits). For 9.8: `tables_by(items)` takes `(key, &Choice)` pairs, e.g. a connect code across replays.
+    `SITUATIONS` is the registry (id, name, description). `cargo run -p svr-analysis --example habits -- <file.slp>…`.
+  - Situations (each module's doc says exactly what counts): `ledge` (5.1's ledge options), `tech` (in place / toward
+    / away / missed), `getup` (after a missed tech), `out-of-shield` (first action after shieldstun, or `held shield`),
+    `shield-pressure` (the same, after a 5.1 shield pressure's last hit), `landing` (first action after landing from a
+    jump/fall/aerial/air dodge with the opponent within 50 units), `recovery` (ledge / high / low onto the stage) and
+    `recovery-move` (the last special, air dodge or double jump offstage, else drift). "Toward/away" is against the
+    opponent's side at the choice. Options for out of shield and landing come from `action::name`.
+  - Punished = hit (percent rises, last hit by an opponent) or grabbed within a per-situation window after the choice
+    (ledge 50, tech/getup 45, others 30; recovery: from the first actionable frame offstage to 30 after getting back).
+  - **`punished-habit` event** (decision log 2026-12-11): actor = punisher, target = the player; data `situation`,
+    `option`, `streak`, `times`, `samples`, `share`. No fixture has one (few repeated punished options); the
+    hand-built tests cover it.
+  - Checked: the DL ditto's P2 ledge table and the FD game's P1 landing table match counts made on the raw frames;
+    single choices of every situation hand-checked (`test/fixtures/README.md`). The fixtures have few techs and shield
+    hits, so tech, getup and out-of-shield are mostly covered by hand-built tests.
+  - Not done: wall/ceiling techs, platform-specific situations, "stage" recoveries split by side; the landing options
+    don't tell a short hop from a full hop. Options are only as good as `action::name` (no per-character specials).
+  - Kirby's and Jigglypuff's mid-air jumps are character states (0x155–0x159): `events::states::multi_jump` tells
+    them from specials (used by the recovery move and `action::name`; 9.5 needs it too).
+  - Outside Touches (additive): `events/mod.rs` (the `punished-habit` registry entry, the call in `detect`, `multi_jump`),
+    `lib.rs`, `examples/habits.rs`, `test/fixtures/README.md`.
