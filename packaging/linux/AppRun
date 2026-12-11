@@ -1,0 +1,8 @@
+#!/bin/sh
+# AppImage entry point. The app finds its bundled libraries through RPATH, so LD_LIBRARY_PATH is
+# left alone: the app launches the host's Slippi Dolphin and ffmpeg, which must use the host's libraries.
+# The bundled ffmpeg goes at the END of PATH, so a system ffmpeg is preferred (plan step 8.1).
+HERE="$(dirname "$(readlink -f "$0")")"
+PATH="${PATH:+$PATH:}$HERE/usr/libexec"
+export PATH
+exec "$HERE/usr/bin/slippi-vod-review" "$@"

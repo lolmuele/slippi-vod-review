@@ -16,6 +16,9 @@
 
 // Unsafe code is only allowed in the libmpv glue module (viewer::sources::video::mpv_gl).
 #![deny(unsafe_code)]
+// No console window behind the app in release builds on Windows (8.1). Output still reaches a
+// parent that redirects it (the packaging test does).
+#![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
 mod app;
 mod library;
