@@ -949,7 +949,7 @@ Goal: at frame N of a replay, hand control of port X to a real controller with t
         _Part 4: the game's match camera ported from the decompilation (`svr_render3d::gamecam`, run by
         `threed/follow.rs`): fighters' camera boxes, framing, turn, smoothing, the view kept inside the camera limits, KO
         and bounce screen shakes. Matches Dolphin to the pixel through FD's 3296 KO (every frame 3286–3320) and at the FD,
-        DL and PS reference frames. Still open: character moves' shakes (Jigglypuff's Rollout bounce, Yoshi's down-B,
+        DL, PS and FoD reference frames. Still open: character moves' shakes (Jigglypuff's Rollout bounce, Yoshi's down-B,
         Pikachu's down-B, Bowser), the stage's looping quake, items with a camera box (Poké Ball Pokémon)._
   - [ ] Stage backgrounds: FD's galaxy and grid backgrounds are dark in ours; Battlefield's background is a bright swirl where the game
         is dark. What decides FD's galaxy → grid switch (around frames 1900–2100 in some replays, not in others) is unknown.
