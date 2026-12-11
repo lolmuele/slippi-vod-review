@@ -86,7 +86,7 @@ It is written so that independent agents can each pick up one step, finish it, a
 | 7.1 | Take-over stage A (simplest working approach from R3) | R3, 6.1 | todo |
 | 7.2 | Take-over UX in the viewer | 7.1, 2.3 | todo |
 | 7.3 | Take-over stage B: patched playback Dolphin (optional) | 7.2 | todo |
-| 8.1 | Packaging: Linux AppImage + Windows installer | 0.1 | in progress |
+| 8.1 | Packaging: Linux AppImage + Windows installer | 0.1 | done (X11 + Mesa tested in CI; Wayland and NVIDIA untested) |
 | 8.2 | Release workflow + first-run setup wizard | 8.1, 6.1 | todo |
 | R4  | Research: mistake taxonomy, signals and labelled ground truth (execution vs decision) | 5.1 | todo |
 | 9.1 | Execution checks (L-cancel, tech, wavedash, ledgedash timing …) | 5.1 | done |
@@ -1030,23 +1030,27 @@ Goal: at frame N of a replay, hand control of port X to a real controller with t
 ### 8.1 Packaging
 - **Touches:** packaging config (`packaging/`), CI
 - **Do:**
-  - [ ] Linux AppImage (and optionally .deb); Windows installer (Inno Setup or `cargo-wix`); app icon.
-  - [ ] Bundle libmpv: on Windows ship `libmpv-2.dll` next to the exe; in the AppImage bundle libmpv
+  - [x] Linux AppImage (and optionally .deb); Windows installer (Inno Setup or `cargo-wix`); app icon.
+  - [x] Bundle libmpv: on Windows ship `libmpv-2.dll` next to the exe; in the AppImage bundle libmpv
         and its ffmpeg libs (`linuxdeploy`), with the `.deb` depending on the distro's `libmpv2`.
         Bundle an `ffmpeg` binary for 6.2 on Windows; on Linux prefer the system one, falling back to a bundled one.
-  - [ ] **Build Linux packages on an older base** (e.g. the `ubuntu-22.04` runner or an older container),
+  - [x] **Build Linux packages on an older base** (e.g. the `ubuntu-22.04` runner or an older container),
         never on the newest Ubuntu. The AppImage only runs on distros whose glibc is at least as new as
         the build machine's. This applies to the Rust binary and to every bundled library.
-  - [ ] **GL/EGL:** don't bundle `libGL`/`libEGL`/GPU driver libraries; they must come from the host
+  - [x] **GL/EGL:** don't bundle `libGL`/`libEGL`/GPU driver libraries; they must come from the host
         (NVIDIA especially). Test on Wayland (Hyprland/KDE) and X11, NVIDIA and Mesa.
-  - [ ] **FUSE dependency:** older AppImage runtimes need `libfuse2`, which newer distros don't install by
+  - [x] **FUSE dependency:** older AppImage runtimes need `libfuse2`, which newer distros don't install by
         default (Ubuntu 24.04 calls the package `libfuse2t64`). Use the static type-2 runtime that doesn't
         need `libfuse2`; otherwise document the package and the `--appimage-extract-and-run` fallback in the README.
-  - [ ] (The AppArmor / `chrome-sandbox` problem that the previous Electron plan had to handle doesn't apply
+  - [x] (The AppArmor / `chrome-sandbox` problem that the previous Electron plan had to handle doesn't apply
         to a native binary.)
-  - [ ] Flatpak is **out of scope** for now: launching the host's Slippi Dolphin needs `flatpak-spawn --host`,
+  - [x] Flatpak is **out of scope** for now: launching the host's Slippi Dolphin needs `flatpak-spawn --host`,
         and watching arbitrary replay folders needs broad filesystem access, both of which work against the sandbox.
         Revisit only if someone asks for it.
+- _Done (see "8.1" in the notes): AppImage built on Debian 12 (not ubuntu-22.04: its libmpv is too old) and an
+  Inno Setup installer; CI installs each on a clean machine (stock Ubuntu 24.04 without libfuse2, a Debian 12
+  container, Windows Server) and plays a video, opens a replay and indexes three. No .deb yet; tested on X11 with
+  Mesa only (Wayland and NVIDIA need a person with that hardware)._
 - **Done when:** installers built in CI start, play a test video and index replays on a clean machine or VM
   for each OS, including a stock Ubuntu 24.04 VM (no `libfuse2`) and one older distro (e.g. Ubuntu 22.04
   or Debian 12).
@@ -2482,3 +2486,20 @@ _(Append here: gotchas, deviations from the plan, things the next agent must kno
   - Outside Touches (additive): `stats::Post::hitlag` and `stats::Post::knockback` (peppi post-frame fields; `None`
     on replays too old to have them, and then no DI is reported), `lib.rs`, `examples/punish_quality.rs`,
     `test/fixtures/README.md`.
+- **2026-12-11 · 8.1** — Packaging: `packaging/` and `.github/workflows/package.yml` (see `packaging/README.md`).
+  - The `Package` workflow builds `slippi-vod-review-<version>-x86_64.AppImage` in a `debian:12` container and
+    `slippi-vod-review-<version>-windows-x64-setup.exe` (Inno Setup, ~67 MB) as run artifacts, then tests each on
+    a clean machine: stock Ubuntu 24.04 (no libfuse2; runs through FUSE 3), a minimal Debian 12 container
+    (`APPIMAGE_EXTRACT_AND_RUN`), Windows Server (silent per-user install with a clean `PATH`, then uninstall).
+    The tests are: no library missing (`ldd` over the AppImage), `--smoke-test` on a video, a `--replay
+    --screenshot`, and three fixtures indexed from a settings file (rows counted in `library.sqlite3`).
+    It runs on main, `v*` tags, PRs touching `packaging/` or the workflow, and by hand: 8.2 can take its artifacts.
+  - Pinned downloads with SHA-256: linuxdeploy `1-alpha-20251107-1`, appimagetool `1.9.1` (it fetches the static
+    type-2 runtime itself, unpinned), Gyan's ffmpeg `8.0.1` essentials (Windows), Mesa `26.3.1` (Windows test only).
+  - Linux: what is and isn't bundled and why is in `packaging/README.md` and the decision log. Bundled ffmpeg in
+    `usr/libexec` (a system one wins). ~100 MB.
+  - Outside Touches: `crates/app/src/main.rs` (release builds on Windows use the GUI subsystem: no console
+    window), `README.md` (an Installing section).
+  - Not done: a `.deb`; an icon embedded in the Windows exe and a window icon (eframe shows its default; the
+    shortcuts use the `.ico`); code signing; testing on Wayland (Hyprland/KDE) and NVIDIA, which needs real
+    hardware. A local check on Ubuntu 24.04 under Xvfb showed the library, a replay and the indexer working too.
