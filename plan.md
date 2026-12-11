@@ -2552,3 +2552,7 @@ _(Append here: gotchas, deviations from the plan, things the next agent must kno
   painted under a long punish bar. An event's row is `actor_port`, falling back to `target_port`, so "Stock taken" sits
   on the taker's row while the stock-loss marks stay on the loser's row, as before. Timeline buttons: left
   seeks/drags, middle drag pans when zoomed, right does nothing on the timeline itself.
+- **2026-12-11 · 6.1 (fix)** — `LaunchSpec::spawn` retries for up to ~0.5 s while starting fails with "Text file
+  busy" (`ETXTBSY`). The `svr-dolphin` tests that write a fake Dolphin script and then start it failed now and then on
+  Linux CI: another test thread forking at that moment keeps the script's write handle open until it `exec`s. Tests
+  that start a freshly written executable outside `LaunchSpec` need the same `retry_while_busy`.

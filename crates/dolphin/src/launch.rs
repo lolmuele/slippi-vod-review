@@ -51,7 +51,8 @@ impl LaunchSpec {
 
     /// Start Dolphin in its own process group (so 6.2 can stop it, AppImage wrapper and all,
     /// with one signal), with the environment cleaned of our own AppImage's variables.
-    /// stdout is piped only for dumps (`--cout`).
+    /// stdout is piped only for dumps (`--cout`). Retried briefly while the executable is
+    /// "busy" (see [`retry_while_busy`]).
     pub fn spawn(&self) -> io::Result<Child> {
         let mut cmd = Command::new(&self.dolphin);
         cmd.args(self.args())
@@ -82,7 +83,29 @@ impl LaunchSpec {
             const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
             cmd.creation_flags(CREATE_NEW_PROCESS_GROUP);
         }
-        cmd.spawn()
+        retry_while_busy(|| cmd.spawn(), BUSY_RETRY_WAIT)
+    }
+}
+
+/// How long to wait between attempts while the executable is busy.
+const BUSY_RETRY_WAIT: std::time::Duration = std::time::Duration::from_millis(25);
+/// Attempts in all (about half a second of waiting).
+const BUSY_ATTEMPTS: u32 = 20;
+
+/// Run `start` again while it fails with "text file busy" (`ETXTBSY`). Linux refuses to run a
+/// file that some process still has open for writing. That happens for a moment after the file
+/// was written when another thread forks meanwhile (the child holds the write handle until it
+/// `exec`s): the tests' fake Dolphins hit it, and so could a Dolphin the Launcher just updated.
+fn retry_while_busy<T>(mut start: impl FnMut() -> io::Result<T>, wait: std::time::Duration) -> io::Result<T> {
+    let mut attempt = 1;
+    loop {
+        match start() {
+            Err(e) if e.kind() == io::ErrorKind::ExecutableFileBusy && attempt < BUSY_ATTEMPTS => {
+                attempt += 1;
+                std::thread::sleep(wait);
+            }
+            result => return result,
+        }
     }
 }
 
@@ -227,5 +250,46 @@ mod tests {
         // Outside an AppImage nothing changes.
         let plain = [("PATH", "/usr/bin"), ("HOME", "/h")].map(|(k, v)| (k.into(), v.into()));
         assert!(appimage_env_cleanup(plain.into_iter()).is_empty());
+    }
+
+    #[test]
+    fn a_busy_executable_is_retried_and_other_errors_are_not() {
+        let busy = || io::Error::from(io::ErrorKind::ExecutableFileBusy);
+        let no_wait = std::time::Duration::ZERO;
+
+        let mut calls = 0;
+        let started = retry_while_busy(
+            || {
+                calls += 1;
+                if calls < 3 { Err(busy()) } else { Ok(calls) }
+            },
+            no_wait,
+        );
+        assert_eq!(started.ok(), Some(3));
+
+        let mut calls = 0;
+        let missing = retry_while_busy::<()>(
+            || {
+                calls += 1;
+                Err(io::Error::from(io::ErrorKind::NotFound))
+            },
+            no_wait,
+        );
+        assert_eq!(missing.map_err(|e| e.kind()), Err(io::ErrorKind::NotFound));
+        assert_eq!(calls, 1);
+
+        let mut calls = 0;
+        let always_busy = retry_while_busy::<()>(
+            || {
+                calls += 1;
+                Err(busy())
+            },
+            no_wait,
+        );
+        assert_eq!(
+            always_busy.map_err(|e| e.kind()),
+            Err(io::ErrorKind::ExecutableFileBusy)
+        );
+        assert_eq!(calls, BUSY_ATTEMPTS);
     }
 }
