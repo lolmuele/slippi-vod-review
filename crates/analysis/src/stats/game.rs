@@ -53,6 +53,8 @@ pub struct Post {
     pub shield: f32,
     /// Port index of the player who last hit this one (5.1); `None` when nobody did.
     pub last_hit_by: Option<u8>,
+    /// 0 = vulnerable, 1 = invulnerable, 2 = intangible (9.1); missing before Slippi 2.1.
+    pub hurtbox: Option<u8>,
 }
 
 /// One player (the port's leader; Nana is ignored, like slippi-js) on one frame.
@@ -146,6 +148,7 @@ fn read_player(data: &Data, row: usize) -> Option<PlayerFrame> {
             jumps_left: opt_at!(post.jumps, row),
             shield: at!(post.shield, row),
             last_hit_by: Some(at!(post.last_hit_by, row)).filter(|&p: &u8| p < 4),
+            hurtbox: opt_at!(post.hurtbox_state, row),
         },
     })
 }
