@@ -255,6 +255,7 @@ but they aren't tested), live spectating of games in progress.
 | 2026-12-11 | 8.1 **Windows: an Inno Setup installer that installs per user by default** (`PrivilegesRequired=lowest`, all users on request), with libmpv-2.dll and Gyan's ffmpeg essentials build next to the exe | No admin prompt for coaches on a school or work PC; ffmpeg next to the exe is where 6.2's lookup looks first; Inno Setup is on the GitHub runners |
 | 2026-12-11 | 8.2 **Releases come from the `Package` workflow on a `v*` tag** that must equal Cargo.toml's version (a `-` suffix = pre-release of that version), after the packages passed their install tests; notes generated from merged PRs; `SHA256SUMS.txt` attached | One workflow builds, tests and publishes the same files; no separate release build that could differ. A PR touching packaging runs the job as a dry run (all but publishing) |
 | 2026-12-11 | 8.2 **The first-run setup is one window, not a paged wizard**, shown until finished or closed (`Settings::setup_done`, so existing installs see it once): the replay folder list (reused from 1.1), Dolphin/ISO status (6.1, optional: warnings, not errors), the essential keys, then "Open the newest replay" | Everything needed fits on one screen; each part stays reachable from the top bar; started with `--replay`/`--session`/`--video`/`--smoke-test` it isn't shown (tests and dev screenshots) |
+| 2026-12-11 | 3D **the game's camera is ported from the Melee decompilation** (`doldecomp/melee` `src/melee/cm/camera.c` and the fighter/stage code that feeds it): our own Rust written from it, with its tuning constants restated in our code; the per-stage and per-fighter values are read from the user's files at run time. Supersedes the "camera is our own" and the fitted-by-eye follow-camera rows. The rest of the 3D view keeps the no-decompilation rule | Owner's decision (2026-12-11): the camera should be exactly like the game's, and the decompilation may be used for camera behaviour. No decompilation code is copied, no game data is committed |
 
 ---
 
@@ -918,7 +919,7 @@ Goal: at frame N of a replay, hand control of port X to a real controller with t
   the replay-reading bug below).
 - **Read first:** step 6.6, its decision-log rows and the "6.6 …" implementer notes at the bottom (each lists its own open items in
   more detail). Same rules as 6.6: no game data in the repo, never the Melee decompilation or tables generated from it, never TM-CE
-  source. Game behaviour must match the real game exactly; colours must be close to it. Check every change against the playback
+  source (one exception, the owner's 2026-12-11 decision: the camera may be ported from the decompilation). Game behaviour must match the real game exactly; colours must be close to it. Check every change against the playback
   Dolphin showing the same replay frame (frame-dump the replay and compare; keep reference images local, never commit them).
 - **Quick start for the next agent:**
   - Game files: set `SVR_MELEE_ISO` to an NTSC 1.02 Melee ISO (empty counts as unset; tests that need it skip without it). The app
@@ -943,7 +944,8 @@ Goal: at frame N of a replay, hand control of port X to a real controller with t
         every 11 frames for the 120 invulnerable frames after a respawn. Still open: the smash-charge flash, element hit flashes
         (electric, fire; the replay doesn't record the element), the pulse pausing during hitlag._
   - [ ] Camera: during a KO ours zooms into the blast zone while the game stays wide on the stage; FoD's angle differs. The game's
-        camera code isn't ported (melee-3d-viewer's `camera.ts` is excluded); fit the behaviour by observation.
+        camera code isn't ported (melee-3d-viewer's `camera.ts` is excluded); fit the behaviour by observation. _(Owner, 2026-12-11:
+        port it from the decompilation instead, exactly like the game; see the decision log.)_
         _Part 3: a follow camera fitted by eye to Dolphin (FD, PS, DL): it reads each stage's FOV, sideways turn, framing margin
         and smoothness from the stage file (HSDLib's `SBM_GroundParam`), turns toward the middle like the game, zooms out fast and
         in slowly, and ignores fighters more than 20 units past the camera limits (KO flights). Still open: the game zooms out
