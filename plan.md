@@ -88,7 +88,7 @@ It is written so that independent agents can each pick up one step, finish it, a
 | 7.3 | Take-over stage B: patched playback Dolphin (optional) | 7.2 | todo |
 | 8.1 | Packaging: Linux AppImage + Windows installer | 0.1 | todo |
 | 8.2 | Release workflow + first-run setup wizard | 8.1, 6.1 | todo |
-| R4  | Research: mistake taxonomy, signals and labelled ground truth (execution vs decision) | 5.1 | in progress |
+| R4  | Research: mistake taxonomy, signals and labelled ground truth (execution vs decision) ([report](docs/research/R4-mistakes.md)) | 5.1 | in progress (report and labelling sheet done; waiting for the owner's labels) |
 | 9.1 | Execution checks (L-cancel, tech, wavedash, ledgedash timing …) | 5.1 | done |
 | 9.2 | Why was this punished? (execution / decision / outplayed) | R4, 9.1, 9.3, 9.4 (soft) | todo |
 | 9.3 | Frame data (startup, IASA, landing lag; safety on shield) | R4 | todo |
@@ -249,6 +249,7 @@ but they aren't tested), live spectating of games in progress.
 | 2026-12-11 | 9.5 **an opening is classified by the first rule that fits, in a fixed order** (trade, projectile, out of shield, whiff punish, approach, ran into, other), and **a whiff punish is judged at the start of the attacker's move**, not at the hit | One label per exchange, and the order puts what the attacker reacted to before how they moved. Judging at the hit misses the common case where the punish lands just after the lag ended (3 of 15 openings in the FD fixture) |
 | 2026-12-11 | 9.5 **stage control is counted only on neutral frames** (both on the stage, neither hit, grabbed, down, teching, dead or on the ledge); "cornered" = in the outer third next to a ledge with the opponent between you and the centre | Time in a punish or on the ledge isn't a fight for the stage; thirds of the stage's half-width work on every legal stage without per-stage tuning |
 | 2026-12-11 | 9.6 **DI is read from the replay's own knockback velocity** (peppi's post-frame `knockback_x/y`, v3.5+) and the stick on the last hitlag frame (`hitlag`, v3.8+); the launch without DI is solved from Melee's rule (up to 18° times the stick's part perpendicular to the base launch) | No per-move angle table is needed (9.3 has none yet): the estimate matches the moves' known angles within 2° on the fixtures (Falcon's down throw 65°, up-air 130°, dair 270°), and no-DI hits come out exactly at them |
+| 2026-12-11 | R4 **frame data (9.3) is read from the user's own ISO at runtime** with `svr-render3d`'s existing readers (move scripts in `PlXx.dat`: hitbox, IASA and auto-cancel commands; animation length; landing lag from the common attributes), kept in memory or the user's cache, never committed; tests compare it with a small committed extract of libmelee's LGPL `framedata.csv` and slippi-js's landing lags, the ISO part only when `SVR_MELEE_ISO` is set | The only source with damage, angle, knockback and shield damage for every move (9.2, 9.6 need them); exactly the game the replays come from; no licence question. libmelee lacks damage, landing lag and auto-cancel, pfirsich's extractor has no licence, and the frame data sites' licences couldn't be checked |
 | 2026-12-11 | 9.6 **"could have saved the stock" uses a knockback-only model** (decay 0.051 units/frame², no gravity, the stage's blast zones): plausible when the held launch ends past a blast zone and the best DI angle wouldn't | A real trajectory needs per-character gravity and fall speed (9.3). The model is conservative for upward kills (no gravity: it overestimates how far they go), so it flags only clear cases |
 
 ---
@@ -1094,14 +1095,18 @@ Ground rules for every step here:
   - [ ] With the owner (the coach), label ~100 openings from real games: *execution* / *decision* / *outplayed* /
         *trade* / *unclear*, with a subcategory and the frame where the mistake happened. This is the ground truth
         9.2 is measured against.
-  - [ ] For each subcategory, list the signals in the replay that tell it apart: action states and their ages,
+  - [x] For each subcategory, list the signals in the replay that tell it apart: action states and their ages,
         pre-frame inputs (buttons, triggers, sticks), L-cancel flag, hitlag, positions, shield health, the opponent's
         state on the same frames.
-  - [ ] Frame data source for 9.3 (startup, active frames, IASA, landing lag, auto-cancel windows): read from the
+  - [x] Frame data source for 9.3 (startup, active frames, IASA, landing lag, auto-cancel windows): read from the
         user's own ISO at runtime (the move scripts in `Pl*.dat`, as 6.6 reads models), or a published table. Check licences;
         never commit data taken from the ISO.
-  - [ ] Recommend which subcategories 9.2 can tell apart reliably (target: ≥ 80 % agreement with the labels), which
+  - [x] Recommend which subcategories 9.2 can tell apart reliably (target: ≥ 80 % agreement with the labels), which
         need the coach, and whether rules suffice.
+- _Report: [docs/research/R4-mistakes.md](docs/research/R4-mistakes.md). The labelling sheet
+  `test/fixtures/R4-labels.csv` (33 rows from the four 1v1 fixtures, written by `examples/r4_labels.rs`) is committed
+  with the label columns empty: the first box waits on the owner (report §7 says how to label and how to reach ~100
+  rows). The agreement targets in §6 are predictions until then._
 - **Done when:** the report gives a taxonomy with measurable signals for each class and the labelled set is committed.
 
 ### 9.1 Execution checks (input-level technique analysis)
@@ -1145,7 +1150,8 @@ Ground rules for every step here:
 - **Done when:** agreement with the labels meets R4's target for the classes R4 called reliable, and the others come out as `unclear` rather than wrong.
 
 ### 9.3 Frame data
-- **Touches:** `crates/analysis/src/framedata/` (or where R4 says)
+- **Touches:** `crates/analysis/src/framedata/`; reads the ISO with `svr-render3d`'s readers (`iso`, `hsd`, `motion`,
+  `actions`, `anim`, `script`: R4 §5), extended to keep hitbox, IASA and auto-cancel commands
 - **Do:**
   - [ ] Per character and move: startup, active frames, total length / IASA, landing lag (normal and L-cancelled),
         auto-cancel windows, from R4's source.
@@ -2479,3 +2485,25 @@ _(Append here: gotchas, deviations from the plan, things the next agent must kno
   - Outside Touches (additive): `stats::Post::hitlag` and `stats::Post::knockback` (peppi post-frame fields; `None`
     on replays too old to have them, and then no DI is reported), `lib.rs`, `examples/punish_quality.rs`,
     `test/fixtures/README.md`.
+- **2026-12-11 · R4** — Mistake taxonomy, signals, frame data source and the labelling sheet
+  ([report](docs/research/R4-mistakes.md)). **Not done: the owner's labels** (status stays `in progress`).
+  - Taxonomy (report §2): classes `execution` / `decision` / `outplayed` / `trade` / `unclear` with 22 subcategory
+    ids (`missed-l-cancel`, `tech-lockout`, `whiffed-move`, `unsafe-on-shield`, `committal-option-read`, …). The
+    class is decided by one question: had the punished player performed their choice perfectly, would they still
+    have been hit? §4 lists, per subcategory, the replay signals, the module that already computes them and what's
+    missing, and proposes 9.2's rule order (trade → execution with a causal check → decision → outplayed → unclear).
+  - For 9.2: most of the evidence already exists (9.1 misses, 9.4 choices and `punished-habit`, 9.5 opening
+    classes, 5.1 tech chases / shield breaks / self-destructs); what's new is the causal check per execution miss
+    (e.g. a missed L-cancel only counts if the hit lands in the lag the L-cancel would have removed: `ko-fd` 3851)
+    and "the move hit nothing" for `whiffed-move` (no hitlag on the mover). `unsafe-on-shield` can be decided from
+    the replay's sequence without frame data. Expected reliable (≥ 80 %): trade, the 9.1-backed execution
+    subcategories, whiffed-move, unsafe-on-shield, held-shield; the neutral "outplayed vs decision" calls,
+    mix-ups, recoveries and intent need the coach (§6). All of it is a prediction until the labels exist.
+  - For 9.3: read the ISO with render3d's readers; `script.rs` already runs scripts with every command's size and
+    only needs to keep commands 11–16 (hitboxes), 19 (auto-cancel), 23 (IASA), 26–28 (invincibility), 34 (throws);
+    landing lags are at `SBM_CommonFighterAttributes` `+0xE4`…`+0xF8` (HSDLib). Not run here (no ISO).
+  - Labelling sheet: `test/fixtures/R4-labels.csv` (33 rows), regenerate with
+    `cargo run -p svr-analysis --example r4_labels -- --out test/fixtures/R4-labels.csv <file.slp>…` (keeps filled
+    labels by `id`). ~67 more rows need 4–6 more anonymized games from the owner (report §7).
+  - Outside Touches (additive, no library code): `crates/analysis/examples/r4_labels.rs`, a section in
+    `test/fixtures/README.md`, 9.3's Touches line.
