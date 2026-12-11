@@ -34,6 +34,8 @@ pub struct TabDisplay {
     pub captions: bool,
     /// Events on one combined timeline track instead of one per type (5.2).
     pub combined_events: bool,
+    /// Events on a row per player with their stock losses (I.1); wins over `combined_events`.
+    pub events_by_player: bool,
     /// The user switched every event type off. Otherwise an empty `enabled_event_types` means
     /// the tab shows the settings' defaults (as tabs saved before 5.2 do) (5.2).
     pub no_event_types: bool,
@@ -51,6 +53,7 @@ impl Default for TabDisplay {
             bind_drawings: false,
             captions: true,
             combined_events: false,
+            events_by_player: false,
             no_event_types: false,
         }
     }
