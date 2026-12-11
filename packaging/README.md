@@ -12,6 +12,17 @@ pushes to `main`, on `v*` tags, on pull requests that touch this folder, and by 
 | `windows/slippi-vod-review.iss` | The Inno Setup installer script |
 | `THIRD-PARTY.md` | What the packages bundle and under which licences (shipped in both) |
 
+## Releasing
+
+1. Set the version in the root `Cargo.toml` (`[workspace.package] version`), run `cargo check` so
+   `Cargo.lock` follows, and merge that to `main`.
+2. Tag that commit `v<version>` and push the tag: `git tag v0.2.0 && git push origin v0.2.0`.
+   A tag with a pre-release part (`v0.2.0-rc.1`) makes a pre-release of the same version.
+3. The `Package` workflow builds and tests both packages. Its `release` job then checks that the tag
+   matches the version and creates the GitHub Release with the AppImage, the Windows installer and
+   `SHA256SUMS.txt`. Notes are generated from the merged pull requests. Pull requests that touch
+   packaging run the same job as a dry run, without publishing.
+
 ## Linux AppImage
 
 ```sh

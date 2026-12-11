@@ -87,7 +87,7 @@ It is written so that independent agents can each pick up one step, finish it, a
 | 7.2 | Take-over UX in the viewer | 7.1, 2.3 | todo |
 | 7.3 | Take-over stage B: patched playback Dolphin (optional) | 7.2 | todo |
 | 8.1 | Packaging: Linux AppImage + Windows installer | 0.1 | done (X11 + Mesa tested in CI; Wayland and NVIDIA untested) |
-| 8.2 | Release workflow + first-run setup wizard | 8.1, 6.1 | in progress |
+| 8.2 | Release workflow + first-run setup wizard | 8.1, 6.1 | done (publishing runs on the first `v*` tag; dry run tested) |
 | R4  | Research: mistake taxonomy, signals and labelled ground truth (execution vs decision) | 5.1 | todo |
 | 9.1 | Execution checks (L-cancel, tech, wavedash, ledgedash timing …) | 5.1 | done |
 | 9.2 | Why was this punished? (execution / decision / outplayed) | R4, 9.1, 9.3, 9.4 (soft) | todo |
@@ -253,6 +253,8 @@ but they aren't tested), live spectating of games in progress.
 | 2026-12-11 | 8.1 **The AppImage is built in a `debian:12` container**, not on `ubuntu-22.04` | Ubuntu 22.04's libmpv is 0.34 (client API 1) and the `libmpv2` crate needs API 2, so a 22.04 build would need libmpv from source. Debian 12 (glibc 2.36, mpv 0.35) is the oldest base with a usable libmpv; the AppImage then runs on Debian 12, Ubuntu 23.04+, Fedora 37+ |
 | 2026-12-11 | 8.1 **AppImage: libstdc++/libgcc_s, libdrm and libgbm come from the host; libjack and libxkbcommon(-x11) are bundled although linuxdeploy excludes or can't see them; ffmpeg sits in `usr/libexec` at the end of `PATH`; no `LD_LIBRARY_PATH`** | The host's GPU driver loads into the process and needs its own (newer) copies of the first group. libmpv links libjack (many desktops lack it; JACK is never used), and winit `dlopen`s xkbcommon-x11 (missing on minimal installs). A system ffmpeg should win (plan), and Dolphin/ffmpeg launched by the app must keep the host's libraries |
 | 2026-12-11 | 8.1 **Windows: an Inno Setup installer that installs per user by default** (`PrivilegesRequired=lowest`, all users on request), with libmpv-2.dll and Gyan's ffmpeg essentials build next to the exe | No admin prompt for coaches on a school or work PC; ffmpeg next to the exe is where 6.2's lookup looks first; Inno Setup is on the GitHub runners |
+| 2026-12-11 | 8.2 **Releases come from the `Package` workflow on a `v*` tag** that must equal Cargo.toml's version (a `-` suffix = pre-release of that version), after the packages passed their install tests; notes generated from merged PRs; `SHA256SUMS.txt` attached | One workflow builds, tests and publishes the same files; no separate release build that could differ. A PR touching packaging runs the job as a dry run (all but publishing) |
+| 2026-12-11 | 8.2 **The first-run setup is one window, not a paged wizard**, shown until finished or closed (`Settings::setup_done`, so existing installs see it once): the replay folder list (reused from 1.1), Dolphin/ISO status (6.1, optional: warnings, not errors), the essential keys, then "Open the newest replay" | Everything needed fits on one screen; each part stays reachable from the top bar; started with `--replay`/`--session`/`--video`/`--smoke-test` it isn't shown (tests and dev screenshots) |
 
 ---
 
@@ -1057,8 +1059,10 @@ Goal: at frame N of a replay, hand control of port X to a real controller with t
 
 ### 8.2 Release workflow + first-run setup
 - **Do:**
-  - [ ] Tag `v*` → GitHub Release with both installers.
-  - [ ] First-run wizard: replay directories (auto-suggest), Dolphin + ISO detection (6.1), keybind cheat sheet.
+  - [x] Tag `v*` → GitHub Release with both installers.
+  - [x] First-run wizard: replay directories (auto-suggest), Dolphin + ISO detection (6.1), keybind cheat sheet.
+- _Done (see "8.2" in the notes): the `release` job in `package.yml`, and a "Welcome" window on first start; a fresh
+  install with Slippi Launcher's settings reached a playing replay in 14 s (two clicks), without them in three._
 - **Done when:** a fresh install reaches a playable replay in under 2 minutes.
 
 ---
@@ -2503,3 +2507,14 @@ _(Append here: gotchas, deviations from the plan, things the next agent must kno
   - Not done: a `.deb`; an icon embedded in the Windows exe and a window icon (eframe shows its default; the
     shortcuts use the `.ico`); code signing; testing on Wayland (Hyprland/KDE) and NVIDIA, which needs real
     hardware. A local check on Ubuntu 24.04 under Xvfb showed the library, a replay and the indexer working too.
+- **2026-12-11 · 8.2** — Release workflow and first-run setup.
+  - Release: the `release` job in `.github/workflows/package.yml` (how-to in `packaging/README.md`, "Releasing").
+    It has not published anything yet: the first `v*` tag is the owner's call. The PR ran it as a dry run.
+  - First-run setup: `crates/app/src/app/setup.rs` (`SetupWindow`, `newest_playable`, `essential_keys`, tests),
+    wired in `main.rs`; `ReplayDirsWindow::show_inline` draws the folder list inside it; `DolphinWindow::status`
+    is public; the window asks the Dolphin service for its own `Check`. `svr_core::settings::Settings::setup_done`
+    (additive, serde default `false`).
+  - Checked by hand under Xvfb with a fresh home: with Slippi Launcher's settings (folder prefilled) → "Open the
+    newest replay" → the replay plays (14 s from start); without them, `~/Slippi` is offered → Add → Open; after
+    that the window stays closed. (Under Xvfb without a window manager, keys need `xdotool windowfocus` first.)
+  - Not done: Dolphin and ISO can't be set from inside the window (its button opens the Dolphin window).
