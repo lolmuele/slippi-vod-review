@@ -20,7 +20,7 @@
 //! ```
 
 mod actions;
-mod framedata;
+pub(crate) mod framedata;
 mod game;
 mod inputs;
 mod overall;

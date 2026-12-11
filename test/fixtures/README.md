@@ -68,6 +68,30 @@ replay with `cargo run -p svr-analysis --example events -- <file.slp>`.
 `broken-peppi-panic.slp`'s frames are corrupt (states jump back and forth), so its events mean
 nothing; the tests only check that it and the other broken files and the doubles game don't fail.
 
+## Hand-checked execution checks (step 9.1)
+
+Checked frame by frame in the pre- and post-frame data (buttons, triggers, stick, action state and its frame
+counter); `crates/analysis/src/execution/tests.rs` asserts them. Print every attempt with
+`cargo run -p svr-analysis --example execution -- <file.slp>`. The success counts also match slippi-js's
+`actionCounts` in `expected/stats/` on all four 1v1 games.
+
+| File | Frame | Check | What happens |
+|---|---|---|---|
+| `ko-fd-puff-falcon-v3.20.slp` | 2484 | L-cancel ✓ | Falcon's bair: R analog at 2477, clicked at 2478, inside 6 frames of hitlag (2476–2481): 3 frames for the game |
+| | 2920 | L-cancel ✗ early 1 | Uair: R analog at 2913 (7 frames), clicked at 2914: the hold started at 7 |
+| | 1159 | L-cancel ✗ late 1 | Dair: pressed one frame after landing |
+| | 978 | edge cancel ✓ | Dair slides off after 3 frames: no L-cancel miss (as slippi-js) |
+| | 762 | L-cancel ✗ no input | Puff's fair, nothing pressed |
+| | 1284 | tech ✓ | Falcon techs in place, R 3 frames before the ground |
+| | 5170 / 4506 | tech ✗ late 5 / no input | Falcon presses 5 frames after the ground; Puff presses nothing |
+| | 72 / 921 | wavedash ✓ | Jumpsquat → special landing (click on the first airborne frame); analog at 915 in the jumpsquat, click at 918: air dodge 2 frames into the jump |
+| | 387 | wavedash ✗ jumpsquat 1 | R clicked on the jumpsquat's last frame: only a jump |
+| | 5602 / 5413 | JC grab ✓ / short hop | Z on the 1-frame jumpsquat's next frame; X held 2 of the 4 jumpsquat frames |
+| `ko-ps-roy-puff-v3.19.1.slp` | 421 | wavedash ✗ jumpsquat 1 | Roy clicks R on the jumpsquat's last frame (420), stick down-forward |
+| `timeout-dl-puff-ditto-v3.19.1.slp` | 1202 | shield drop ✓ | P2 rolls the stick from (−0.45, 0) down on the side platform |
+| | 1590 | waveland ✓ | Onto a platform |
+| | 25384…25499 | accidental: self-destruct | P2's Rollout (`0x172`) offstage, 5.1's self-destruct |
+
 ## Adding a fixture
 
 ```sh

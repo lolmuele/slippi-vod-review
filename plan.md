@@ -89,7 +89,7 @@ It is written so that independent agents can each pick up one step, finish it, a
 | 8.1 | Packaging: Linux AppImage + Windows installer | 0.1 | todo |
 | 8.2 | Release workflow + first-run setup wizard | 8.1, 6.1 | todo |
 | R4  | Research: mistake taxonomy, signals and labelled ground truth (execution vs decision) | 5.1 | todo |
-| 9.1 | Execution checks (L-cancel, tech, wavedash, ledgedash timing …) | 5.1 | todo |
+| 9.1 | Execution checks (L-cancel, tech, wavedash, ledgedash timing …) | 5.1 | done |
 | 9.2 | Why was this punished? (execution / decision / outplayed) | R4, 9.1, 9.3, 9.4 (soft) | todo |
 | 9.3 | Frame data (startup, IASA, landing lag; safety on shield) | R4 | todo |
 | 9.4 | Habits and predictability (+ "punished habit" events) | 5.1 | todo |
@@ -242,6 +242,8 @@ but they aren't tested), live spectating of games in progress.
 | 2026-12-10 | 3D **sword trails re-derived by observation and HSDLib** (the fighter's `SBM_AfterImageDesc`, HSDLib's `AfterImageRenderer`), not melee-3d-viewer's `swordtrail.ts` | Owner's decision on the 6.7 open item; HSDLib is MIT and the result was matched to Dolphin |
 | 2026-12-10 | 3D **follow camera made game-like**: per-stage FOV, sideways turn, framing margin and smoothness from the stage's grGroundParam (HSDLib layout), the rest fitted by eye to Dolphin; supersedes the simple framing camera. Still no decompilation | The old camera framed every fighter tightly and looked off; the stage file holds the game's own per-stage values |
 | 2026-12-10 | 3D **effects matched by observation**: script effect ids ≥ 1000 through a hand-matched table, hit sparks on percent rises, character effects keyed by fighter code + animation name; particles drawn before the fighters | No decompilation tables allowed; animation names are stable across states and readable from the game files the user supplies; the game's fighters cover sparks |
+| 2026-12-11 | 9.1 **input timing counts only frames the player's logic ran** (a frame whose action state and frame counter didn't change is frozen in hitlag and doesn't count), and **a press is the first frame of a hold**: L-cancel = analog L/R ≥ 0.3 or a click or Z, whichever starts the hold; tech = the same without Z; air dodge = a new digital click only | Fitted to every L-cancel and air dodge in the fixtures: with these rules each L-cancel success has its press 0–6 frames before landing and each miss 7+ (an analog press at 7 then a click at 5 still misses), and all ~100 air dodges start on a click frame while earlier analog presses start none |
+| 2026-12-11 | 9.1 **the game's own verdicts where the replay has them** (L-cancel status, tech vs missed-tech state, the special landing), the input model only adds the timing; intent read only from inputs is marked `confident: false` | Keeps the checks from contradicting the game; an `unclear` miss is reported if the model ever disagrees. Coaches see which verdicts are inferences |
 
 ---
 
@@ -1099,18 +1101,20 @@ Ground rules for every step here:
 ### 9.1 Execution checks (input-level technique analysis)
 - **Touches:** `crates/analysis/src/execution/`
 - **Do:** per player, every attempt at a technique with **how far it was from working**, in frames:
-  - [ ] **L-cancel:** trigger press relative to landing (early / late by N frames), or no attempt.
-  - [ ] **Tech:** missed techs split into *no input*, *too early* (pressed > 20 frames before landing: the 40-frame
+  - [x] **L-cancel:** trigger press relative to landing (early / late by N frames), or no attempt.
+  - [x] **Tech:** missed techs split into *no input*, *too early* (pressed > 20 frames before landing: the 40-frame
         lockout), *too late*; successful techs with the timing.
-  - [ ] **Wavedash / waveland:** jumpsquat frames before the air dodge, angle, distance; a mistimed one (air dodge
+  - [x] **Wavedash / waveland:** jumpsquat frames before the air dodge, angle, distance; a mistimed one (air dodge
         in the air, or a jump) counted as a miss.
-  - [ ] **Ledgedash:** frames from letting go to the jump and the air dodge; GALINT (invincible frames left on landing);
+  - [x] **Ledgedash:** frames from letting go to the jump and the air dodge; GALINT (invincible frames left on landing);
         failures (regrab, fall, got up instead).
-  - [ ] **Shield drop, JC grab, dash back, edge cancel, short hop vs full hop:** the attempt and whether the
+  - [x] **Shield drop, JC grab, dash back, edge cancel, short hop vs full hop:** the attempt and whether the
         intended outcome came out (e.g. up-smash out of jumpsquat when the inputs show a grab press = failed JC grab).
-  - [ ] **Accidental actions:** a roll or spot-dodge right after shield is pressed with the stick tilted, a side-B or
+  - [x] **Accidental actions:** a roll or spot-dodge right after shield is pressed with the stick tilted, a side-B or
         air dodge offstage that leads to a self-destruct, a missed ledge snap.
-  - [ ] Each check is its own module with a doc comment saying exactly what counts as an attempt and a miss.
+  - [x] Each check is its own module with a doc comment saying exactly what counts as an attempt and a miss.
+- _Done (see "9.1" in the notes): every check has hand-built tests and hand-checked fixture frames except the
+  ledgedash (no fixture has one); success counts match slippi-js's action counts on all four 1v1 fixtures._
 - **Done when:** each check has hand-built tests plus fixture frames checked by hand, and per-player success rates for
   a game match a manual count on two fixtures.
 
@@ -2365,3 +2369,37 @@ _(Append here: gotchas, deviations from the plan, things the next agent must kno
     774–1800 and DL 600/3000.
   - Replay frame ids are not row − 123 in replays with rollback frames; probes must print `frames.id`.
   - Not done: see the step's items. Pokémon Stadium's screen garbage (seen in comparisons) is untouched.
+- **2026-12-11 · 9.1** — Execution checks: `svr_analysis::execution` (`crates/analysis/src/execution/`).
+  - Use: `execution::analyze(&game)` (or `analyze_replay(&replay)`) → `Vec<Attempt>` sorted by frame; `rates(&attempts)`
+    → per player and check, attempts / successes / misses by reason. `CHECKS` is the registry (id, name, description).
+    An `Attempt` has `check`, `port`, `frame` (each module's doc says which moment), `frame_end`, `success`, `miss`
+    (a reason id per check: `early`, `late`, `no-input`, `lockout`, `jumpsquat`, `air`, `regrab`, `fell`, `got-up`,
+    `spot-dodge`, `up-smash`, `turn`, `stayed`, `full-hop`, `roll`, `self-destruct`, `ledge-snap`, `unclear`),
+    `off_by` (frames from working; `None` when it can't be said in frames), `input_frame`, `confident`, `text` (one
+    sentence) and `data` (per-check measurements, camelCase). Serde (camelCase) for caching like 5.1's events.
+    `cargo run -p svr-analysis --example execution -- <file.slp>…` prints every attempt and the rates.
+  - **What the game reacts to** (measured on the fixtures; decision log 2026-12-11): frames frozen in hitlag don't
+    count towards input windows (`View::active`); the L-cancel window is the hold's first press (analog ≥ 0.3, click or
+    Z) at most 6 frames before landing; an air dodge needs a new digital click (an analog press during the
+    jumpsquat followed by the click 3 frames later gives an air dodge 2 frames into the jump, not a wavedash); a click
+    on the jumpsquat's last frame gives only a jump; the jump button held on the jumpsquat's last frame gives a full
+    hop. An air dodge that lands on its first frame never shows the air dodge state (jumpsquat → special landing).
+  - **Matches slippi-js**: L-cancel successes and misses (a miss whose landing slid off the edge isn't counted, like
+    slippi-js), wavedashes, wavelands, ground techs and missed techs and edge cancels equal slippi-js's `actionCounts`
+    on all four 1v1 fixtures (`counts_match_slippi_js_action_counts`). That's the "manual count" the step asked for;
+    the hand-checked frames per check are in `test/fixtures/README.md`.
+  - **Inferred intent (`confident: false`)**: full hop released on the first airborne frame (likely short hop), spot
+    dodge on a platform after the stick was held sideways (likely shield drop; `SIDEWAYS` 0.4), ledge get-up with a
+    click, rolls out of 6+ frames of movement with the stick still tilted, self-destructs after an air dodge / special
+    move offstage, helpless in the ledge-catch area without catching it (a rough box, `SNAP_X` 12, `SNAP_BELOW` 25;
+    the real one is per character). These rules are first guesses; 9.2/R4's labelled set should tune them.
+  - **Not covered / gaps**: no fixture has a ledgedash, a shield-drop miss that is clearly one, a slow dash back or a JC
+    grab miss: hand-built tests only. The tech input (analog vs click) isn't settled by the fixtures (one tech, two
+    missed techs); the earlier of the two is used. Wall/ceiling techs aren't judged; platform edges aren't edge
+    cancels; tap-jump hops aren't judged; side-B can't be told from other specials (no per-character move table), so
+    `accidental` says "special move" with the state id.
+  - Outside Touches (additive): `stats::Post::hurtbox` (peppi's hurtbox state, for GALINT; ledge intangibility shows as
+    2 and carries over after the drop), `stats::framedata` made `pub(crate)` (landing lag for edge cancels),
+    `lib.rs`, the crate description, `examples/execution.rs`, `test/fixtures/README.md`.
+  - ~45 ms in release for the 8-minute fixture, reading and process start included (it also runs 5.1's detection for self-destructs).
+    The app doesn't use it yet: 9.7 shows it; 9.2 reads `Attempt`s as evidence.
