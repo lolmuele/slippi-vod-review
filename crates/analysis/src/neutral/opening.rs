@@ -10,10 +10,12 @@
 //!    any more (the projectile was out on its own).
 //! 3. **out-of-shield**: the attacker was shielding (or in shieldstun) in the [`OOS_WITHIN`]
 //!    frames before; detail `grab` if the first move is a pummel or throw, else `attack`.
-//! 4. **whiff-punish**: before the hit, the defender was in an attack, an aerial's landing lag, a
-//!    special landing, a special move, a roll, spot dodge, air dodge or a grab, which started no
-//!    later than the attacker's hitting move (the state the attacker hit from, walked back to its
-//!    first frame): the attacker reacted to a commitment that missed. Detail: what it was.
+//! 4. **whiff-punish**: the defender was in an attack, an aerial's landing lag, a special landing,
+//!    a special move (not Puff's or Kirby's mid-air jumps), a roll, spot dodge, air dodge or a
+//!    grab on the frame before the attacker's hitting move started (the state the attacker hit
+//!    from, walked back to its first frame), or before the hit in one that started no later than
+//!    that move: the attacker went for a commitment that missed, even if the hit lands just after
+//!    it ended. Detail: what it was.
 //! 5. **approach**: over the [`LOOK_BACK`] frames before the hit, the attacker moved at least
 //!    [`APPROACH_MIN`] units towards the defender, and at least as far as the defender moved
 //!    towards them; detail `aerial` if the attacker was in the air before the hit, else `dash-in`.
@@ -106,11 +108,15 @@ pub(super) fn classify(cx: &Ctx, a: u8, d: u8, h: usize, move_id: u8) -> (&'stat
         return ("out-of-shield", Some(if grab { "grab" } else { "attack" }));
     }
 
-    if let Some(what) = committed(pd.state) {
-        let move_start = state_start(cx, a, before);
-        if state_start(cx, d, before) <= move_start {
-            return ("whiff-punish", Some(what));
-        }
+    // The defender was stuck in a commitment when the attacker's move started: on the frame
+    // before it, or (a commitment that started no later) on the frame before the hit.
+    let move_start = state_start(cx, a, before);
+    let stuck_at = |k: usize| {
+        let s = cx.post(k, d)?;
+        committed(s.character, s.state).filter(|_| state_start(cx, d, k) <= move_start)
+    };
+    if let Some(what) = stuck_at(move_start.saturating_sub(1)).or_else(|| stuck_at(before)) {
+        return ("whiff-punish", Some(what));
     }
 
     let from = h.saturating_sub(LOOK_BACK);
@@ -132,7 +138,10 @@ pub(super) fn classify(cx: &Ctx, a: u8, d: u8, h: usize, move_id: u8) -> (&'stat
 }
 
 /// What a state commits the player to, if it's one a whiff punish punishes.
-fn committed(s: u16) -> Option<&'static str> {
+fn committed(character: u8, s: u16) -> Option<&'static str> {
+    if states::multi_jump(character, s) {
+        return None;
+    }
     Some(match s {
         0x2c..=0x40 => "attack",
         0x41..=0x45 => "aerial",
