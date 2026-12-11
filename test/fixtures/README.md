@@ -109,6 +109,27 @@ Checked frame by frame in the post-frame data (action state, position, direction
 | | all | P1 landing table (19) | Every jump/fall/aerial/air dodge → landing with Falcon within 50 units: 19 (P2: 45), and each of P1's 19 next actions checked: shield 4 (2 punished), walk toward 4, crouch 3, jump 3, walk away 2, dash away, dash toward, grab |
 | `timeout-dl-puff-ditto-v3.19.1.slp` | all | P2 ledge table (45) | P2 leaves the ledge hang 45 times: 44 straight to a fall (drop, then regrab: planking), 1 get-up; P1 never hangs |
 
+## Hand-classified neutral openings (step 9.5)
+
+Every neutral opening (a conversion that started in neutral) of three games, classified by hand from the action
+states and positions of both players in the 30 frames before the hit; `crates/analysis/src/neutral/tests.rs` asserts
+them. Print them with `cargo run -p svr-analysis --example neutral -- <file.slp>`.
+
+| File | Frame | Winner: class | What happens |
+|---|---|---|---|
+| `ko-fd-puff-falcon-v3.20.slp` | 131, 961, 2854, 3589, 5470 | P2: approach (aerial) | Falcon dashes or runs in, jumps and nairs / dairs / uairs (5470: anti-air under Puff's fair) |
+| | 2211, 2273, 5141 | P1: approach (aerial) | Puff drifts or jumps in with a bair / fair |
+| | 675 | P1: whiff punish (aerial landing) | Puff's grab starts at 669 while Falcon is still in his bair's landing lag (660–668); he jumps into it at 675 |
+| | 1403 | P2: whiff punish (grab) | Puff shield-grabs at 1376 and misses; Falcon's JC grab catches her in the whiff |
+| | 1694, 2001, 4780 | P2: whiff punish (special) | Puff's Rest (`0x173`) misses; Falcon dairs (1694) or Falcon Punches (2001, 4780; both kill) |
+| | 3851 | P2: whiff punish (aerial landing) | Falcon's dair starts at 3835 during Puff's fair landing lag (3825–3844); it hits as she starts walking |
+| | 4465 | P2: whiff punish (roll) | Falcon's fair starts during Puff's roll; it hits as she jumps out of it |
+| `timeout-dl-puff-ditto-v3.19.1.slp` | 21019, 26043, 28159 | P2: approach (aerial) | Uair / nair onto P1 on the top platform; a dash, jump and dair |
+| | 23808, 24250 | P1: approach (aerial) | Pound (side-B) in the air; at 23808 P2 was in a mid-air jump (`0x155`, not a special) |
+| | 25865 | P2: whiff punish (special) | Nair on P1's Sing |
+| `ko-ps-roy-puff-v3.19.1.slp` | 89, 776 | P1: other | Puff stands still; Roy up-Bs from right beside her |
+| | 1438, 2295 | P1: approach (dash-in) | Roy runs in and up-Bs |
+
 ## Adding a fixture
 
 ```sh
