@@ -1062,7 +1062,7 @@ Goal: at frame N of a replay, hand control of port X to a real controller with t
   - [x] Tag `v*` → GitHub Release with both installers.
   - [x] First-run wizard: replay directories (auto-suggest), Dolphin + ISO detection (6.1), keybind cheat sheet.
 - _Done (see "8.2" in the notes): the `release` job in `package.yml`, and a "Welcome" window on first start; a fresh
-  install with Slippi Launcher's settings reached a playing replay in 14 s (two clicks), without them in three._
+  install with Slippi Launcher's settings reached a playing replay in 14 s (one click), without them in two._
 - **Done when:** a fresh install reaches a playable replay in under 2 minutes.
 
 ---
