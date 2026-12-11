@@ -92,7 +92,7 @@ It is written so that independent agents can each pick up one step, finish it, a
 | 9.1 | Execution checks (L-cancel, tech, wavedash, ledgedash timing …) | 5.1 | done |
 | 9.2 | Why was this punished? (execution / decision / outplayed) | R4, 9.1, 9.3, 9.4 (soft) | todo |
 | 9.3 | Frame data (startup, IASA, landing lag; safety on shield) | R4 | todo |
-| 9.4 | Habits and predictability (+ "punished habit" events) | 5.1 | todo |
+| 9.4 | Habits and predictability (+ "punished habit" events) | 5.1 | in progress |
 | 9.5 | Neutral and stage control | 5.1 | todo |
 | 9.6 | Punish quality and DI | 5.1, 9.3 (soft) | todo |
 | 9.7 | Analysis tracks in the viewer + coach confirm/override | 9.2, 5.2, 5.3 | todo |
