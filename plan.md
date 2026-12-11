@@ -97,7 +97,7 @@ It is written so that independent agents can each pick up one step, finish it, a
 | 9.6 | Punish quality and DI | 5.1, 9.3 (soft) | done |
 | 9.7 | Analysis tracks in the viewer + coach confirm/override | 9.2, 5.2, 5.3 | todo |
 | 9.8 | Student report across replays | 9.2, 9.4, 9.6 | todo |
-| I.1 | Fix the issues the owner recorded in `issues.txt` (the last step) | every step above | todo |
+| I.1 | Fix the issues the owner recorded in `issues.txt` (the last step) | every step above | done (until the owner adds new issues) |
 | F.x | Future work (see §11) | — | later |
 
 **Parallel lanes once 0.x is done** (each lane can have its own agent):
@@ -1238,13 +1238,13 @@ text, one entry per `- ` line). This step comes after everything else in the pla
 - **Depends on:** every other step in the status table (not `F.x`).
 - **Touches:** whatever each issue needs, plus `issues.txt` (status marks only).
 - **Do:**
-  - [ ] Take one issue, or a few that share a cause, per branch: `step/I.1-<short-name>`. Claim them like a step
+  - [x] Take one issue, or a few that share a cause, per branch: `step/I.1-<short-name>`. Claim them like a step
         (plan.md §0 step 2): in the first commit add `[taken: step/I.1-<short-name>]` at the end of each issue's first
         line, push, and open a draft PR. An issue another open PR or unmerged branch has taken is not yours.
-  - [ ] Reproduce the issue first (a test, or the real app if it can't be tested). If it can't be reproduced or is
+  - [x] Reproduce the issue first (a test, or the real app if it can't be tested). If it can't be reproduced or is
         unclear, add an indented `? …` question under it for the owner and leave it open.
-  - [ ] Fix it with a test that fails without the fix, wherever the fix is in tested code.
-  - [ ] On merge, change the mark to `[fixed in #<PR>]`. Never reword or delete the owner's text.
+  - [x] Fix it with a test that fails without the fix, wherever the fix is in tested code.
+  - [x] On merge, change the mark to `[fixed in #<PR>]`. Never reword or delete the owner's text.
 - **Status:** this row stays `todo` while `issues.txt` has issues without `[fixed in …]`, and is `done` when none
   are left. New issues put it back to `todo`. Don't set it to `in progress`: the `[taken: …]` marks and draft PRs
   are the claims, so several agents can fix different issues at once.
