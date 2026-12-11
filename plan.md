@@ -93,7 +93,7 @@ It is written so that independent agents can each pick up one step, finish it, a
 | 9.2 | Why was this punished? (execution / decision / outplayed) | R4, 9.1, 9.3, 9.4 (soft) | todo |
 | 9.3 | Frame data (startup, IASA, landing lag; safety on shield) | R4 | todo |
 | 9.4 | Habits and predictability (+ "punished habit" events) | 5.1 | done |
-| 9.5 | Neutral and stage control | 5.1 | todo |
+| 9.5 | Neutral and stage control | 5.1 | done |
 | 9.6 | Punish quality and DI | 5.1, 9.3 (soft) | in progress |
 | 9.7 | Analysis tracks in the viewer + coach confirm/override | 9.2, 5.2, 5.3 | todo |
 | 9.8 | Student report across replays | 9.2, 9.4, 9.6 | todo |
@@ -246,6 +246,8 @@ but they aren't tested), live spectating of games in progress.
 | 2026-12-11 | 9.1 **the game's own verdicts where the replay has them** (L-cancel status, tech vs missed-tech state, the special landing), the input model only adds the timing; intent read only from inputs is marked `confident: false` | Keeps the checks from contradicting the game; an `unclear` miss is reported if the model ever disagrees. Coaches see which verdicts are inferences |
 | 2026-12-11 | 9.4 **a habit is the same option 3 times in a row, or more than 60 % of the time once the situation came up 5 times; only earlier choices count** (`STREAK`, `SHARE`, `MIN_SAMPLES`) | The opponent can only have read what they already saw. Both rules, because a player can be predictable without streaks (4 of 5) and a streak can matter before 5 samples. First guesses for 9.2/R4 to tune |
 | 2026-12-11 | 9.4 **`punished-habit` lives in 5.1's event registry (off by default), computed in `events::detect` after the other detectors** | It is an event on the timeline like the others and 9.2 reads events; computing it inside `detect` keeps one cache and one worker. Off by default because it repeats a punish already shown |
+| 2026-12-11 | 9.5 **an opening is classified by the first rule that fits, in a fixed order** (trade, projectile, out of shield, whiff punish, approach, ran into, other), and **a whiff punish is judged at the start of the attacker's move**, not at the hit | One label per exchange, and the order puts what the attacker reacted to before how they moved. Judging at the hit misses the common case where the punish lands just after the lag ended (3 of 15 openings in the FD fixture) |
+| 2026-12-11 | 9.5 **stage control is counted only on neutral frames** (both on the stage, neither hit, grabbed, down, teching, dead or on the ledge); "cornered" = in the outer third next to a ledge with the opponent between you and the centre | Time in a punish or on the ledge isn't a fight for the stage; thirds of the stage's half-width work on every legal stage without per-stage tuning |
 
 ---
 
@@ -1164,11 +1166,11 @@ Ground rules for every step here:
 ### 9.5 Neutral and stage control
 - **Touches:** `crates/analysis/src/neutral/`
 - **Do:**
-  - [ ] Classify each neutral exchange's opening: whiff punish, approach hit (dash-in, aerial approach), projectile,
+  - [x] Classify each neutral exchange's opening: whiff punish, approach hit (dash-in, aerial approach), projectile,
         ran into a move, shield-grab / out-of-shield, trade.
-  - [ ] Neutral win rate by situation: stage position (centre / near the ledge / on a platform), who was in the
+  - [x] Neutral win rate by situation: stage position (centre / near the ledge / on a platform), who was in the
         air, after which reset.
-  - [ ] Stage control: time each player spends with centre stage vs pushed towards the ledge; how often they get
+  - [x] Stage control: time each player spends with centre stage vs pushed towards the ledge; how often they get
         cornered and how they get out.
 - **Done when:** the classification of every opening in two fixtures matches a manual one.
 
@@ -2431,3 +2433,24 @@ _(Append here: gotchas, deviations from the plan, things the next agent must kno
     them from specials (used by the recovery move and `action::name`; 9.5 needs it too).
   - Outside Touches (additive): `events/mod.rs` (the `punished-habit` registry entry, the call in `detect`, `multi_jump`),
     `lib.rs`, `examples/habits.rs`, `test/fixtures/README.md`.
+- **2026-12-11 · 9.5** — Neutral and stage control: `svr_analysis::neutral` (`crates/analysis/src/neutral/`).
+  - Use: `neutral::analyze(&game, &stats, &events)` (5.0's stats, 5.1's events; or `analyze_replay(&replay)`) →
+    `Neutral { openings, control, corners }`. An `Opening` is a conversion that started in neutral (5.0's
+    `neutral-win`, or one per `trade`; counter-hits aren't neutral): `frame`, `attacker`, `defender`, `trade`,
+    `class` (`CLASSES`: trade, projectile, out-of-shield, whiff-punish, approach, ran-into, other), `detail`
+    (dash-in / aerial, grab / attack, what was whiffed), `first_move`, `hits`, `damage`, `kill`, each side's
+    `position` (centre / middle / ledge / platform / offstage / unknown) and `airborne`, and `reset` (game start,
+    respawn, ledge, recovery, tech, punish ended). `win_rates(&openings)` → wins / losses / trades per player by
+    `all`, `class`, `position`, `opponent position`, `air`, `reset`; `win_rates_by` takes any key (9.8).
+    `Control` per player: neutral frames, centre frames, cornered frames, corners, escapes; `Corner`: start, end,
+    `exit` (escaped / hit / won / offstage / died / game end) and `how` (jumped over / rolled / ran past / walked
+    out / opponent backed off). `cargo run -p svr-analysis --example neutral -- <file.slp>…` prints it all.
+  - The rules are in each module's doc (`opening.rs`, `situation.rs`, `control.rs`) with their constants
+    (`PROJECTILE_RANGE` 30, `OOS_WITHIN` 15, `LOOK_BACK` 20, `APPROACH_MIN` 8, thirds of the stage, `CORNER_MIN` 15).
+  - Checked: every opening of the FD, DL and PS fixtures (25) matches a hand classification
+    (`test/fixtures/README.md`). The fixtures have no projectile, out-of-shield or trade opening: hand-built tests.
+  - Not done / limits: projectiles are told only by distance or by the attacker no longer being in the special (no
+    per-character move table; 9.3 may give one); "approach" vs "ran into" compares how far each moved in the 20
+    frames before the hit; positions are by x only (no per-platform split); stage control only in 1v1 on the six
+    legal stages. Uses `events::states::multi_jump` (9.4) so Puff's and Kirby's jumps aren't commitments.
+  - Outside Touches (additive): `lib.rs`, `examples/neutral.rs`, `test/fixtures/README.md`.
