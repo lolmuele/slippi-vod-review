@@ -92,6 +92,22 @@ counter); `crates/analysis/src/execution/tests.rs` asserts them. Print every att
 | | 1590 | waveland ✓ | Onto a platform |
 | | 25384…25499 | accidental: self-destruct | P2's Rollout (`0x172`) offstage, 5.1's self-destruct |
 
+## Hand-checked habits (step 9.4)
+
+Checked frame by frame in the post-frame data (action state, position, direction, percent);
+`crates/analysis/src/habits/tests.rs` asserts them. Print every choice and the tables with
+`cargo run -p svr-analysis --example habits -- <file.slp>`.
+
+| File | Frame | Situation: option | What happens |
+|---|---|---|---|
+| `ko-fd-puff-falcon-v3.20.slp` | 871 | P1 out of shield: roll toward | Puff's shieldstun ends at 869, forward roll from x −47.7 to −55, past Falcon at −55.1 |
+| | 4506 / 4532 | P1 tech: missed / getup: roll toward | Puff misses the tech face down, then rolls back (`0xc5`) towards Falcon at −85.6 |
+| | 874 | P2 landing: grab | Falcon's aerial landing at 862, standing 869–873, jumpsquat → grab (a JC grab) |
+| | 2312 / 2590 | P1 landing: shield, punished | Puff lands and shields; Falcon dash-grabs her at 2326 / 2592 |
+| | 4275 | P2 recovery: low, drift | Falcon is hit at 4245 just past the ledge while in a fair and drifts back in tumble; not punished (the hit that sent him off doesn't count) |
+| | all | P1 landing table (19) | Every jump/fall/aerial/air dodge → landing with Falcon within 50 units: 19 (P2: 45), and each of P1's 19 next actions checked: shield 4 (2 punished), walk toward 4, crouch 3, jump 3, walk away 2, dash away, dash toward, grab |
+| `timeout-dl-puff-ditto-v3.19.1.slp` | all | P2 ledge table (45) | P2 leaves the ledge hang 45 times: 44 straight to a fall (drop, then regrab: planking), 1 get-up; P1 never hangs |
+
 ## Adding a fixture
 
 ```sh
