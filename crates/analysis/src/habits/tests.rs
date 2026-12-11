@@ -607,6 +607,14 @@ fn punished_habits_need_a_streak_or_a_share() {
 }
 
 #[test]
+fn puff_and_kirby_mid_air_jumps_arent_specials() {
+    const PUFF: u8 = 0x0f;
+    const KIRBY: u8 = 0x04;
+    assert!(states::multi_jump(PUFF, 0x155) && states::multi_jump(KIRBY, 0x159));
+    assert!(!states::multi_jump(PUFF, 0x15a) && !states::multi_jump(FOX, 0x155));
+}
+
+#[test]
 fn every_situation_is_registered_once() {
     let mut ids: Vec<_> = SITUATIONS.iter().map(|s| s.id).collect();
     ids.sort_unstable();
@@ -688,6 +696,9 @@ fn fd_puff_falcon_hand_checked_choices() {
     let r = at(&c, RECOVERY, 1, 4275);
     assert_eq!((r.option.as_str(), r.punished_at), ("low", None));
     assert_eq!(opt(RECOVERY_MOVE, 1, 4275), "drift");
+    // Puff tumbles off the ledge and her last move is her first mid-air jump (0x155), not a special.
+    assert_eq!(opt(RECOVERY, 0, 1008), "ledge");
+    assert_eq!(opt(RECOVERY_MOVE, 0, 1008), "double jump");
 
     // P1's landings: 19 near Falcon (counted on the frames), each option checked.
     let t = tables(&c);

@@ -104,6 +104,7 @@ Checked frame by frame in the post-frame data (action state, position, direction
 | | 4506 / 4532 | P1 tech: missed / getup: roll toward | Puff misses the tech face down, then rolls back (`0xc5`) towards Falcon at −85.6 |
 | | 874 | P2 landing: grab | Falcon's aerial landing at 862, standing 869–873, jumpsquat → grab (a JC grab) |
 | | 2312 / 2590 | P1 landing: shield, punished | Puff lands and shields; Falcon dash-grabs her at 2326 / 2592 |
+| | 1008 | P1 recovery: ledge, double jump | Puff tumbles past the ledge until 1008, then her first mid-air jump (`0x155`, a character state for Puff and Kirby) to the ledge |
 | | 4275 | P2 recovery: low, drift | Falcon is hit at 4245 just past the ledge while in a fair and drifts back in tumble; not punished (the hit that sent him off doesn't count) |
 | | all | P1 landing table (19) | Every jump/fall/aerial/air dodge → landing with Falcon within 50 units: 19 (P2: 45), and each of P1's 19 next actions checked: shield 4 (2 punished), walk toward 4, crouch 3, jump 3, walk away 2, dash away, dash toward, grab |
 | `timeout-dl-puff-ditto-v3.19.1.slp` | all | P2 ledge table (45) | P2 leaves the ledge hang 45 times: 44 straight to a fall (drop, then regrab: planking), 1 get-up; P1 never hangs |

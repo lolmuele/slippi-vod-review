@@ -80,6 +80,7 @@ pub fn name(cx: &Ctx, p: u8, i: usize) -> &'static str {
         0x41..=0x45 => "aerial",
         states::AIR_DODGE => "air dodge",
         WAIT => "wait",
+        s if states::multi_jump(post.character, s) => "jump",
         s if s >= states::FIRST_CHARACTER_STATE => "special",
         _ => "other",
     }

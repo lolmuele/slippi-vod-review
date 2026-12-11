@@ -278,6 +278,12 @@ pub(crate) mod states {
         s == DOUBLE_JUMP_FORWARD || s == DOUBLE_JUMP_BACKWARD
     }
 
+    /// Kirby's and Jigglypuff's mid-air jumps (first to fifth): their character states
+    /// 0x155–0x159 (internal character ids 0x04 and 0x0f), not special moves.
+    pub fn multi_jump(character: u8, s: u16) -> bool {
+        matches!(character, 0x04 | 0x0f) && (0x155..=0x159).contains(&s)
+    }
+
     /// In special fall (helpless) or a character-specific move (an up-B, a side-B …).
     pub fn recovery_move(s: u16) -> bool {
         (SPECIAL_FALL_FIRST..=SPECIAL_FALL_LAST).contains(&s) || s >= FIRST_CHARACTER_STATE

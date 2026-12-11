@@ -9,7 +9,7 @@
 //!   without that).
 //! - **recovery-move options**: the last of these the player started offstage: `special` (any
 //!   character-specific move: up-B, side-B …, or the helpless fall after one), `air dodge`,
-//!   `double jump`; else `drift`.
+//!   `double jump` (Kirby's and Jigglypuff's mid-air jumps too); else `drift`.
 //! - **Punished**: hit or grabbed from `frame` to [`WINDOW`] frames after getting back (an
 //!   edgeguard or a ledge/landing trap). The hits that sent them off don't count.
 
@@ -52,15 +52,16 @@ pub(super) fn choices(cx: &Ctx, events: &[GameEvent], out: &mut Vec<Choice>) {
             .rev()
             .filter(|&k| starts(cx, p, k))
             .find_map(|k| {
-                let st = cx.post(k, p)?.state;
-                if st >= states::FIRST_CHARACTER_STATE
+                let q = cx.post(k, p)?;
+                let st = q.state;
+                if states::double_jumping(st) || states::multi_jump(q.character, st) {
+                    Some("double jump")
+                } else if st >= states::FIRST_CHARACTER_STATE
                     || (states::SPECIAL_FALL_FIRST..=states::SPECIAL_FALL_LAST).contains(&st)
                 {
                     Some("special")
                 } else if st == states::AIR_DODGE {
                     Some("air dodge")
-                } else if states::double_jumping(st) {
-                    Some("double jump")
                 } else {
                     None
                 }

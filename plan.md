@@ -2427,5 +2427,7 @@ _(Append here: gotchas, deviations from the plan, things the next agent must kno
     hits, so tech, getup and out-of-shield are mostly covered by hand-built tests.
   - Not done: wall/ceiling techs, platform-specific situations, "stage" recoveries split by side; the landing options
     don't tell a short hop from a full hop. Options are only as good as `action::name` (no per-character specials).
-  - Outside Touches (additive): `events/mod.rs` (the `punished-habit` registry entry and the call in `detect`),
+  - Kirby's and Jigglypuff's mid-air jumps are character states (0x155–0x159): `events::states::multi_jump` tells
+    them from specials (used by the recovery move and `action::name`; 9.5 needs it too).
+  - Outside Touches (additive): `events/mod.rs` (the `punished-habit` registry entry, the call in `detect`, `multi_jump`),
     `lib.rs`, `examples/habits.rs`, `test/fixtures/README.md`.
