@@ -288,6 +288,12 @@ pub fn read_overview(path: &Path) -> Result<Overview, ReadError> {
             });
         }
     }
+    read_whole_overview(path)
+}
+
+/// Like [`read_overview`], but always reads the whole file: finds damage in the middle of a
+/// file whose start and end look sound (`read_overview` can't see it).
+pub fn read_whole_overview(path: &Path) -> Result<Overview, ReadError> {
     let bytes = std::fs::read(path)?;
     let l = read_lenient(&bytes, false)?;
     Ok(Overview {

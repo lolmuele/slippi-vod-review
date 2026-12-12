@@ -2568,6 +2568,13 @@ _(Append here: gotchas, deviations from the plan, things the next agent must kno
   - 2D view: the HUD band is a share of the view's height (`HUD_SHARE`), not 66 px, and the HUD scales with the view.
     Drawings are stored relative to the view; with a fixed band the stage moved inside the view when it was resized or
     presented, so arrows drawn on a ledge ended up beside it.
+  - Seen but not fixed: Save/Open do nothing without an xdg portal (rfd).
+- **2026-12-12 · damaged replays in the library** (QA follow-up, `step/I.1-damage-feedback`): scans read only a
+  replay's start and end, so one damaged in the middle (`broken-peppi-panic.slp`) was listed with its full length and a
+  winner. When the shown viewer tab finds damage that its library row doesn't have, the app sends the new
+  `IndexCommand::ReadWhole(path)` (additive, `crates/core/src/msg.rs`) once; the indexer reads that file whole
+  (`svr_replay::read_whole_overview`), stores the corrected entry in its cache (kept across restarts) and sends it as
+  `Upserted`. Only for files in the library and unchanged since they were read.
   - Seen but not fixed: Save/Open do nothing without an xdg portal (rfd); the library trusts a replay's start and end,
     so a replay damaged in the middle (`broken-peppi-panic.slp`) shows full length and a winner until opened.
 - **2026-12-12 · QA polish** (`step/I.1-qa-polish`): a session message in the top bar is at most 360 px wide (cut with
