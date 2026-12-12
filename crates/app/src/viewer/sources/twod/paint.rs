@@ -37,7 +37,12 @@ const BLAST_LINE: Color32 = Color32::from_rgb(0x4a, 0x2a, 0x2a);
 const TEXT: Color32 = Color32::from_rgb(0xe6, 0xe8, 0xec);
 const DIM_TEXT: Color32 = Color32::from_rgb(0x9a, 0xa0, 0xab);
 /// Height of the HUD band at the bottom (percent, stocks, names).
-const HUD_HEIGHT: f32 = 66.0;
+/// The HUD band under the world, as a share of the view's height. A share, not a fixed size,
+/// so the world fills the same part of the view at every size: drawings are stored relative to
+/// the view and must stay on the stage when the window is resized or presented fullscreen.
+const HUD_SHARE: f32 = 0.12;
+/// The view height at which the HUD is drawn at its base size; it scales with the view.
+const HUD_BASE_HEIGHT: f32 = 550.0;
 
 /// Port colours as in Melee's HUD (P1 red, P2 blue, P3 yellow, P4 green).
 pub fn port_color(port: u8) -> Color32 {
@@ -105,12 +110,10 @@ pub fn paint(
 ) {
     let painter = painter.with_clip_rect(rect);
     painter.rect_filled(rect, 0.0, BACKGROUND);
-    // The world is shown above the HUD band, so the HUD never covers a player.
-    let mut world = rect;
-    if opts.show_hud && rect.height() > 3.0 * HUD_HEIGHT {
-        world.max.y -= HUD_HEIGHT;
-    }
-    let t = Transform::new(view_at(opts.camera, game, stage, frame), world);
+    let t = Transform::new(
+        view_at(opts.camera, game, stage, frame),
+        world_rect(rect, opts.show_hud),
+    );
 
     paint_stage(&painter, &t, game, stage, frame);
     if opts.show_items {
@@ -150,6 +153,16 @@ pub fn paint(
             DIM_TEXT,
         );
     }
+}
+
+/// Where the world is drawn in the view `rect`: above the HUD band, so the HUD never covers a
+/// player.
+fn world_rect(rect: Rect, show_hud: bool) -> Rect {
+    let mut world = rect;
+    if show_hud {
+        world.max.y -= rect.height() * HUD_SHARE;
+    }
+    world
 }
 
 fn paint_stage(painter: &Painter, t: &Transform, game: &GameFrames, stage: &Stage, frame: Frame) {
@@ -318,11 +331,13 @@ fn paint_offscreen(painter: &Painter, t: &Transform, track: &PlayerTrack, s: &Pl
 /// The HUD: time and frame at the top left, each player's percent, stocks and name at the bottom
 /// (the 3D view draws it too).
 pub(crate) fn paint_hud(painter: &Painter, rect: Rect, game: &GameFrames, frame: Frame) {
+    // Sized with the view, like the game's own HUD; readable when small, not huge when large.
+    let k = (rect.height() / HUD_BASE_HEIGHT).clamp(0.7, 2.5);
     painter.text(
-        rect.left_top() + vec2(8.0, 6.0),
+        rect.left_top() + vec2(8.0, 6.0) * k,
         Align2::LEFT_TOP,
         format!("{}   frame {frame}", format_frame_time(frame)),
-        FontId::monospace(13.0),
+        FontId::monospace(13.0 * k),
         TEXT,
     );
     let i = game.index(frame);
@@ -335,11 +350,11 @@ pub(crate) fn paint_hud(painter: &Painter, rect: Rect, game: &GameFrames, frame:
     if players.is_empty() {
         return;
     }
-    let slot = (rect.width() / players.len() as f32).min(220.0);
+    let slot = (rect.width() / players.len() as f32).min(220.0 * k);
     let total = slot * players.len() as f32;
-    let y = rect.bottom() - 12.0;
-    for (k, (track, s)) in players.iter().enumerate() {
-        let x = rect.center().x - total / 2.0 + slot * (k as f32 + 0.5);
+    let y = rect.bottom() - 12.0 * k;
+    for (n, (track, s)) in players.iter().enumerate() {
+        let x = rect.center().x - total / 2.0 + slot * (n as f32 + 0.5);
         let color = port_color(track.port);
         let name = melee::character_short_name(s.character);
         let who = match &track.name {
@@ -351,22 +366,22 @@ pub(crate) fn paint_hud(painter: &Painter, rect: Rect, game: &GameFrames, frame:
             pos2(x, y),
             Align2::CENTER_BOTTOM,
             who,
-            FontId::proportional(12.0),
+            FontId::proportional(12.0 * k),
             color,
         );
         painter.text(
-            pos2(x, y - 16.0),
+            pos2(x, y - 16.0 * k),
             Align2::CENTER_BOTTOM,
             format!("{:.0}%", s.percent.floor()),
-            FontId::proportional(24.0),
+            FontId::proportional(24.0 * k),
             TEXT,
         );
         // Stocks as dots.
-        let n = usize::from(s.stocks.min(9));
-        let dot = 4.0;
-        let x0 = x - (n as f32 - 1.0) * (dot * 2.5) / 2.0;
-        for d in 0..n {
-            painter.circle_filled(Pos2::new(x0 + d as f32 * dot * 2.5, y - 48.0), dot, color);
+        let stocks = usize::from(s.stocks.min(9));
+        let dot = 4.0 * k;
+        let x0 = x - (stocks as f32 - 1.0) * (dot * 2.5) / 2.0;
+        for d in 0..stocks {
+            painter.circle_filled(Pos2::new(x0 + d as f32 * dot * 2.5, y - 48.0 * k), dot, color);
         }
     }
 }
@@ -374,6 +389,30 @@ pub(crate) fn paint_hud(painter: &Painter, rect: Rect, game: &GameFrames, frame:
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_world_fills_the_same_part_of_the_view_at_every_size() {
+        // Drawings are stored relative to the view: a stage point must stay at the same relative
+        // place when the view grows (window resized, presentation, fullscreen).
+        let view = super::super::camera::View::from_box((-200.0, 200.0, -100.0, 120.0));
+        let relative = |size: f32| {
+            let rect = Rect::from_min_size(pos2(13.0, 40.0), vec2(size * 16.0 / 9.0, size));
+            let t = Transform::new(view, world_rect(rect, true));
+            let p = t.to_screen(68.4, 0.0); // FD's right ledge
+            (
+                (p.x - rect.left()) / rect.width(),
+                (p.y - rect.top()) / rect.height(),
+            )
+        };
+        let small = relative(300.0);
+        for size in [405.0, 560.0, 1080.0] {
+            let other = relative(size);
+            assert!(
+                (other.0 - small.0).abs() < 1e-4 && (other.1 - small.1).abs() < 1e-4,
+                "{size}: {other:?} vs {small:?}"
+            );
+        }
+    }
 
     #[test]
     fn poses() {
