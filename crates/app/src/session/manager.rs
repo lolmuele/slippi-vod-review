@@ -742,6 +742,11 @@ impl Sessions {
         }
     }
 
+    /// The last message, if it reports an error (e.g. why `--session` didn't open).
+    pub fn error(&self) -> Option<&str> {
+        self.message.as_ref().filter(|m| m.error).map(|m| m.text.as_str())
+    }
+
     /// The "Session" menu for the top bar, and the last message.
     pub fn menu(&mut self, ui: &mut Ui, tabs: &mut OpenTabs, keys: &Keymap) {
         let unsaved = self.unsaved(tabs);
@@ -823,9 +828,10 @@ impl Sessions {
         }
         if let Some(m) = &self.message {
             if m.error {
-                ui.colored_label(ui.visuals().error_fg_color, &m.text);
+                let color = ui.visuals().error_fg_color;
+                message_label(ui, egui::RichText::new(&m.text).color(color), &m.text);
             } else if m.at.elapsed() < MESSAGE_FOR {
-                ui.label(&m.text);
+                message_label(ui, egui::RichText::new(&m.text), &m.text);
                 ui.ctx().request_repaint_after(MESSAGE_FOR);
             }
         }
@@ -1114,5 +1120,45 @@ impl Sessions {
             }
             None => {}
         }
+    }
+}
+
+/// Widest a message may be in the top bar: a long one ("Couldn't open …/a/long/path: …") pushed
+/// the bar's other buttons off the window. Cut with "…"; the whole text is in the tooltip.
+const MESSAGE_MAX_WIDTH: f32 = 360.0;
+
+fn message_label(ui: &mut Ui, text: egui::RichText, full: &str) {
+    ui.scope(|ui| {
+        ui.set_max_width(MESSAGE_MAX_WIDTH);
+        ui.add(egui::Label::new(text).truncate()).on_hover_text(full);
+    });
+}
+
+#[cfg(test)]
+mod message_tests {
+    use super::*;
+    use egui::{Pos2, RawInput, Rect, vec2};
+
+    #[test]
+    fn a_long_message_leaves_room_for_the_buttons_after_it() {
+        let ctx = egui::Context::default();
+        let screen = Rect::from_min_size(Pos2::ZERO, vec2(1024.0, 300.0));
+        let long = format!("Couldn't open {}: no such file", "/a/very/long/folder".repeat(20));
+        let mut after = Rect::NOTHING;
+        for i in 0..3 {
+            let raw = RawInput {
+                time: Some(f64::from(i)),
+                screen_rect: Some(screen),
+                ..Default::default()
+            };
+            let mut out = ctx.run_ui(raw, |ui| {
+                ui.horizontal(|ui| {
+                    message_label(ui, egui::RichText::new(&long), &long);
+                    after = ui.button("Shortcuts").rect;
+                });
+            });
+            out.textures_delta.clear();
+        }
+        assert!(after.right() < 500.0, "{after:?}");
     }
 }
