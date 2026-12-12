@@ -2575,8 +2575,6 @@ _(Append here: gotchas, deviations from the plan, things the next agent must kno
   `IndexCommand::ReadWhole(path)` (additive, `crates/core/src/msg.rs`) once; the indexer reads that file whole
   (`svr_replay::read_whole_overview`), stores the corrected entry in its cache (kept across restarts) and sends it as
   `Upserted`. Only for files in the library and unchanged since they were read.
-  - Seen but not fixed: Save/Open do nothing without an xdg portal (rfd); the library trusts a replay's start and end,
-    so a replay damaged in the middle (`broken-peppi-panic.slp`) shows full length and a winner until opened.
 - **2026-12-12 · QA polish** (`step/I.1-qa-polish`): a session message in the top bar is at most 360 px wide (cut with
   "…", the whole text in its tooltip) so a long "Couldn't open …" no longer pushes the bar's buttons off the window.
   `--screenshot` reports a failure once (the job ends with it) and, with no tab open, gives the session's error
