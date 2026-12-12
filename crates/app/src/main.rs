@@ -202,9 +202,28 @@ struct SvrApp {
     renders: Renders,
     /// The first-run setup window (8.2).
     setup: SetupWindow,
+    /// Replays the indexer was asked to read whole (opened, found damaged, listed as sound).
+    read_whole_asked: std::collections::HashSet<PathBuf>,
 }
 
 impl SvrApp {
+    /// The shown replay turned out damaged but the library lists it as sound (the scan reads
+    /// only a replay's start and end): have the indexer read it whole, once.
+    fn correct_damaged_entry(&mut self) {
+        let Some(services) = &self.services else { return };
+        let Some(tab) = self.tabs.active_tab() else { return };
+        if tab.damage().is_none() || self.read_whole_asked.contains(tab.path()) {
+            return;
+        }
+        if self.library.listed_as_sound(tab.path()) {
+            let path = tab.path().to_path_buf();
+            services.send(Command::Index(svr_core::msg::IndexCommand::ReadWhole(
+                path.clone(),
+            )));
+            self.read_whole_asked.insert(path);
+        }
+    }
+
     fn handle_events(&mut self) {
         let Some(services) = &self.services else { return };
         for event in services.poll() {
@@ -619,6 +638,7 @@ impl eframe::App for SvrApp {
         }
         // After the keys and the tab bar, which can switch tabs: hidden tabs pause.
         self.tabs.update();
+        self.correct_damaged_entry();
         let in_viewer = self.tabs.viewer_shown();
         // The app's windows wait while only the viewer is shown.
         if chrome && let Some(settings) = &self.settings {
@@ -914,6 +934,7 @@ fn main() -> std::process::ExitCode {
                 file_drop: FileDrop::default(),
                 renders: Renders::default(),
                 setup: SetupWindow::skipped(skip_setup),
+                read_whole_asked: Default::default(),
             }))
         }),
     );

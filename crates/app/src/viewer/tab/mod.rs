@@ -177,6 +177,11 @@ impl ViewerTab {
         self.id
     }
 
+    /// What's wrong with the replay, once it's loaded and turned out damaged.
+    pub fn damage(&self) -> Option<&str> {
+        self.source.loaded().and_then(|l| l.damage.as_deref())
+    }
+
     pub fn path(&self) -> &Path {
         self.source.path()
     }
