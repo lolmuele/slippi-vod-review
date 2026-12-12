@@ -62,6 +62,10 @@ pub enum IndexCommand {
     SetDirs(Vec<ReplayDir>),
     /// Look at every folder again (e.g. after a drive was plugged back in).
     Rescan,
+    /// Read this library replay whole and correct its entry. Scans read only a replay's start
+    /// and end, so damage in the middle shows only when the replay is opened; the app sends
+    /// this then, so the list shows the real length and result.
+    ReadWhole(PathBuf),
 }
 
 /// The library as the indexer sees it. The UI keeps a map path → [`LibraryEntry`]: `Reset`
