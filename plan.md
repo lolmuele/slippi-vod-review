@@ -2570,3 +2570,8 @@ _(Append here: gotchas, deviations from the plan, things the next agent must kno
     presented, so arrows drawn on a ledge ended up beside it.
   - Seen but not fixed: Save/Open do nothing without an xdg portal (rfd); the library trusts a replay's start and end,
     so a replay damaged in the middle (`broken-peppi-panic.slp`) shows full length and a winner until opened.
+- **2026-12-12 · QA polish** (`step/I.1-qa-polish`): a session message in the top bar is at most 360 px wide (cut with
+  "…", the whole text in its tooltip) so a long "Couldn't open …" no longer pushes the bar's buttons off the window.
+  `--screenshot` reports a failure once (the job ends with it) and, with no tab open, gives the session's error
+  (`Sessions::error`) instead of "the replay wasn't shown". Not changed on purpose: event types with no events keep
+  their empty timeline row (an earlier step's test says so; the empty row means "none in this game").

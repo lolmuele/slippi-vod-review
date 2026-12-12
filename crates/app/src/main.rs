@@ -377,8 +377,15 @@ impl SvrApp {
             return; // The callback saves the image and closes the window.
         }
         let viewer = self.tabs.active_tab();
-        if let Some(e) = viewer.and_then(ViewerTab::error) {
+        // A tab's error, else (no tab yet) why the session didn't open.
+        let error = match viewer {
+            Some(v) => v.error().map(str::to_owned),
+            None => self.sessions.error().map(str::to_owned),
+        };
+        if let Some(e) = error {
             eprintln!("screenshot failed: {e}");
+            // Once: the window takes a frame or two to close.
+            self.screenshot = None;
             ctx.send_viewport_cmd(egui::ViewportCommand::Close);
             return;
         }
@@ -409,6 +416,7 @@ impl SvrApp {
             ctx.send_viewport_cmd(egui::ViewportCommand::Screenshot(callback));
         } else if job.started.elapsed() > SMOKE_TIMEOUT {
             eprintln!("screenshot failed: the replay wasn't shown after {SMOKE_TIMEOUT:?}");
+            self.screenshot = None;
             ctx.send_viewport_cmd(egui::ViewportCommand::Close);
         }
         ctx.request_repaint();
