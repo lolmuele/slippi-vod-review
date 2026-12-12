@@ -12,6 +12,7 @@ pub mod track;
 pub mod view;
 
 pub use track::Track;
+use track::TrackItem;
 pub use view::View;
 
 use eframe::egui::{self, Align2, Color32, FontId, Id, Pos2, Rect, Response, Sense, Stroke, Ui, pos2, vec2};
@@ -354,12 +355,50 @@ fn row_at(layout: &Layout, y: f32) -> Option<usize> {
     Some(((y - layout.rows.top()) / ROW_H) as usize)
 }
 
+/// Overlapping ranges on one row are stacked: at most this many lanes, each a slice of the row.
+const MAX_LANES: usize = 3;
+
+/// Each item's lane (points: 0) and the number of lanes the row's ranges need. Ranges go into the
+/// first lane free at their start, in start order, so two overlapping bars (a long punish and an
+/// edgeguard of the same player) don't hide each other.
+fn range_lanes(items: &[TrackItem]) -> (Vec<usize>, usize) {
+    let mut lanes = vec![0; items.len()];
+    let mut order: Vec<usize> = (0..items.len()).filter(|&i| items[i].end.is_some()).collect();
+    order.sort_by_key(|&i| (items[i].start, i));
+    // The last frame each lane is taken up to.
+    let mut busy_until: Vec<Frame> = Vec::new();
+    for i in order {
+        let item = &items[i];
+        let lane = match busy_until.iter().position(|&last| last < item.start) {
+            Some(l) => l,
+            None if busy_until.len() < MAX_LANES => {
+                busy_until.push(Frame::MIN);
+                busy_until.len() - 1
+            }
+            // Too many at once: share the lane that frees up first.
+            None => (0..busy_until.len()).min_by_key(|&l| busy_until[l]).unwrap_or(0),
+        };
+        busy_until[lane] = busy_until[lane].max(item.last());
+        lanes[i] = lane;
+    }
+    (lanes, busy_until.len().max(1))
+}
+
+/// The vertical span of lane `lane` of `lanes` between `top` and `bottom`.
+fn lane_span(top: f32, bottom: f32, lane: usize, lanes: usize) -> (f32, f32) {
+    let h = (bottom - top) / lanes as f32;
+    let t = top + lane as f32 * h;
+    (t, if lane + 1 == lanes { bottom } else { t + h - 1.0 })
+}
+
 /// The track and item under the pointer: on that row, the item nearest the pointer within
 /// [`HIT_PX`] (ranges count anywhere inside).
 fn item_under(tracks: &[Track], layout: &Layout, view: View, pos: Pos2) -> Option<(usize, usize)> {
     let t = row_at(layout, pos.y)?;
     let track = tracks.get(t)?;
     let x_of = |f| view.x_of(f, layout.left, layout.right);
+    let (lanes, n) = range_lanes(&track.items);
+    let top = layout.rows.top() + t as f32 * ROW_H;
     track
         .items
         .iter()
@@ -373,10 +412,13 @@ fn item_under(tracks: &[Track], layout: &Layout, view: View, pos: Pos2) -> Optio
             } else {
                 0.0
             };
-            (d <= HIT_PX).then_some((d, i))
+            // A stacked range in another lane only counts when nothing is in this one.
+            let (lt, lb) = lane_span(top, top + ROW_H, lanes[i], n);
+            let other_lane = item.end.is_some() && n > 1 && !(lt..=lb).contains(&pos.y);
+            (d <= HIT_PX).then_some((other_lane, d, i))
         })
-        .min_by(|x, y| x.0.total_cmp(&y.0))
-        .map(|(_, i)| (t, i))
+        .min_by(|x, y| x.0.cmp(&y.0).then(x.1.total_cmp(&y.1)))
+        .map(|(_, _, i)| (t, i))
 }
 
 /// A small text button at a fixed place with a given id.
@@ -508,13 +550,15 @@ fn paint_items(painter: &egui::Painter, track: &Track, view: View, l: &Layout, r
         pos2(l.right, row.bottom()),
     ));
     let (top, bottom) = (row.top() + 2.0, row.bottom() - 2.0);
-    for item in &track.items {
+    let (lanes, n) = range_lanes(&track.items);
+    for (item, &lane) in track.items.iter().zip(&lanes) {
         if item.last() < view.start || item.start > view.end {
             continue;
         }
         let a = x_of(item.start);
         let label_x = if let Some(end) = item.end {
             let b = x_of(end + 1).max(a + 2.0);
+            let (top, bottom) = lane_span(top, bottom, lane, n);
             painter.rect_filled(
                 Rect::from_min_max(pos2(a, top), pos2(b, bottom)),
                 2.0,
@@ -530,7 +574,7 @@ fn paint_items(painter: &egui::Painter, track: &Track, view: View, l: &Layout, r
             ));
             a + 5.0
         };
-        if let Some(text) = &item.label {
+        if let Some(text) = item.label.as_ref().filter(|_| item.end.is_none() || n == 1) {
             let room = item.end.map_or(80.0, |e| x_of(e + 1) - label_x - 2.0);
             if room > 12.0 {
                 let galley = painter.layout_no_wrap(text.clone(), font.clone(), Color32::WHITE);
@@ -554,6 +598,29 @@ mod tests {
 
     const FIRST: Frame = -123;
     const LAST: Frame = 28_677;
+
+    #[test]
+    fn overlapping_ranges_get_their_own_lanes() {
+        let c = Color32::RED;
+        let range = |a, b| TrackItem::range(a, b, c);
+        // 0–100 and 50–150 overlap; 120–200 fits after the first; the point needs no lane.
+        let items = vec![
+            range(50, 150),
+            TrackItem::at(60, c),
+            range(0, 100),
+            range(120, 200),
+        ];
+        assert_eq!(range_lanes(&items), (vec![1, 0, 0, 0], 2));
+        // Ranges that only touch end to start share a lane.
+        assert_eq!(range_lanes(&[range(0, 9), range(10, 20)]), (vec![0, 0], 1));
+        // No more than MAX_LANES: the fourth shares the lane that frees up first.
+        let many = vec![range(0, 100), range(1, 50), range(2, 300), range(3, 10)];
+        assert_eq!(range_lanes(&many), (vec![0, 1, 2, 1], MAX_LANES));
+        assert_eq!(range_lanes(&[]), (vec![], 1));
+        // Lanes split the row without overlapping.
+        let (a, b) = (lane_span(0.0, 12.0, 0, 2), lane_span(0.0, 12.0, 1, 2));
+        assert!(a.1 < b.0 && a.0 == 0.0 && b.1 == 12.0, "{a:?} {b:?}");
+    }
 
     /// The timeline in a headless egui context, with the tab's part (applying seeks) done here.
     struct Harness {

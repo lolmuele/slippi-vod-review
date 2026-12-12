@@ -545,6 +545,8 @@ impl ViewerTab {
             presenting: self.presenting(),
         });
         egui::Panel::bottom(self.id.with("controls")).show(ui, |ui| {
+            // The panel's own width: anything wider would run on under the side panel.
+            let width = ui.available_width();
             ui.add_space(2.0);
             if let Some(d) = self.source.loaded().and_then(|l| l.damage.as_deref()) {
                 ui.colored_label(
@@ -567,10 +569,14 @@ impl ViewerTab {
             } else {
                 shown_rows(&self.tracks, self.events.layout)
             };
-            for a in self
-                .timeline
-                .show(ui, timeline_id, playhead.as_ref(), &shown_tracks)
-            {
+            let timeline_actions = ui
+                .scope(|ui| {
+                    ui.set_max_width(width);
+                    self.timeline
+                        .show(ui, timeline_id, playhead.as_ref(), &shown_tracks)
+                })
+                .inner;
+            for a in timeline_actions {
                 match a {
                     TimelineAction::Seek(f) => actions.push(TransportAction::Seek(f)),
                     TimelineAction::ItemDoubleClicked { track, index } if track == markers::TRACK_ID => {
@@ -1215,6 +1221,8 @@ mod tests {
         fullscreen: bool,
         /// egui's input time (it detects double clicks by it, not by the wall clock).
         time: f64,
+        /// The window's size.
+        size: egui::Vec2,
     }
 
     impl Harness {
@@ -1227,6 +1235,7 @@ mod tests {
                 commands: Vec::new(),
                 fullscreen: false,
                 time: 0.0,
+                size: vec2(1280.0, 800.0),
             };
             let start = Instant::now();
             // Loaded, and the events found (they add timeline rows), so the layout is final.
@@ -1251,7 +1260,7 @@ mod tests {
             self.time += 1.0 / 60.0;
             let mut raw = RawInput {
                 time: Some(self.time),
-                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1280.0, 800.0))),
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, self.size)),
                 events,
                 ..Default::default()
             };
@@ -1552,6 +1561,54 @@ mod tests {
         assert_eq!(ids(events::EventLayout::ByType).len(), 6);
         let no_events = &tracks[..3];
         assert_eq!(shown_rows(no_events, events::EventLayout::ByPlayer).len(), 3);
+    }
+
+    #[test]
+    fn a_narrow_window_keeps_the_whole_timeline_and_the_buttons_apart() {
+        use TransportAction::*;
+        let mut h = Harness::new(fixture("ko-fd-puff-falcon-v3.20.slp"));
+        for width in [1280.0, 800.0, 700.0] {
+            h.size = vec2(width, 500.0);
+            for _ in 0..10 {
+                h.frame(Vec::new());
+            }
+            // The view ends where the side panel starts.
+            let side = h.ctx.read_response(h.tab.id.with("viewport")).expect("view").rect;
+            let scrub = h
+                .ctx
+                .read_response(h.tab.id.with("timeline").with("scrub"))
+                .expect("timeline")
+                .rect;
+            assert!(
+                scrub.right() <= side.right(),
+                "{width}: timeline {scrub:?} under the side panel {side:?}"
+            );
+            let buttons: Vec<_> = [
+                SkipBack,
+                StepBack,
+                TogglePlay,
+                StepForward,
+                SkipForward,
+                ToggleSidePanel,
+                TogglePresentation,
+                ToggleDrawMode,
+                ToggleFullscreen,
+            ]
+            .map(|a| {
+                let r = h
+                    .ctx
+                    .read_response(transport::button_id(h.tab.id, a))
+                    .expect("button");
+                (a, r.rect)
+            })
+            .to_vec();
+            for (i, (a, ra)) in buttons.iter().enumerate() {
+                assert!(ra.right() <= side.right(), "{width}: {a:?} under the side panel");
+                for (b, rb) in &buttons[i + 1..] {
+                    assert!(!ra.intersects(*rb), "{width}: {a:?} {ra:?} overlaps {b:?} {rb:?}");
+                }
+            }
+        }
     }
 
     #[test]

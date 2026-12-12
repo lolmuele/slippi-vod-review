@@ -137,161 +137,211 @@ pub fn bar(ui: &mut Ui, tab: Id, state: Option<&BarState>, keys: &Keymap) -> Vec
         presenting: false,
     });
     let ready = state.is_some();
-    ui.horizontal(|ui| {
-        ui.spacing_mut().item_spacing.x = 4.0;
-        ui.add_enabled_ui(ready, |ui| {
-            use TransportAction::*;
-            let mut button = |ui: &mut Ui, action, icon, text: Option<&str>, tip: String| {
-                if icon_button(ui, button_id(tab, action), icon, text)
-                    .on_hover_text(tip)
-                    .clicked()
-                {
-                    actions.push(action);
-                }
-            };
-            let t = |text, cmd| tip(keys, text, cmd);
-            button(
-                ui,
-                SkipBack,
-                Icon::SkipBack,
-                Some("10 s"),
-                t("Back 10 seconds", CommandId::SkipBack),
-            );
-            button(
-                ui,
-                StepBack,
-                Icon::StepBack,
-                None,
-                t("Previous frame", CommandId::StepBack),
-            );
-            let (icon, text) = if s.playing {
-                (Icon::Pause, "Pause")
-            } else {
-                (Icon::Play, "Play")
-            };
-            button(ui, TogglePlay, icon, None, t(text, CommandId::TogglePlay));
-            button(
-                ui,
-                StepForward,
-                Icon::StepForward,
-                None,
-                t("Next frame", CommandId::StepForward),
-            );
-            button(
-                ui,
-                SkipForward,
-                Icon::SkipForward,
-                Some("10 s"),
-                t("Forward 10 seconds", CommandId::SkipForward),
-            );
-
-            ui.separator();
-            let mut speed = s.speed;
-            egui::ComboBox::from_id_salt(tab.with("speed"))
-                .selected_text(speed_label(speed))
-                .width(64.0)
-                .show_ui(ui, |ui| {
-                    for p in SPEED_PRESETS {
-                        ui.selectable_value(&mut speed, p, speed_label(p));
-                    }
-                })
-                .response
-                .on_hover_text(speed_tip(keys));
-            if speed != s.speed {
-                actions.push(SetSpeed(speed));
-            }
-
-            ui.separator();
-            ui.monospace(format!(
-                "{} / {}",
-                format_frame_time(s.frame),
-                format_frame_time(s.last_frame)
-            ))
-            .on_hover_text("Game time (m:ss.ff, ff = frame within the second)");
-            let mut frame = s.frame;
-            let drag = egui::DragValue::new(&mut frame)
-                .range(s.first_frame..=s.last_frame)
-                .speed(1.0)
-                .prefix("frame ");
-            if ui
-                .add(drag)
-                .on_hover_text("Slippi frame number: drag to scrub, click to type one")
-                .changed()
-            {
-                actions.push(Seek(frame));
-            }
+    // Both groups on one row when they fit (their widths from the last frame), else the right
+    // group gets its own row: an overflowing row widened the panel's content, and the timeline
+    // under it then ran on under the side panel, its end out of reach.
+    let widths_id = tab.with("transport-widths");
+    let (left_w, right_w) = ui
+        .data(|d| d.get_temp::<(f32, f32)>(widths_id))
+        .unwrap_or_default();
+    let gap = 16.0;
+    let one_row = left_w + gap + right_w <= ui.available_width();
+    let mut widths = (left_w, right_w);
+    if one_row {
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 4.0;
+            widths.0 = left_group(ui, tab, s, ready, keys, &mut actions);
+            widths.1 = right_group(ui, tab, s, keys, &mut actions);
         });
-        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            use TransportAction::*;
-            let (icon, text) = if s.fullscreen {
-                (
-                    Icon::ExitFullscreen,
-                    tip(keys, "Leave fullscreen", CommandId::Back),
-                )
-            } else {
-                let t = tip(keys, "Fullscreen", CommandId::Fullscreen);
-                (Icon::Fullscreen, format!("{t}; or double-click the view"))
-            };
-            if icon_button(ui, button_id(tab, ToggleFullscreen), icon, None)
-                .on_hover_text(text)
-                .clicked()
-            {
-                actions.push(ToggleFullscreen);
-            }
-            let text = if s.draw_mode {
-                "Leave draw mode"
-            } else {
-                "Draw on the replay (pauses)"
-            };
-            let r = icon_button_sel(
-                ui,
-                button_id(tab, ToggleDrawMode),
-                Icon::Pen,
-                Some("Draw"),
-                s.draw_mode,
-            );
-            if r.on_hover_text(tip(keys, text, CommandId::ToggleDrawMode))
-                .clicked()
-            {
-                actions.push(ToggleDrawMode);
-            }
-            let text = if s.presenting {
-                "Leave presentation mode"
-            } else {
-                "Present: no editing chrome, ← / → go from marker to marker"
-            };
-            let r = icon_button_sel(
-                ui,
-                button_id(tab, TogglePresentation),
-                Icon::Present,
-                None,
-                s.presenting,
-            );
-            if r.on_hover_text(tip(keys, text, CommandId::Presentation))
-                .clicked()
-            {
-                actions.push(TogglePresentation);
-            }
-            if s.presenting {
-                let hint = match keys.label(CommandId::Back) {
-                    Some(k) => format!("Presenting · {k} to leave"),
-                    None => "Presenting".to_string(),
-                };
-                ui.label(egui::RichText::new(hint).weak());
-            } else if !s.fullscreen {
-                let text = if s.side_panel {
-                    "Hide the side panel"
-                } else {
-                    "Show the side panel (replay, display, markers, layers, events)"
-                };
-                let r = icon_button(ui, button_id(tab, ToggleSidePanel), Icon::SidePanel, None);
-                if r.on_hover_text(tip(keys, text, CommandId::SidePanel)).clicked() {
-                    actions.push(ToggleSidePanel);
-                }
-            }
+    } else {
+        // Wrapped if even the left group alone is too wide. Its width is kept from the one-row
+        // layout (a wrapped width would make the row look like it fits next frame, and flip).
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing.x = 4.0;
+            widths.0 = left_w.max(left_group(ui, tab, s, ready, keys, &mut actions));
         });
-    });
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 4.0;
+            widths.1 = right_group(ui, tab, s, keys, &mut actions);
+        });
+    }
+    if widths != (left_w, right_w) {
+        ui.data_mut(|d| d.insert_temp(widths_id, widths));
+        ui.ctx().request_repaint();
+    }
     actions
+}
+
+/// Play, step, skip, speed, time and frame. Returns the group's width.
+fn left_group(
+    ui: &mut Ui,
+    tab: Id,
+    s: &BarState,
+    ready: bool,
+    keys: &Keymap,
+    actions: &mut Vec<TransportAction>,
+) -> f32 {
+    ui.add_enabled_ui(ready, |ui| {
+        use TransportAction::*;
+        let mut button = |ui: &mut Ui, action, icon, text: Option<&str>, tip: String| {
+            if icon_button(ui, button_id(tab, action), icon, text)
+                .on_hover_text(tip)
+                .clicked()
+            {
+                actions.push(action);
+            }
+        };
+        let t = |text, cmd| tip(keys, text, cmd);
+        button(
+            ui,
+            SkipBack,
+            Icon::SkipBack,
+            Some("10 s"),
+            t("Back 10 seconds", CommandId::SkipBack),
+        );
+        button(
+            ui,
+            StepBack,
+            Icon::StepBack,
+            None,
+            t("Previous frame", CommandId::StepBack),
+        );
+        let (icon, text) = if s.playing {
+            (Icon::Pause, "Pause")
+        } else {
+            (Icon::Play, "Play")
+        };
+        button(ui, TogglePlay, icon, None, t(text, CommandId::TogglePlay));
+        button(
+            ui,
+            StepForward,
+            Icon::StepForward,
+            None,
+            t("Next frame", CommandId::StepForward),
+        );
+        button(
+            ui,
+            SkipForward,
+            Icon::SkipForward,
+            Some("10 s"),
+            t("Forward 10 seconds", CommandId::SkipForward),
+        );
+
+        ui.separator();
+        let mut speed = s.speed;
+        egui::ComboBox::from_id_salt(tab.with("speed"))
+            .selected_text(speed_label(speed))
+            .width(64.0)
+            .show_ui(ui, |ui| {
+                for p in SPEED_PRESETS {
+                    ui.selectable_value(&mut speed, p, speed_label(p));
+                }
+            })
+            .response
+            .on_hover_text(speed_tip(keys));
+        if speed != s.speed {
+            actions.push(SetSpeed(speed));
+        }
+
+        ui.separator();
+        ui.monospace(format!(
+            "{} / {}",
+            format_frame_time(s.frame),
+            format_frame_time(s.last_frame)
+        ))
+        .on_hover_text("Game time (m:ss.ff, ff = frame within the second)");
+        let mut frame = s.frame;
+        let drag = egui::DragValue::new(&mut frame)
+            .range(s.first_frame..=s.last_frame)
+            .speed(1.0)
+            .prefix("frame ");
+        if ui
+            .add(drag)
+            .on_hover_text("Slippi frame number: drag to scrub, click to type one")
+            .changed()
+        {
+            actions.push(Seek(frame));
+        }
+    })
+    .response
+    .rect
+    .width()
+}
+
+/// Side panel, presentation, draw mode and fullscreen, right-aligned. Returns the buttons' width.
+fn right_group(ui: &mut Ui, tab: Id, s: &BarState, keys: &Keymap, actions: &mut Vec<TransportAction>) -> f32 {
+    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+        use TransportAction::*;
+        let (icon, text) = if s.fullscreen {
+            (
+                Icon::ExitFullscreen,
+                tip(keys, "Leave fullscreen", CommandId::Back),
+            )
+        } else {
+            let t = tip(keys, "Fullscreen", CommandId::Fullscreen);
+            (Icon::Fullscreen, format!("{t}; or double-click the view"))
+        };
+        if icon_button(ui, button_id(tab, ToggleFullscreen), icon, None)
+            .on_hover_text(text)
+            .clicked()
+        {
+            actions.push(ToggleFullscreen);
+        }
+        let text = if s.draw_mode {
+            "Leave draw mode"
+        } else {
+            "Draw on the replay (pauses)"
+        };
+        let r = icon_button_sel(
+            ui,
+            button_id(tab, ToggleDrawMode),
+            Icon::Pen,
+            Some("Draw"),
+            s.draw_mode,
+        );
+        if r.on_hover_text(tip(keys, text, CommandId::ToggleDrawMode))
+            .clicked()
+        {
+            actions.push(ToggleDrawMode);
+        }
+        let text = if s.presenting {
+            "Leave presentation mode"
+        } else {
+            "Present: no editing chrome, ← / → go from marker to marker"
+        };
+        let r = icon_button_sel(
+            ui,
+            button_id(tab, TogglePresentation),
+            Icon::Present,
+            None,
+            s.presenting,
+        );
+        if r.on_hover_text(tip(keys, text, CommandId::Presentation))
+            .clicked()
+        {
+            actions.push(TogglePresentation);
+        }
+        if s.presenting {
+            let hint = match keys.label(CommandId::Back) {
+                Some(k) => format!("Presenting · {k} to leave"),
+                None => "Presenting".to_string(),
+            };
+            ui.label(egui::RichText::new(hint).weak());
+        } else if !s.fullscreen {
+            let text = if s.side_panel {
+                "Hide the side panel"
+            } else {
+                "Show the side panel (replay, display, markers, layers, events)"
+            };
+            let r = icon_button(ui, button_id(tab, ToggleSidePanel), Icon::SidePanel, None);
+            if r.on_hover_text(tip(keys, text, CommandId::SidePanel)).clicked() {
+                actions.push(ToggleSidePanel);
+            }
+        }
+    })
+    .response
+    .rect
+    .width()
 }
 
 /// "Playback speed (slower [, faster ], 1× \)" with the current keys.

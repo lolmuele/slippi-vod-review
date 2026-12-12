@@ -2556,3 +2556,17 @@ _(Append here: gotchas, deviations from the plan, things the next agent must kno
   busy" (`ETXTBSY`). The `svr-dolphin` tests that write a fake Dolphin script and then start it failed now and then on
   Linux CI: another test thread forking at that moment keeps the script's write handle open until it `exec`s. Tests
   that start a freshly written executable outside `LaunchSpec` need the same `retry_while_busy`.
+- **2026-12-12 · QA fixes** (an agent's hands-on pass under Xvfb, not owner issues; branch `step/I.1-qa-fixes`):
+  - Library rows: the table's labels aren't selectable, so a click on a row's text selects it and a double-click opens
+    it (selectable text took the clicks; only blank parts of a row worked).
+  - Viewer at small widths: the transport bar puts its right-hand buttons on a second row (and wraps the rest) when
+    the two groups don't fit, using their widths from the last frame; the timeline is capped to the bottom panel's
+    width. Before, the overflowing row widened the panel's content and the timeline's end ran on under the side panel.
+  - Welcome window: status lines wrap (`dolphin::tone_label`), and the window is at most the screen's width.
+  - Timeline: overlapping ranges on one row (By player / One row) are stacked in up to 3 lanes
+    (`timeline::range_lanes`); a click prefers the lane under the pointer; range labels only show with one lane.
+  - 2D view: the HUD band is a share of the view's height (`HUD_SHARE`), not 66 px, and the HUD scales with the view.
+    Drawings are stored relative to the view; with a fixed band the stage moved inside the view when it was resized or
+    presented, so arrows drawn on a ledge ended up beside it.
+  - Seen but not fixed: Save/Open do nothing without an xdg portal (rfd); the library trusts a replay's start and end,
+    so a replay damaged in the middle (`broken-peppi-panic.slp`) shows full length and a winner until opened.

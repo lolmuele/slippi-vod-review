@@ -336,7 +336,9 @@ pub fn tone_label(ui: &mut egui::Ui, (tone, text): (Tone, String)) {
         Tone::Warn => ui.visuals().warn_fg_color,
         Tone::Error => ui.visuals().error_fg_color,
     };
-    ui.colored_label(color, text);
+    // Wrapped even in a grid row, where labels don't wrap by default: a long path made the
+    // window wider than the screen.
+    ui.add(egui::Label::new(egui::RichText::new(text).color(color)).wrap());
 }
 
 #[cfg(test)]
