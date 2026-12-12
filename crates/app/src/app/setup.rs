@@ -101,6 +101,7 @@ impl SetupWindow {
             .open(&mut open)
             .collapsible(false)
             .default_width(680.0)
+            .max_width((ctx.content_rect().width() - 32.0).max(320.0))
             .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
             .show(ctx, |ui| {
                 // The steps scroll; the way out stays in view below them.
@@ -363,5 +364,64 @@ mod tests {
         assert_eq!(keys.len(), ESSENTIAL_KEYS.len(), "{keys:?}");
         assert_eq!(keys[0].0, CommandId::TogglePlay);
         assert!(keys.iter().all(|(_, k)| !k.is_empty()));
+    }
+
+    #[test]
+    fn a_long_dolphin_path_wraps_inside_a_small_screen() {
+        use egui::{Pos2, RawInput, Rect, vec2};
+        let ctx = egui::Context::default();
+        let screen = Rect::from_min_size(Pos2::ZERO, vec2(1024.0, 640.0));
+        let long = std::path::PathBuf::from(format!(
+            "/home/someone/{}/Slippi Launcher/playback",
+            "very-long-folder-name/".repeat(8)
+        ));
+        let status = DolphinStatus {
+            dolphin: svr_core::msg::DolphinFound::NotFound { searched: vec![long] },
+            iso: svr_core::msg::IsoStatus::NotSet,
+        };
+        let mut setup = SetupWindow::default();
+        setup.on_loaded(&Settings::default());
+        let mut folders = ReplayDirsWindow::default();
+        let library = Library::new(TimeZone::UTC, None);
+        let keymap = Keymap::defaults();
+        let mut texts = Vec::new();
+        for i in 0..5 {
+            let raw = RawInput {
+                time: Some(f64::from(i) / 60.0),
+                screen_rect: Some(screen),
+                ..Default::default()
+            };
+            let mut out = ctx.run_ui(raw, |ui| {
+                setup.show(
+                    ui.ctx(),
+                    &Settings::default(),
+                    &mut folders,
+                    Some(&status),
+                    &library,
+                    &keymap,
+                );
+            });
+            out.textures_delta.clear();
+            texts = out
+                .shapes
+                .iter()
+                .filter_map(|c| match &c.shape {
+                    egui::Shape::Text(t) if !t.galley.text().is_empty() => {
+                        Some((t.galley.text().to_owned(), t.visual_bounding_rect()))
+                    }
+                    _ => None,
+                })
+                .collect();
+        }
+        assert!(
+            texts.iter().any(|(t, _)| t.starts_with("Not found in")),
+            "{texts:?}"
+        );
+        for (text, rect) in &texts {
+            assert!(
+                screen.contains_rect(*rect),
+                "{text:?} at {rect:?} is off the screen"
+            );
+        }
     }
 }
