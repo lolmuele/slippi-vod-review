@@ -462,6 +462,7 @@ fn stage_events(game: &GameFrames, frame: Frame) -> StageEvents {
             let events: Vec<_> = e.stadium.iter().map(|s| (s.frame, s.event, s.kind)).collect();
             StageEvents {
                 stadium: Some(svr_render3d::stadium::fields_at(&events, frame)),
+                screen: svr_render3d::stadium::screen_at(&events, frame),
                 ..StageEvents::default()
             }
         }

@@ -148,7 +148,9 @@ pub fn decode_keys(data: &[u8], value_flag: u8, tan_flag: u8) -> Result<Vec<Key>
         for _ in 0..n {
             let (mut value, mut tan, mut wait) = (0.0, 0.0, 0);
             match op {
-                Op::Constant | Op::Linear | Op::Spline0 => {
+                // a key, like a constant, is followed by the frames to the next (the game's
+                // `FObjAnimKey` goes on to load a wait)
+                Op::Constant | Op::Linear | Op::Spline0 | Op::Key => {
                     value = r.number(value_flag)?;
                     wait = r.packed()?;
                 }
@@ -158,7 +160,6 @@ pub fn decode_keys(data: &[u8], value_flag: u8, tan_flag: u8) -> Result<Vec<Key>
                     wait = r.packed()?;
                 }
                 Op::Slope => tan = r.number(tan_flag)?,
-                Op::Key => value = r.number(value_flag)?,
             }
             keys.push(Key {
                 frame: clock,
@@ -489,6 +490,15 @@ mod tests {
         // a packed number spanning bytes: 0x95 0x01 = 0x15 + (1 << 7) = 149 -> op 5, 10 keys
         let d = [0x95, 0x00];
         assert!(decode_keys(&d, 0, 0).is_err()); // ten slopes promised, none there
+        // two keys (a particle track's): each value is followed by the frames to the next
+        let mut d = vec![0x16];
+        d.extend_from_slice(&f32::from_bits(9 << 6).to_le_bytes());
+        d.push(10);
+        d.extend_from_slice(&f32::from_bits(266 << 6).to_le_bytes());
+        d.push(0);
+        let k = decode_keys(&d, 0x00, 0x00).unwrap();
+        assert_eq!(k.len(), 2);
+        assert_eq!((k[1].frame, k[1].value.to_bits() >> 6), (10.0, 266));
     }
 
     #[test]

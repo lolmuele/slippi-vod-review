@@ -251,10 +251,14 @@ impl StageFile {
                 })
                 .collect()
         };
+        let mut looping = shake(0);
+        // it loops: its end frame is its first again
+        looping.pop();
         Some(crate::gamecam::QuakeModel {
             small: shake(1),
             medium: shake(2),
             large: shake(3),
+            looping,
         })
     }
 

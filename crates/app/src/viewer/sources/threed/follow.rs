@@ -26,7 +26,31 @@ mod state {
     pub const THROWN_HI: u16 = 241;
     /// A tumbling fighter bouncing off a wall or ceiling.
     pub const DOWN_REFLECT: u16 = 335;
+    /// DamageFlyHi .. DamageFlyRoll: a hit strong enough to send the fighter flying.
+    pub const DAMAGE_FLY: std::ops::RangeInclusive<u16> = 87..=91;
+    /// DownDamageU, DownDamageD: hit while lying (the game counts it as a flying hit).
+    pub const DOWN_DAMAGE: [u16; 2] = [185, 193];
+    /// DownBoundU, DownBoundD, ShieldBreakDownU, ShieldBreakDownD: hitting the ground lying.
+    pub const GROUND_BOUNCE: [u16; 4] = [183, 191, 207, 208];
 }
+
+/// A flying hit's quake by its hitstun (knockback × 0.4, `ftCo_8008DCE0` with `PlCo.dat`'s
+/// thresholds +0x170 and +0x174: 50 and 70 in NTSC 1.02).
+const MEDIUM_HIT: f32 = 50.0;
+const LARGE_HIT: f32 = 70.0;
+
+/// Pokémon Stadium's stage id.
+const STADIUM: u16 = 3;
+
+/// Pokémon Stadium's big screen frames itself while it shows a transformation's picture
+/// (`fn_801D11E4` sets the subject up, display modes 2 to 6 turn it on).
+const SCREEN_SUBJECT: Subject = Subject::Area {
+    point: Vec2::new(0.0, 30.0),
+    left: -25.0,
+    right: 25.0,
+    up: 10.0,
+    down: -10.0,
+};
 
 /// Kirby's external character id (his up throw leaves both fighters' camera points behind).
 const KIRBY: u8 = 4;
@@ -44,12 +68,30 @@ pub struct CameraSetup<'a> {
 pub fn camera_at(setup: &CameraSetup, game: &GameFrames, i: usize) -> GameCamera {
     let n = game.players.len();
     let start = i.saturating_sub(RUN);
-    let mut cam = GameCamera::new(*setup.stage, n).with_quakes(setup.quakes.clone());
-    let mut subjects = vec![Subject::Off; n];
-    let mut boxes = vec![SubjectBox::default(); n];
+    // the fighters' subjects, then the stage's
+    let mut cam = GameCamera::new(*setup.stage, n + 1).with_quakes(setup.quakes.clone());
+    let mut subjects = vec![Subject::Off; n + 1];
+    let mut boxes = vec![SubjectBox::default(); n + 1];
     let mut quakes = Vec::new();
+    let stadium: Vec<_> = match game.stage {
+        STADIUM => game
+            .stage_events
+            .stadium
+            .iter()
+            .map(|s| (s.frame, s.event, s.kind))
+            .collect(),
+        _ => Vec::new(),
+    };
     for k in start..=i {
         quakes.clear();
+        let frame = game.first.saturating_add(i32::try_from(k).unwrap_or(i32::MAX));
+        if svr_render3d::stadium::shaking(&stadium, frame) {
+            quakes.push(Quake::Loop);
+        }
+        subjects[n] = match svr_render3d::stadium::screen_at(&stadium, frame) {
+            Some(_) => SCREEN_SUBJECT,
+            None => Subject::Off,
+        };
         for (t, track) in game.players.iter().enumerate() {
             subjects[t] = subject(game, t, k, k == start);
             if let Some(s) = track.at(k) {
@@ -163,6 +205,25 @@ fn quake(track: &PlayerTrack, k: usize, screen_ko_delay: Option<usize>) -> Optio
     {
         return Some(Quake::Large);
     }
+    if entered(&|v| state::GROUND_BOUNCE.contains(&v)) {
+        return Some(Quake::Large);
+    }
+    // a flying hit (also a new one while flying: the state starts again) that leaves the fighter
+    // in the air
+    let flying = |v: u16| state::DAMAGE_FLY.contains(&v) || state::DOWN_DAMAGE.contains(&v);
+    let again = k
+        .checked_sub(1)
+        .and_then(|j| track.at(j))
+        .is_some_and(|p| p.state == s.state && s.state_age < p.state_age);
+    if flying(s.state) && (prev != Some(s.state) || again) && s.airborne {
+        return Some(if s.misc >= LARGE_HIT {
+            Quake::Large
+        } else if s.misc >= MEDIUM_HIT {
+            Quake::Medium
+        } else {
+            Quake::Small
+        });
+    }
     entered(&|v| v == state::DOWN_REFLECT).then_some(Quake::Small)
 }
 
@@ -213,5 +274,37 @@ mod tests {
             assert!(c.eye.is_finite() && c.interest.is_finite(), "{i}");
             assert!(c.eye.z > 0.0 && c.interest.x.abs() < 400.0, "{i}: {c:?}");
         }
+    }
+
+    #[test]
+    fn hits_and_ground_bounces_shake() {
+        let g = fixture("ko-fd-puff-falcon-v3.20.slp");
+        let (mut flying, mut bounces) = (0, 0);
+        for track in &g.players {
+            for k in 1..=index(&g, g.last) {
+                let (Some(s), Some(p)) = (track.at(k), track.at(k - 1)) else {
+                    continue;
+                };
+                if s.state == p.state {
+                    continue;
+                }
+                if state::GROUND_BOUNCE.contains(&s.state) {
+                    bounces += 1;
+                    assert_eq!(quake(track, k, Some(43)), Some(Quake::Large), "{k}");
+                }
+                if state::DAMAGE_FLY.contains(&s.state) && s.airborne {
+                    flying += 1;
+                    let want = if s.misc >= LARGE_HIT {
+                        Quake::Large
+                    } else if s.misc >= MEDIUM_HIT {
+                        Quake::Medium
+                    } else {
+                        Quake::Small
+                    };
+                    assert_eq!(quake(track, k, Some(43)), Some(want), "{k}");
+                }
+            }
+        }
+        assert!(flying > 0 && bounces > 0, "{flying} {bounces}");
     }
 }

@@ -205,6 +205,18 @@ impl FighterData {
         (s.is_finite() && s > 0.0 && s < 100.0).then_some(s)
     }
 
+    /// The common attributes as numbers, by offset / 4 (`SBM_CommonFighterAttributes`, 0x184
+    /// bytes; fewer where the file ends sooner).
+    pub fn common_attributes(&self) -> Vec<f32> {
+        let a = &self.archive;
+        let Some(attrs) = a.ptr(self.root).ok().flatten() else {
+            return Vec::new();
+        };
+        (0..COMMON_ATTRIBUTES_SIZE / 4)
+            .map_while(|i| a.f32(attrs.checked_add(i * 4)?).ok())
+            .collect()
+    }
+
     /// The shield size from the common attributes (`SBM_CommonFighterAttributes` +0x90,
     /// HSDLib's `ShieldSize`); `None` when absent or absurd.
     pub fn shield_size(&self) -> Option<f32> {
@@ -380,7 +392,12 @@ pub struct FighterAssets {
     /// The fighter's camera box ([`FighterData::camera_box`]; the common box when the file
     /// doesn't have one).
     pub camera_box: crate::gamecam::SubjectBox,
+    /// [`FighterData::common_attributes`].
+    pub attributes: Vec<f32>,
 }
+
+/// The size of the common attribute block (the game's `ftCo_DatAttrs`).
+const COMMON_ATTRIBUTES_SIZE: u32 = 0x184;
 
 /// The shield size used when a data file has none (about the cast's middle; our own number).
 pub const DEFAULT_SHIELD_SIZE: f32 = 14.0;
@@ -506,6 +523,7 @@ impl FighterAssets {
         let scripts = crate::script::action_scripts(&data.archive, data.root());
         let trail = crate::trail::TrailDesc::read(&data.archive, data.root(), code);
         let camera_box = data.camera_box().unwrap_or_default();
+        let attributes = data.common_attributes();
         let state_entries = motion.map_or_else(Vec::new, |m| {
             let n = usize::from(crate::motion::COMMON_STATES) + m.own_states(code);
             (0..n)
@@ -538,7 +556,22 @@ impl FighterAssets {
             state_entries,
             trail,
             camera_box,
+            attributes,
         })
+    }
+
+    /// The common attribute at byte `offset` (`None` past the file's block or when not a
+    /// usable number).
+    pub fn attribute(&self, offset: u16) -> Option<f32> {
+        self.attributes
+            .get(usize::from(offset) / 4)
+            .copied()
+            .filter(|v| v.is_finite())
+    }
+
+    /// The `TransN` joint (see [`trans_n`]).
+    pub fn trans_n(&self) -> usize {
+        trans_n(&self.code)
     }
 
     /// The script action state `state` runs.
@@ -607,14 +640,20 @@ impl FighterAssets {
         }
     }
 
-    /// The joint an action script's bone id names: bone 0 is the root translation joint
-    /// (`TransN`; HSDLib's `ScriptRenderer`).
-    pub fn script_bone(&self, bone: u8) -> usize {
-        if bone == 0 {
-            trans_n(&self.code)
-        } else {
-            usize::from(bone)
+    /// The joint an action script's bone id names: the fighter's joints in order (bone 0 is
+    /// the root, `TopN`), or, when the script says it is a common part id, the joint the fighter's
+    /// part table gives it (the game's `ftParts_GetBoneIndex`).
+    pub fn script_bone(&self, bone: u8, common: bool) -> usize {
+        if common
+            && let Some(Some(j)) = self
+                .throws
+                .parts
+                .as_ref()
+                .and_then(|p| p.joints.get(usize::from(bone)))
+        {
+            return usize::from(*j);
         }
+        usize::from(bone)
     }
 }
 

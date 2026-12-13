@@ -29,6 +29,7 @@ Open issues
 
 - When Playing the HQ render video, music should never be recorded and sound needs a volume level/mute option.
 
-- Pokemon Stadium Screen Flickers and artifacts in 3d viewer, either fix or disable fully
+- Pokemon Stadium Screen Flickers and artifacts in 3d viewer, either fix or disable fully [fixed in #59]
+  ! The big screen now shows one layer at a time, as the game does: the coming type's picture during a transformation announcement, black otherwise (the game's other pictures are random and its text isn't drawn).
 
 

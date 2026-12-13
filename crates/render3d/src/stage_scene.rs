@@ -22,7 +22,7 @@ use crate::hsd::scene::{JointTree, Spline, jflag};
 use crate::material::{Lighting, TexTable, animate, tex_table, visibility};
 use crate::model::{PreparedModel, Textures, WorldMesh};
 use crate::pose::{pose, srt_matrix};
-use crate::stadium::{Fields, NORMAL};
+use crate::stadium::{Fields, NORMAL, SCREEN_JOINTS, screen_joint};
 use crate::stage::StageFile;
 use glam::{Mat4, Vec3};
 use std::collections::HashMap;
@@ -42,6 +42,9 @@ pub struct StageEvents {
     pub whispy: Option<(u8, i32)>,
     /// Pokémon Stadium: the fields shown (see [`crate::stadium`]); `None` is the normal one.
     pub stadium: Option<Fields>,
+    /// Pokémon Stadium: the type whose picture the big screen shows (see
+    /// [`crate::stadium::screen_at`]); `None` leaves the screen dark.
+    pub screen: Option<u16>,
 }
 
 /// The length (frames) of the animation sets Whispy's parts play while blowing left and right.
@@ -128,6 +131,8 @@ struct PartScene {
     platforms: Vec<(usize, u8)>,
     /// Left out of every pose (see [`StageScene::without_parts`]).
     left_out: bool,
+    /// Pokémon Stadium's big screen: one of its layers shows at a time.
+    screen: bool,
 }
 
 /// Background parts the game shows only in later phases of a match, by stage file (`map_head`
@@ -195,6 +200,7 @@ impl StageScene {
                 && let Some(p) = scene.file.parts.get(ps.part)
             {
                 ps.form = stadium_normal_form(p.index);
+                ps.screen = p.index == 1;
             }
         }
         Ok(scene)
@@ -248,6 +254,7 @@ impl StageScene {
                     platforms: platform_joints(&p.tree),
                     blow: blow_sets(&p.anims),
                     left_out: false,
+                    screen: false,
                 });
             }
         }
@@ -321,7 +328,15 @@ impl StageScene {
                 {
                     squash(&mut m, f.scale, f.lift);
                 }
-                let shown = !matches!(field, Some(None));
+                let screen_layer = ps.screen && SCREEN_JOINTS.contains(&m.joint);
+                let picture = events.screen.and_then(screen_joint);
+                if screen_layer && m.joint == RUN_TIME_LAYER && picture.is_none() {
+                    blacken(&mut m);
+                }
+                let shown = !matches!(field, Some(None))
+                    && (!screen_layer
+                        || picture == Some(m.joint)
+                        || (picture.is_none() && m.joint == RUN_TIME_LAYER));
                 out.visible
                     .push(shown && !hidden.get(m.joint).copied().unwrap_or(false));
                 out.group.push(g);
@@ -329,6 +344,22 @@ impl StageScene {
             }
         }
         out
+    }
+}
+
+/// The big screen's layer the game draws at run time (see [`crate::stadium`]).
+const RUN_TIME_LAYER: usize = 2;
+
+/// Draw a mesh black: the big screen's run-time layer without what the game draws on it (its
+/// text is drawn on black, and its copies of the picture around a fighter can't be timed).
+fn blacken(m: &mut WorldMesh) {
+    let mat = &mut m.material;
+    mat.textures = Default::default();
+    mat.diffuse = [0.0, 0.0, 0.0, 1.0];
+    mat.ambient = [0.0, 0.0, 0.0, 1.0];
+    mat.specular = [0.0, 0.0, 0.0, 1.0];
+    for c in m.clr.as_chunks_mut::<4>().0 {
+        *c = [0.0, 0.0, 0.0, 1.0];
     }
 }
 

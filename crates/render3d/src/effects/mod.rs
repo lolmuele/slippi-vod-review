@@ -8,10 +8,12 @@
 //! is read from the user's disc at run time.
 //!
 //! Which effect the game plays on which occasion, where and how it is placed is game logic; what
-//! this module knows of it, and where that knowledge comes from, is in [`events`].
+//! this module knows of it, and where that knowledge comes from, is in [`dispatch`] (the effects
+//! the fighters' scripts start), [`events`] and [`states`].
 
+pub mod dispatch;
 pub mod events;
-pub mod ids;
+pub mod launch;
 pub mod states;
 
 use crate::LoadError;
@@ -65,6 +67,65 @@ pub struct EffectModel {
     pub anims: Vec<Option<AObj>>,
     /// The MatAnimJoint, per joint one entry per DObj (empty: none).
     pub mat_anims: Vec<Vec<MatAnim>>,
+    /// The particle generators its animation starts.
+    pub emits: Vec<Emit>,
+}
+
+/// A particle generator an effect model's animation starts: a key of a joint's particle track
+/// (`HSD_A_J_PTCL`, track type 0x28) whose value's bits are the bank (low 6) and the generator's
+/// id (the rest). The game starts it on the joint when the animation reaches the key, and the
+/// generator follows the joint (`efLib_Cb_DPtcl`, `efLib_SpawnParticleEffect`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Emit {
+    pub joint: usize,
+    /// The frame of the effect it starts on.
+    pub frame: f32,
+    pub id: u32,
+    /// Whether the animation loops every `period` frames, starting it again each time.
+    pub period: Option<f32>,
+}
+
+/// The particle track's type.
+const PTCL_TRACK: u8 = 0x28;
+
+impl EffectModel {
+    /// The generators started up to `age` frames after the effect started: each with the frame
+    /// it started on.
+    pub fn emitted(&self, age: f32) -> Vec<(f32, Emit)> {
+        let mut out = Vec::new();
+        for e in &self.emits {
+            let mut at = e.frame;
+            while at <= age && out.len() < 256 {
+                out.push((at, *e));
+                match e.period {
+                    Some(p) if p >= 1.0 => at += p,
+                    _ => break,
+                }
+            }
+        }
+        out
+    }
+}
+
+/// The particle keys of an AnimJoint (per joint, in preorder).
+fn emits(anims: &[Option<AObj>]) -> Vec<Emit> {
+    let mut out = Vec::new();
+    for (joint, a) in anims.iter().enumerate() {
+        let Some(a) = a else { continue };
+        let period = (a.looping() && a.end.is_finite() && a.end >= 1.0).then_some(a.end);
+        for t in a.tracks.iter().filter(|t| t.kind == PTCL_TRACK) {
+            for k in &t.keys {
+                let bits = k.value.to_bits();
+                out.push(Emit {
+                    joint,
+                    frame: (k.frame - t.start).max(0.0),
+                    id: bits >> 6,
+                    period,
+                });
+            }
+        }
+    }
+    out
 }
 
 /// An effect file read from the disc.
@@ -144,6 +205,7 @@ fn read_model(a: &Archive, at: u32, index: usize) -> Result<Option<EffectModel>>
         index,
         frames: if frames.is_finite() { frames.max(0.0) } else { 0.0 },
         tree,
+        emits: emits(&anims),
         anims,
         mat_anims,
     }))
@@ -200,6 +262,12 @@ impl PreparedEffect {
     /// Whether the effect is over at `age` frames after it started.
     pub fn ended(&self, age: f32) -> bool {
         age >= self.model.frames
+    }
+
+    /// Its joints in the world `age` frames after it started, placed by `place`.
+    pub fn joints(&self, age: f32, place: Mat4) -> Vec<Mat4> {
+        let (srt, _) = joint_values(&self.model.tree, &self.model.anims, age.max(0.0));
+        pose(&self.model.tree, &srt, place)
     }
 
     /// The effect `age` frames after it started, placed by `place`. Its animations play once
@@ -301,6 +369,51 @@ mod tests {
                 let _ = EffectFile::parse(&bytes);
             }
         }
+    }
+
+    #[test]
+    fn particle_keys_start_generators_on_their_joints() {
+        use crate::anim::{Key, Op, Track};
+        let key = |frame: f32, bank: u32, id: u32| Key {
+            frame,
+            value: f32::from_bits(id << 6 | bank),
+            tan: 0.0,
+            op: Op::Key,
+        };
+        let aobj = |flags, keys, start| AObj {
+            flags,
+            end: 20.0,
+            tracks: vec![Track {
+                kind: PTCL_TRACK,
+                start,
+                keys,
+            }],
+            object: None,
+        };
+        let anims = vec![
+            None,
+            Some(aobj(0, vec![key(0.0, 3, 3000), key(4.0, 0, 9)], 0.0)),
+            Some(aobj(crate::hsd::aobj::AOBJ_LOOP, vec![key(0.0, 0, 7)], -2.0)),
+        ];
+        let e = emits(&anims);
+        assert_eq!(e.len(), 3);
+        assert_eq!((e[0].joint, e[0].frame, e[0].id), (1, 0.0, 3000));
+        assert_eq!((e[1].frame, e[1].id), (4.0, 9));
+        // a track starting at -2 reaches its key 2 frames in; a looping one starts it again
+        assert_eq!((e[2].joint, e[2].frame, e[2].period), (2, 2.0, Some(20.0)));
+        let model = EffectModel {
+            index: 0,
+            frames: 60.0,
+            tree: JointTree {
+                joints: Vec::new(),
+                dobjs: Vec::new(),
+            },
+            anims: Vec::new(),
+            mat_anims: Vec::new(),
+            emits: e,
+        };
+        let at: Vec<f32> = model.emitted(45.0).iter().map(|(f, _)| *f).collect();
+        assert_eq!(at, vec![0.0, 4.0, 2.0, 22.0, 42.0]);
     }
 
     #[test]

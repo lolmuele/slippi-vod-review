@@ -11,7 +11,7 @@
 //! does the same, one [`GameCamera::step`] a frame.
 //!
 //! Screen shakes ("quakes") play the stage's `quake_model_set` ([`QuakeModel`]). Left out: the
-//! pause and 1P-mode cameras, items with a camera box, the stage's own looping quake.
+//! pause and 1P-mode cameras, items with a camera box.
 
 use crate::stage::Rect2;
 use glam::{Vec2, Vec3};
@@ -76,21 +76,25 @@ mod k {
     pub const VIEW_H: f32 = 480.0;
 }
 
-/// A screen shake's strength (the quake model's animations 1, 2 and 3).
+/// A screen shake: the quake model's animations 1, 2 and 3, or the stage's own looping one
+/// (animation 0), which a stage asks for on every frame it should shake (Pokémon Stadium while
+/// its fields change).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Quake {
     Small,
     Medium,
     Large,
+    Loop,
 }
 
 /// A stage's quake model (`quake_model_set`): per [`Quake`], the shake's offset on each frame
-/// it lasts (its root joint's x and y).
+/// it lasts (its root joint's x and y); the looping one's frames repeat.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct QuakeModel {
     pub small: Vec<Vec2>,
     pub medium: Vec<Vec2>,
     pub large: Vec<Vec2>,
+    pub looping: Vec<Vec2>,
 }
 
 impl QuakeModel {
@@ -99,8 +103,22 @@ impl QuakeModel {
             Quake::Small => &self.small,
             Quake::Medium => &self.medium,
             Quake::Large => &self.large,
+            Quake::Loop => &self.looping,
         }
     }
+}
+
+/// Frames the looping quake goes on after the stage's last request (`Camera_RequestQuake`
+/// sets 10 frames left, `Camera_UpdateQuakes` counts them down on the same frame).
+const LOOP_FRAMES_LEFT: u32 = 10;
+
+/// The looping quake while it plays.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+struct Looping {
+    /// Frames played.
+    age: usize,
+    /// Frames until it stops.
+    left: u32,
 }
 
 /// A stage's camera settings: its camera limits and points, and `grGroundParam`'s camera
@@ -294,15 +312,42 @@ pub enum Subject {
     Spawn { pos: Vec2, facing: f32 },
     /// Only the subject's point moves, to `pos` (on the respawn platform: where it stops).
     Placed { pos: Vec2 },
+    /// A stage's own subject at `point`, its box reaching `left` and `right` of it (negative
+    /// left) and `up` and `down` (negative down); the box grows to that size like a fighter's.
+    Area {
+        point: Vec2,
+        left: f32,
+        right: f32,
+        up: f32,
+        down: f32,
+    },
 }
 
 /// One subject's state.
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 struct SubjectState {
     framed: bool,
     point: Vec2,
     ext: Extents,
     target: Extents,
+}
+
+impl Default for SubjectState {
+    /// A new subject: its box one unit each way (`Camera_80028F5C`).
+    fn default() -> Self {
+        let ext = Extents {
+            left: -1.0,
+            right: 1.0,
+            up: 1.0,
+            down: -1.0,
+        };
+        SubjectState {
+            framed: false,
+            point: Vec2::ZERO,
+            ext,
+            target: ext,
+        }
+    }
 }
 
 /// The box the camera frames on a frame.
@@ -337,6 +382,7 @@ pub struct GameCamera {
     quake_model: QuakeModel,
     /// The quakes playing: kind and frames played.
     quakes: Vec<(Quake, usize)>,
+    looping: Option<Looping>,
 }
 
 impl GameCamera {
@@ -355,6 +401,7 @@ impl GameCamera {
             shake: Vec2::ZERO,
             quake_model: QuakeModel::default(),
             quakes: Vec::new(),
+            looping: None,
         }
     }
 
@@ -379,18 +426,32 @@ impl GameCamera {
     /// from the next frame), then the camera follows.
     pub fn step(&mut self, subjects: &[Subject], boxes: &[SubjectBox], quakes: &[Quake]) {
         let st = self.stage;
-        // each quake shows its next frame and stops after its last; the newest one's wins
+        // each quake shows its next frame and stops after its last. Their objects run in order of
+        // strength (the looping one, small, medium, large; `grLib_801C9CEC` creates them with
+        // the kind as their priority), the newest last among equals, and the last one's wins.
         let mut offset = Vec2::ZERO;
         let model = &self.quake_model;
-        self.quakes.retain_mut(|(q, age)| {
-            let shake = model.shake(*q);
-            let Some(v) = shake.get(*age) else { return false };
-            if v.is_finite() {
+        if let Some(l) = &mut self.looping
+            && !model.looping.is_empty()
+        {
+            if let Some(v) = model.looping.get(l.age % model.looping.len())
+                && v.is_finite()
+            {
                 offset = *v;
             }
-            *age += 1;
-            *age < shake.len()
-        });
+            l.age += 1;
+        }
+        for kind in [Quake::Small, Quake::Medium, Quake::Large] {
+            for (q, age) in self.quakes.iter_mut().filter(|(q, _)| *q == kind) {
+                if let Some(v) = model.shake(*q).get(*age)
+                    && v.is_finite()
+                {
+                    offset = *v;
+                }
+                *age += 1;
+            }
+        }
+        self.quakes.retain(|(q, age)| *age < model.shake(*q).len());
         for (i, s) in self.subjects.iter_mut().enumerate() {
             let b = boxes.get(i).copied().unwrap_or_default();
             match subjects.get(i).copied().unwrap_or(Subject::Off) {
@@ -413,6 +474,22 @@ impl GameCamera {
                 Subject::Placed { pos } => {
                     s.framed = true;
                     s.point = Vec2::new(pos.x, pos.y + b.y_offset);
+                }
+                Subject::Area {
+                    point,
+                    left,
+                    right,
+                    up,
+                    down,
+                } => {
+                    s.framed = true;
+                    s.point = point;
+                    s.target = Extents {
+                        left,
+                        right,
+                        up,
+                        down,
+                    };
                 }
             }
         }
@@ -443,7 +520,19 @@ impl GameCamera {
         let share = (k::EYE_SPEED * st.track_smooth).min(1.0);
         self.eye += (self.target_eye - self.eye) * share;
         self.shake = self.shake_for(offset, &framed);
-        self.quakes.extend(quakes.iter().map(|q| (*q, 0)));
+        for &q in quakes {
+            if q == Quake::Loop {
+                self.looping.get_or_insert_with(Looping::default).left = LOOP_FRAMES_LEFT;
+            } else {
+                self.quakes.push((q, 0));
+            }
+        }
+        if let Some(l) = &mut self.looping {
+            l.left = l.left.saturating_sub(1);
+            if l.left == 0 {
+                self.looping = None;
+            }
+        }
     }
 
     /// How far a quake offset moves the view (`Camera_ApplyQuake`): in pixels of the game's
@@ -858,6 +947,67 @@ mod tests {
         let mut empty = GameCamera::new(fd(), 1);
         run(&mut empty, 600, &[Subject::Off]);
         assert!(empty.interest.x.abs() < 1e-3);
+    }
+
+    #[test]
+    fn the_looping_quake_repeats_until_ten_frames_after_the_last_request() {
+        let model = QuakeModel {
+            looping: vec![Vec2::new(1.0, 0.0), Vec2::new(-1.0, 0.0)],
+            ..QuakeModel::default()
+        };
+        let mut cam = GameCamera::new(fd(), 1).with_quakes(model);
+        let s = [Subject::Track {
+            pos: Vec2::ZERO,
+            facing: 1.0,
+        }];
+        let b = [SubjectBox::default()];
+        cam.step(&s, &b, &[Quake::Loop]);
+        assert_eq!(cam.shake, Vec2::ZERO);
+        let mut signs = Vec::new();
+        for _ in 0..3 {
+            cam.step(&s, &b, &[Quake::Loop]);
+            signs.push(cam.shake.x.signum());
+        }
+        assert_eq!(signs, [1.0, -1.0, 1.0]);
+        // asked for last on the frame before: 9 more frames shake, then none
+        for _ in 0..9 {
+            cam.step(&s, &b, &[]);
+            assert_ne!(cam.shake, Vec2::ZERO);
+        }
+        cam.step(&s, &b, &[]);
+        assert_eq!(cam.shake, Vec2::ZERO);
+    }
+
+    #[test]
+    fn the_strongest_quake_shakes() {
+        let model = QuakeModel {
+            small: vec![Vec2::new(0.0, 1.0); 4],
+            large: vec![Vec2::new(0.0, -1.0); 2],
+            looping: vec![Vec2::new(1.0, 0.0)],
+            ..QuakeModel::default()
+        };
+        let mut cam = GameCamera::new(fd(), 1).with_quakes(model);
+        let s = [Subject::Track {
+            pos: Vec2::ZERO,
+            facing: 1.0,
+        }];
+        let b = [SubjectBox::default()];
+        cam.step(&s, &b, &[Quake::Large, Quake::Loop]);
+        cam.step(&s, &b, &[Quake::Small, Quake::Loop]);
+        // the large one, though the small one is newer
+        assert!(cam.shake.y < 0.0);
+        cam.step(&s, &b, &[Quake::Loop]);
+        assert!(cam.shake.y < 0.0);
+        // then the small one over the looping one
+        cam.step(&s, &b, &[Quake::Loop]);
+        assert!(cam.shake.y > 0.0 && cam.shake.x == 0.0);
+        // and the looping one once the small one is over
+        for _ in 0..2 {
+            cam.step(&s, &b, &[Quake::Loop]);
+        }
+        assert!(cam.shake.x == 0.0);
+        cam.step(&s, &b, &[Quake::Loop]);
+        assert!(cam.shake.x > 0.0);
     }
 
     #[test]
