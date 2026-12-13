@@ -144,10 +144,19 @@ impl Visibility {
 }
 
 /// Which option of each high-detail mesh group a fighter starts with in a match, where it isn't
-/// the first (`-1`: none), for the default costume: Ganondorf's sword and Sheik's second part only
+/// the first (`-1`: none), in costume `costume`: Ganondorf's sword and Sheik's second part only
 /// show in moves that bring them out, and so on. melee-3d-viewer's `fighter.ts`
-/// (`DEFAULT_PART`, `PEACH_PARTS`, `PICHU_PARTS`; MIT, see `THIRD_PARTY_NOTICES`).
-pub fn starting_parts(code: &str) -> &'static [i8] {
+/// (`DEFAULT_PART`, `PEACH_PARTS`, `PICHU_PARTS`; MIT, see `THIRD_PARTY_NOTICES`). Two fighters'
+/// depend on the costume (the game's `ftPc_Init_OnDeath` and `ftPe_Init_OnDeath`): each of Pichu's
+/// colours has its own accessory, and Peach's second costume is Daisy's dress.
+pub fn starting_parts(code: &str, costume: u8) -> &'static [i8] {
+    match (code, costume) {
+        ("Pc", 1) => return &[0, 0, -1, -1],
+        ("Pc", 2) => return &[0, -1, 0, -1],
+        ("Pc", 3) => return &[0, -1, -1, 0],
+        ("Pe", 1) => return &[0, -1, 0, -1, 0, 0, -1],
+        _ => {}
+    }
     match code {
         "Gw" => &[0, -1, 0, 0, -1, -1, -1, -1, -1, -1, -1],
         "Sk" | "Gn" => &[0, -1],
@@ -262,6 +271,29 @@ impl FighterData {
             return Ok(None);
         };
         a.bytes(tables, 0x18)?;
+        self.visibility_at(tables, costume, 0x0c)
+    }
+
+    /// The same tables for the accessory Jigglypuff's costumes wear ([`crate::accessory`]): in
+    /// the second entry of the fighter's list at `ftData` +0x48, four bytes in. Its metal meshes are
+    /// in the third table (a fighter's own third table is about the metal model all fighters share).
+    pub(crate) fn accessory_visibility(&self, costume: usize) -> Result<Option<Visibility>> {
+        let a = &self.archive;
+        let Some(list) = a.ptr(self.root + 0x48)? else {
+            return Ok(None);
+        };
+        a.bytes(list, 8)?;
+        let Some(entry) = a.ptr(list + 4)? else {
+            return Ok(None);
+        };
+        a.bytes(entry, 0x0c)?;
+        self.visibility_at(entry + 4, costume, 0x08)
+    }
+
+    /// Costume `costume`'s tables from the group count and costume list at `tables`; the metal
+    /// meshes' table is the one at `metal` in a costume's entry.
+    fn visibility_at(&self, tables: u32, costume: usize, metal: u32) -> Result<Option<Visibility>> {
+        let a = &self.archive;
         let groups = a.i32(tables)?;
         let Ok(groups) = usize::try_from(groups) else {
             return Ok(None);
@@ -296,7 +328,7 @@ impl FighterData {
             Some(at) => self.groups(at, None)?,
             None => Vec::new(),
         };
-        let metal = match table(0x0c)? {
+        let metal = match table(metal)? {
             Some(at) => self.groups(at, None)?,
             None => Vec::new(),
         };
@@ -371,6 +403,8 @@ pub struct FighterAssets {
     pub model: FighterModel,
     pub prepared: PreparedModel,
     pub textures: Textures,
+    /// What the costume wears on top ([`crate::accessory`]).
+    pub accessory: Option<crate::accessory::Accessory>,
     pub anims: AnimationFile,
     /// Which animation each action state plays (empty without the executable: matched by name).
     pub actions: ActionMap,
@@ -411,7 +445,10 @@ fn trans_n(code: &str) -> usize {
 /// How a fighter was posed for one frame.
 #[derive(Clone, Debug)]
 pub struct Posed {
+    /// The body's meshes, then the accessory's.
     pub meshes: Vec<WorldMesh>,
+    /// How many of `meshes` are the body's.
+    pub body: usize,
     /// The animation used and the frame of it, `None` for the bind pose.
     pub animation: Option<(String, f32)>,
     /// False when the action state had no animation and a fallback was used.
@@ -470,9 +507,8 @@ impl FighterAssets {
             Some(v) => Some(v),
             None => data.visibility(0).map_err(damaged(&data_name))?,
         };
-        // the starting parts are given for costume 0; other costumes have the same groups
         let mut hidden = visibility
-            .map(|v| v.hidden_from(starting_parts(code)))
+            .map(|v| v.hidden_from(starting_parts(code, costume)))
             .unwrap_or_default();
         if code == GAME_WATCH {
             hidden.extend(data.outline_meshes().map_err(damaged(&data_name))?);
@@ -534,6 +570,10 @@ impl FighterAssets {
         let mut prepared = model
             .prepare(&hidden, &mut textures)
             .map_err(damaged(&model_name))?;
+        // (a fighter whose accessory can't be read is drawn without it)
+        let accessory = crate::accessory::Accessory::load(&model, &data, code, costume, &mut textures)
+            .ok()
+            .flatten();
         if code == GAME_WATCH
             && let Some(colour) = data.flat_colour(costume)
         {
@@ -546,6 +586,7 @@ impl FighterAssets {
             model,
             prepared,
             textures,
+            accessory,
             anims,
             actions,
             scale,
@@ -588,8 +629,19 @@ impl FighterAssets {
     /// the Wait state's on the ground (looping), else the bind pose.
     pub fn pose(&self, state: u16, frame: f32, airborne: bool, place: Mat4) -> Posed {
         let (joints, animation, matched) = self.pose_joints(state, frame, airborne, place);
+        self.posed(joints, animation, matched)
+    }
+
+    /// The fighter's meshes (its accessory's too) with its joints at `joints`.
+    pub(crate) fn posed(&self, joints: Vec<Mat4>, animation: Option<(String, f32)>, matched: bool) -> Posed {
+        let mut meshes = self.prepared.pose(&self.model.tree, &joints);
+        let body = meshes.len();
+        if let Some(a) = &self.accessory {
+            meshes.extend(a.pose(&joints));
+        }
         Posed {
-            meshes: self.prepared.pose(&self.model.tree, &joints),
+            meshes,
+            body,
             animation,
             matched,
             joints,
@@ -766,7 +818,18 @@ mod tests {
         let mut hidden: Vec<usize> = v.hidden_from(&[1, -1]).into_iter().collect();
         hidden.sort_unstable();
         assert_eq!(hidden, vec![0, 1, 3, 4, 5, 6]);
-        assert_eq!(starting_parts("Gn"), &[0, -1]);
+        assert_eq!(starting_parts("Gn", 0), &[0, -1]);
+        // Pichu's colours each show one accessory, the default none; Daisy's dress swaps Peach's
+        assert_eq!(starting_parts("Pc", 0), &[0, -1, -1, -1]);
+        for c in 1..4u8 {
+            let p = starting_parts("Pc", c);
+            assert_eq!(
+                (1..4).filter(|&g| p[g] == 0).collect::<Vec<_>>(),
+                [usize::from(c)]
+            );
+        }
+        assert_ne!(starting_parts("Pe", 1), starting_parts("Pe", 0));
+        assert_eq!(starting_parts("Pe", 2), starting_parts("Pe", 0));
         // costume 1 isn't in the file
         assert_eq!(d.visibility(1).unwrap(), None);
         assert_eq!(d.visibility(usize::MAX).unwrap(), None);
@@ -792,6 +855,7 @@ mod tests {
                 d.model_scale();
                 d.shield_size();
                 d.shield_joint();
+                let _ = d.accessory_visibility(1);
             }
         });
     }

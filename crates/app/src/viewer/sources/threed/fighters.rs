@@ -219,7 +219,8 @@ pub fn pose(fighters: &[Fighter], game: &GameFrames, i: usize, frame: Frame) -> 
                 .unwrap_or_else(|| a.pose(held.state, held.state_age, held.airborne, place));
             let [r, g, b] = port_rgb(track.map_or(0, |t| t.port));
             let shield = st.shielding().then(|| {
-                let at = centre(&posed.meshes).unwrap_or(Vec3::new(s.x, s.y + a.shield_size / 2.0, 0.0));
+                let at = centre(posed.meshes.get(..posed.body).unwrap_or(&posed.meshes))
+                    .unwrap_or(Vec3::new(s.x, s.y + a.shield_size / 2.0, 0.0));
                 let radius = st.shield_radius(a.shield_size) * a.scale;
                 let to = Mat4::from_translation(at) * Mat4::from_scale(Vec3::splat(radius));
                 placed(&bubble, to, [r, g, b, 0.4])

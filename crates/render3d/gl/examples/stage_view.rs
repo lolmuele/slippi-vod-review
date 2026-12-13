@@ -309,7 +309,7 @@ fn main() -> ExitCode {
                 }) {
                 Ok((v, outline)) => {
                     let mut h: std::collections::HashSet<usize> = v
-                        .map(|v| v.hidden_from(starting_parts(args.file.get(2..4).unwrap_or(""))))
+                        .map(|v| v.hidden_from(starting_parts(args.file.get(2..4).unwrap_or(""), 0)))
                         .unwrap_or_default();
                     h.extend(outline);
                     h

@@ -8,6 +8,7 @@
 
 #![forbid(unsafe_code)]
 
+pub mod accessory;
 pub mod actions;
 pub mod anim;
 pub mod camera;
