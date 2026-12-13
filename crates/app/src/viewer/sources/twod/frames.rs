@@ -40,6 +40,9 @@ pub struct PlayerState {
     pub hurtbox: Hurtbox,
     /// Hitlag frames left (Slippi ≥ 3.8).
     pub hitlag: f32,
+    /// The action state's own value (Slippi ≥ 2.0): in the damage states, the hitstun frames
+    /// left (knockback × 0.4 when the hit lands).
+    pub misc: f32,
     /// External character id; changes when Zelda/Sheik transform.
     pub character: u8,
     /// The five state bit-flag bytes (Slippi ≥ 2.0).
@@ -156,6 +159,7 @@ fn read_state(data: &Data, row: usize) -> PlayerState {
             _ => Hurtbox::Vulnerable,
         },
         hitlag: opt_at!(post.hitlag, row).unwrap_or_default(),
+        misc: opt_at!(post.misc_as, row).unwrap_or_default(),
         character: melee::external_character(internal).unwrap_or(u8::MAX),
         flags: post.state_flags.as_ref().and_then(|f| {
             Some([

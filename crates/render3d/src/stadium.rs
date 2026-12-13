@@ -15,6 +15,14 @@
 //!   at -10 and goes up to 0 in the first 60 frames, evenly.
 //!
 //! The old field stays (lowered) while the new one rises and goes when event 6 is recorded.
+//!
+//! The big screen (the display part, `map_head` part 1) has layers on top of each other at one
+//! place: joint 2 shows what the game draws at run time (text, or a copy of the picture around a
+//! fighter), joints 3 to 9 pictures. The game (`grpstadium.c` in the decompilation) shows one
+//! layer at a time. Which and for how long is mostly random (`HSD_Randf` at points of a frame we
+//! can't reproduce), except the announcement of a transformation: from event 3 its type's picture
+//! for [`ANNOUNCE_FRAMES`]. We show that and leave every other layer out (the screen's dark
+//! grid shows).
 
 /// The normal field's type.
 pub const NORMAL: u16 = 5;
@@ -85,6 +93,49 @@ impl Fields {
             self.old.filter(|o| o.kind == kind)
         }
     }
+}
+
+/// Frames a transformation's picture stays on the big screen (`yakumono_param` +0x28 is 600;
+/// the screen counts down past zero, so 601).
+pub const ANNOUNCE_FRAMES: i32 = 601;
+
+/// The display part's joint holding a type's picture (the game's display modes 2 to 6).
+pub fn screen_joint(kind: u16) -> Option<usize> {
+    Some(match kind {
+        NORMAL => 6,
+        3 => 3,
+        4 => 4,
+        9 => 9,
+        6 => 7,
+        _ => return None,
+    })
+}
+
+/// The display part's picture layers, the run-time layer (2) included.
+pub const SCREEN_JOINTS: std::ops::RangeInclusive<usize> = 2..=9;
+
+/// The type whose picture the big screen shows at `frame`, if any.
+pub fn screen_at(events: &[Event], frame: i32) -> Option<u16> {
+    let &(at, _, kind) = events
+        .iter()
+        .take_while(|e| e.0 <= frame)
+        .filter(|e| e.1 == 3)
+        .last()?;
+    (frame - at <= ANNOUNCE_FRAMES).then_some(kind)
+}
+
+/// Whether the stage shakes the camera with its looping quake on `frame`: the game asks for it
+/// on every frame its fields go down, wait and come up (from the frame after event 4 to event 6).
+pub fn shaking(events: &[Event], frame: i32) -> bool {
+    let mut from = None;
+    for &(at, step, _) in events.iter().take_while(|e| e.0 <= frame) {
+        match step {
+            4 => from = Some(at),
+            6 if at < frame => from = None,
+            _ => {}
+        }
+    }
+    from.is_some_and(|f| f < frame)
 }
 
 /// Frames a field takes to go down or up.
@@ -215,6 +266,30 @@ mod tests {
         assert_eq!(f.old.map(|o| o.kind), Some(4));
         assert!(close(f.up.place(25.0), 13.1251));
         assert_eq!(fields_at(&ev, 9000), Fields::default());
+    }
+
+    #[test]
+    fn the_screen_shows_the_announced_type() {
+        assert_eq!(screen_at(&GRASS, 3731), None);
+        assert_eq!(screen_at(&GRASS, 3732), Some(4));
+        assert_eq!(screen_at(&GRASS, 3732 + ANNOUNCE_FRAMES), Some(4));
+        assert_eq!(screen_at(&GRASS, 3733 + ANNOUNCE_FRAMES), None);
+        assert_eq!(screen_at(&[], 100), None);
+        let joints: Vec<_> = [NORMAL, 3, 4, 6, 9]
+            .iter()
+            .filter_map(|&k| screen_joint(k))
+            .collect();
+        assert_eq!(joints, [6, 3, 4, 7, 9]);
+        assert!(joints.iter().all(|j| SCREEN_JOINTS.contains(j)));
+    }
+
+    #[test]
+    fn the_stage_shakes_while_its_fields_change() {
+        assert!(!shaking(&GRASS, 4034));
+        assert!(shaking(&GRASS, 4035));
+        assert!(shaking(&GRASS, 4336));
+        assert!(!shaking(&GRASS, 4337));
+        assert!(!shaking(&[], 4100));
     }
 
     #[test]
