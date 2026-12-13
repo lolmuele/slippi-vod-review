@@ -82,7 +82,7 @@ It is written so that independent agents can each pick up one step, finish it, a
 | 6.4 | Source switching (2D ⇄ video) | 6.3 | done |
 | 6.5 | HQ 3D render backend (melee-3d-viewer in a headless browser → video) | R2, 6.2 | todo |
 | 6.6 | Live 3D view (Rust port of melee-3d-viewer's renderer) | R2, 2.3 | done (first version; open work in 6.7) |
-| 6.7 | 3D view polish and missing pieces (follow-ups to 6.6) | 6.6 | in progress (parts 1–2 merged: replay reading, shield draw order, status tints, stage backgrounds; part 3: particles, hit sparks, dust, sword trails, Fox/Falco shine and Firebird, game-like follow camera; part 4: the game's camera ported from the decompilation; open items listed in the step) |
+| 6.7 | 3D view polish and missing pieces (follow-ups to 6.6) | 6.6 | in progress (parts 1–2 merged: replay reading, shield draw order, status tints, stage backgrounds; part 3: particles, hit sparks, dust, sword trails, Fox/Falco shine and Firebird, game-like follow camera; part 4: the game's camera ported from the decompilation; part 5: Pokémon Stadium's screen, stage and hit quakes, script effects and launch smoke from the decompilation; open items listed in the step) |
 | 7.1 | Take-over stage A (simplest working approach from R3) | R3, 6.1 | todo |
 | 7.2 | Take-over UX in the viewer | 7.1, 2.3 | todo |
 | 7.3 | Take-over stage B: patched playback Dolphin (optional) | 7.2 | todo |
@@ -257,6 +257,7 @@ but they aren't tested), live spectating of games in progress.
 | 2026-12-11 | 8.2 **Releases come from the `Package` workflow on a `v*` tag** that must equal Cargo.toml's version (a `-` suffix = pre-release of that version), after the packages passed their install tests; notes generated from merged PRs; `SHA256SUMS.txt` attached | One workflow builds, tests and publishes the same files; no separate release build that could differ. A PR touching packaging runs the job as a dry run (all but publishing) |
 | 2026-12-11 | 8.2 **The first-run setup is one window, not a paged wizard**, shown until finished or closed (`Settings::setup_done`, so existing installs see it once): the replay folder list (reused from 1.1), Dolphin/ISO status (6.1, optional: warnings, not errors), the essential keys, then "Open the newest replay" | Everything needed fits on one screen; each part stays reachable from the top bar; started with `--replay`/`--session`/`--video`/`--smoke-test` it isn't shown (tests and dev screenshots) |
 | 2026-12-11 | 3D **the game's camera is ported from the Melee decompilation** (`doldecomp/melee` `src/melee/cm/camera.c` and the fighter/stage code that feeds it): our own Rust written from it, with its tuning constants restated in our code; the per-stage and per-fighter values are read from the user's files at run time. Supersedes the "camera is our own" and the fitted-by-eye follow-camera rows. The rest of the 3D view keeps the no-decompilation rule | Owner's decision (2026-12-11): the camera should be exactly like the game's, and the decompilation may be used for camera behaviour. No decompilation code is copied, no game data is committed |
+| 2026-12-13 | 3D **the Melee decompilation may be used for all of the 3D view's logic** (`doldecomp/melee`): which effects, tints, stage phases and attachments the game uses, and when. Our own Rust written from it, constants restated in our code; still no game data in the repo, values that live in the user's files are read from them at run time, and no decompilation code is copied. Supersedes the no-decompilation rule of the 6.6/6.7 rows above (incl. "effects matched by observation") and settles the "decompilation-informed" provenance questions (DOL offsets, starting parts, item articles, G&W offsets, Kirby hats) | Owner's decision (2026-12-13): matching the game by observation alone was too slow and inexact; the owner found the use legal in the EU |
 | 2026-12-11 | Timeline event rows have three layouts (**By type** / **One row** / **By player**), chosen in the Events panel and saved per tab (`combined_events` + new `events_by_player`). By player puts each player's stock losses and every shown event they started (actor, else target) on that player's row, replacing the `stocks.pN` rows; events with no player go to an "Other events" row. Middle-drag pans the zoomed timeline; only the left button seeks or drags items | Owner's issues in `issues.txt`. Reusing the stock rows' ids/labels keeps the player colours; the two saved flags stay readable by older builds |
 | 2026-12-13 | 3D **an accessory's metal meshes are in the third visibility table, a fighter's in the fourth**; an accessory that can't be read is left out instead of failing the fighter | A fighter's third table is about the metal model all fighters share. With the fourth table the grey metal headband was drawn over the green one. Modded costume files may have no accessory |
 
@@ -921,8 +922,8 @@ Goal: at frame N of a replay, hand control of port X to a real controller with t
 - **Touches:** `crates/render3d/`, `crates/render3d/gl/`, `crates/app/src/viewer/sources/threed/`, `crates/replay/` (only for
   the replay-reading bug below).
 - **Read first:** step 6.6, its decision-log rows and the "6.6 …" implementer notes at the bottom (each lists its own open items in
-  more detail). Same rules as 6.6: no game data in the repo, never the Melee decompilation or tables generated from it, never TM-CE
-  source (one exception, the owner's 2026-12-11 decision: the camera may be ported from the decompilation). Game behaviour must match the real game exactly; colours must be close to it. Check every change against the playback
+  more detail). Same rules as 6.6: no game data in the repo, never TM-CE source. The Melee decompilation (`doldecomp/melee`) may be used for all logic (owner's
+  decisions of 2026-12-11 and 2026-12-13); write our own code from it and commit no game data or tables generated from it. Game behaviour must match the real game exactly; colours must be close to it. Check every change against the playback
   Dolphin showing the same replay frame (frame-dump the replay and compare; keep reference images local, never commit them).
 - **Quick start for the next agent:**
   - Game files: set `SVR_MELEE_ISO` to an NTSC 1.02 Melee ISO (empty counts as unset; tests that need it skip without it). The app
@@ -954,6 +955,9 @@ Goal: at frame N of a replay, hand control of port X to a real controller with t
         and bounce screen shakes. Matches Dolphin to the pixel through FD's 3296 KO (every frame 3286–3320) and at the FD,
         DL, PS and FoD reference frames. Still open: character moves' shakes (Jigglypuff's Rollout bounce, Yoshi's down-B,
         Pikachu's down-B, Bowser), the stage's looping quake, items with a camera box (Poké Ball Pokémon)._
+        _Part 5: the stage's looping quake (Pokémon Stadium while its fields change), the big screen's camera subject
+        during a transformation announcement, hit quakes by hitstun (flying hits, hits while lying down, ground bounces,
+        shield breaks), quakes ordered by strength as the game runs them. Still open: character moves' shakes._
   - [ ] Stage backgrounds: FD's galaxy and grid backgrounds are dark in ours; Battlefield's background is a bright swirl where the game
         is dark. What decides FD's galaxy → grid switch (around frames 1900–2100 in some replays, not in others) is unknown.
         _Part 2: FD's galaxy shows (its joints are flagged hidden and shown by their animation's visibility tracks, which we
@@ -962,7 +966,9 @@ Goal: at frame N of a replay, hand control of port X to a real controller with t
         layers add up: unexplained); the phase switches (FD's grid, Battlefield's warp, grid tunnel and sunset) need the
         stage's timing._
   - [ ] FoD leaves; FoD's pond (the game uses a reflection; a flat colour would be invented); Pokémon Stadium's big screen (what it shows
-        when is unknown; its layers and `OV*` images are in the file). Rock field (`GrPs4.dat`) is by elimination only: check it once a
+        when is unknown; its layers and `OV*` images are in the file). _Part 5 (decompilation, `grpstadium.c`): the screen
+        shows the coming type's picture for the 601 frames of a transformation announcement and is black otherwise (the
+        game's other pictures are random and its text isn't drawn), one layer at a time: no more flicker._ Rock field (`GrPs4.dat`) is by elimination only: check it once a
         replay with a rock transformation is at hand.
   - [ ] Particle effects: hit sparks, dust, landing/dash smoke, launch smoke, shield hit and shield break, the port-coloured KO column
         and star after the blast explosion. HSDLib (MIT) has a portable particle system (`ParticleSystem.cs`, `ParticleGenerator.cs`,
@@ -973,6 +979,14 @@ Goal: at frame N of a replay, hand control of port X to a real controller with t
         hexagon) and the Firebird fire trail, keyed by animation name (`effects/states.rs`). Still open: element hit sparks (fire,
         electric), shield hits and breaks, launch smoke, the landing smoke ring, the KO column and star, the Firebird charge and
         the flame around the fighter, other characters' recoveries, Illusion/Phantasm afterimages._
+        _Part 5 (decompilation): every effect id the scripts start goes through a port of the game's dispatch
+        (`effects/dispatch.rs`): model or generator, placed at the script's point or on the joint following it, turned and
+        sized as the game does; effect models start the particles their animations name (the landing's smoke ring shows);
+        launch smoke timed as the game (`effects/launch.rs`). Still open: element hit effects (the fire and sparks of fire
+        and electric hits: the replay doesn't record the element, the attacker's script hitboxes do), shield hits and
+        breaks, the KO column and star, footstep dust (it depends on the floor's material), the floor's slope under turned
+        effects (taken as flat), and the move effects the fighters' code starts (Firebird, shine, …) still matched by eye
+        in `effects/states.rs`: port them from each fighter's special-move code._
   - [ ] Items: item 0x38 is unidentified (6 frames under the stage in `lras-fod-fox-puff-v3.19.0.slp` from frame 1092); ~~items are drawn
         after see-through shields (draw order)~~ _fixed: shields are drawn after the items now._
   - [x] Replay reading: `stadiumTransformations.slp` (slippi-js test replay, v3.17) fails with "failed to fill whole buffer"; a v0.1.0
@@ -2579,6 +2593,28 @@ _(Append here: gotchas, deviations from the plan, things the next agent must kno
     more of the scene around it. Compare with `crop=<4:3 part of the 3D rect>` against Dolphin's 640×480 dumps.
   - Removed: `camera::{StageView, FollowTuning, follow_smooth, Camera::following}` and `StageFile::camera_view`;
     `Camera::looking(eye, target, fov, scene)` builds the view; `Camera::framing`/`follow` stay for the dev examples.
+- **2026-12-13 · 6.7 part 5** — branch `step/6.7-3d-part5`: logic from the decompilation (owner's decision of
+  2026-12-13, see the decision log).
+  - Reference frames: `dolphin_ref.sh`'s numbering is one frame early against ours: our frame f matches its image
+    labelled f−1 (checked on Pokémon Stadium and on FD's KO, camera exact at every frame).
+  - Pokémon Stadium's big screen (`stadium.rs`, `stage_scene.rs`): display joints 2–9 sit on top of each other; joint 2
+    is the run-time layer (drawn black). The announcement picture by type is 5→6, 3→3, 4→4, 9→9, 6→7, for 601 frames
+    from stage event 3. The stage requests the looping quake while its state is 4 or 5 (the frame after event 4
+    through event 6); during the announcement a camera subject at (0, 30) with box −25/25/10/−10 is on.
+  - Quakes (`gamecam.rs`, `follow.rs`): kinds run in the order Loop < Small < Medium < Large and the last one run wins;
+    a loop request keeps it going for 10 frames. Hits: entering a flying hit (87–91) airborne, or a hit while lying
+    (185/193), shakes by hitstun (`misc`): ≥ 70 large, ≥ 50 medium, else small; ground bounces (183/191) and shield
+    breaks (207/208) large.
+  - Script effects (`effects/dispatch.rs`, app `effects.rs`): the ids are those `ftCo_8009F834` handles; an id names
+    `file * 1000 + index` of the game's effect file list (`efAsync_DatEntries`; each fighter's own file is read).
+    `Effect_SetFacingDir` turns a model a quarter turn about y (not a mirror); generators turned by facing flip their
+    textures when facing left. Script bone 0 is `TopN` (`fp->parts[0]`); common bone ids go through `PlCo.dat`'s part
+    table. The sound-effect command's id is its low 16 bits. Effect models start generators from their joints'
+    particle tracks (type 0x28, `Key` keys: value bits = id << 6 | bank); `Key` keys are followed by a wait like the
+    others (the decoder used to skip it). An attached generator follows its joint's position and takes its turn.
+  - Launch smoke (`effects/launch.rs`): `PlCo.dat` common data +0x568 (speeds 4, 6, 7, 8, 10; countdowns 4, 3, 2, 1);
+    the knockback velocity comes from the replay (Slippi ≥ 3.5). Grounded flying hits use the replay's knockback too
+    (the game uses its ground knockback speed, which the replay doesn't have).
 - **2026-12-11 · I.1 (timeline issues)** — `viewer::events::EventLayout` replaces the `combined` bool. By-player rows are
   built in `TabEvents::tracks` from the `stocks.p*` tracks passed in; `viewer::tab::shown_rows` then hides those stock
   rows and orders player rows → markers → other event rows. Rows sort ranges before points so a point marker isn't

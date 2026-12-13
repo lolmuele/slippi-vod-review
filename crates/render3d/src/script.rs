@@ -216,7 +216,8 @@ impl Run<'_, '_> {
                 offset: Vec3::new(f(8).ok()?, f(10).ok()?, f(12).ok()?),
                 range: Vec3::new(f(14).ok()?, f(16).ok()?, f(18).ok()?),
             },
-            55 => Event::SoundGfx { id: w & 0x03ff_ffff },
+            // the id is the word's low 16 bits (the game's `unk_fx_0.gfx_id`)
+            55 => Event::SoundGfx { id: w & 0xffff },
             54 => Event::Footstep {
                 flags: w & 0x03ff_ffff,
             },
