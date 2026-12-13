@@ -93,7 +93,7 @@ pub struct ViewerTab {
 }
 
 /// What the event tracks depend on: the shown types, the layout, the events, the lead-in.
-type EventTracksKey = (Vec<String>, bool, usize, Frame);
+type EventTracksKey = (Vec<String>, events::EventLayout, usize, Frame);
 
 /// How long the note for `V` without a render stays up, and what it says.
 const NO_VIDEO_NOTE: std::time::Duration = std::time::Duration::from_millis(2500);
@@ -175,6 +175,11 @@ impl ViewerTab {
     /// Stable egui id of this tab (unique even for two tabs of the same replay).
     pub fn id(&self) -> Id {
         self.id
+    }
+
+    /// What's wrong with the replay, once it's loaded and turned out damaged.
+    pub fn damage(&self) -> Option<&str> {
+        self.source.loaded().and_then(|l| l.damage.as_deref())
     }
 
     pub fn path(&self) -> &Path {
@@ -309,7 +314,7 @@ impl ViewerTab {
         let lead_in = self.event_prefs.thresholds.event_lead_in_frames;
         let key = (
             self.events.enabled(&self.event_prefs),
-            self.events.combined,
+            self.events.layout,
             self.events
                 .events()
                 .map_or(0, |e| std::sync::Arc::as_ptr(e) as usize),
@@ -317,8 +322,14 @@ impl ViewerTab {
         );
         if self.event_tracks_key.as_ref() != Some(&key) {
             self.tracks.retain(|t| !events::is_event_track(&t.id));
+            let stocks: Vec<Track> = self
+                .tracks
+                .iter()
+                .filter(|t| t.id.starts_with(STOCK_TRACK_PREFIX))
+                .cloned()
+                .collect();
             self.tracks
-                .extend(self.events.tracks(&self.event_prefs, lead_in, first));
+                .extend(self.events.tracks(&self.event_prefs, lead_in, first, &stocks));
             self.event_tracks_key = Some(key);
         }
     }
@@ -539,6 +550,8 @@ impl ViewerTab {
             presenting: self.presenting(),
         });
         egui::Panel::bottom(self.id.with("controls")).show(ui, |ui| {
+            // The panel's own width: anything wider would run on under the side panel.
+            let width = ui.available_width();
             ui.add_space(2.0);
             if let Some(d) = self.source.loaded().and_then(|l| l.damage.as_deref()) {
                 ui.colored_label(
@@ -559,12 +572,16 @@ impl ViewerTab {
                 let markers_only = |t: &&Track| t.id == markers::TRACK_ID;
                 self.tracks.iter().filter(markers_only).cloned().collect()
             } else {
-                std::borrow::Cow::Borrowed(&self.tracks)
+                shown_rows(&self.tracks, self.events.layout)
             };
-            for a in self
-                .timeline
-                .show(ui, timeline_id, playhead.as_ref(), &shown_tracks)
-            {
+            let timeline_actions = ui
+                .scope(|ui| {
+                    ui.set_max_width(width);
+                    self.timeline
+                        .show(ui, timeline_id, playhead.as_ref(), &shown_tracks)
+                })
+                .inner;
+            for a in timeline_actions {
                 match a {
                     TimelineAction::Seek(f) => actions.push(TransportAction::Seek(f)),
                     TimelineAction::ItemDoubleClicked { track, index } if track == markers::TRACK_ID => {
@@ -910,6 +927,26 @@ impl ViewerTab {
     }
 }
 
+/// Ids of the stock-loss rows (2.5) start with this (`stocks.p1`).
+const STOCK_TRACK_PREFIX: &str = "stocks.p";
+
+/// The rows the timeline shows. By player (I.1), each player's event row takes the place of
+/// their stock row and comes first; the markers row follows, then events of no player.
+fn shown_rows(tracks: &[Track], layout: events::EventLayout) -> std::borrow::Cow<'_, [Track]> {
+    let is_player_row = |t: &Track| t.id.starts_with("events.p") && events::is_event_track(&t.id);
+    if layout != events::EventLayout::ByPlayer || !tracks.iter().any(is_player_row) {
+        return std::borrow::Cow::Borrowed(tracks);
+    }
+    let players = tracks.iter().filter(|t| is_player_row(t));
+    let others = tracks
+        .iter()
+        .filter(|t| !t.id.starts_with(STOCK_TRACK_PREFIX) && !events::is_event_track(&t.id));
+    let rest = tracks
+        .iter()
+        .filter(|t| events::is_event_track(&t.id) && !is_player_row(t));
+    players.chain(others).chain(rest).cloned().collect()
+}
+
 fn file_name(path: &Path) -> String {
     path.file_name()
         .map(|f| f.to_string_lossy().into_owned())
@@ -1189,6 +1226,8 @@ mod tests {
         fullscreen: bool,
         /// egui's input time (it detects double clicks by it, not by the wall clock).
         time: f64,
+        /// The window's size.
+        size: egui::Vec2,
     }
 
     impl Harness {
@@ -1201,6 +1240,7 @@ mod tests {
                 commands: Vec::new(),
                 fullscreen: false,
                 time: 0.0,
+                size: vec2(1280.0, 800.0),
             };
             let start = Instant::now();
             // Loaded, and the events found (they add timeline rows), so the layout is final.
@@ -1225,7 +1265,7 @@ mod tests {
             self.time += 1.0 / 60.0;
             let mut raw = RawInput {
                 time: Some(self.time),
-                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1280.0, 800.0))),
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, self.size)),
                 events,
                 ..Default::default()
             };
@@ -1502,6 +1542,81 @@ mod tests {
     }
 
     #[test]
+    fn by_player_rows_replace_the_stock_rows_and_come_first() {
+        let t = |id: &str| Track::new(id, id);
+        let tracks = vec![
+            t("stocks.p1"),
+            t("stocks.p2"),
+            t(markers::TRACK_ID),
+            t("events.p1"),
+            t("events.p2"),
+            t("events"),
+        ];
+        let ids = |l| {
+            shown_rows(&tracks, l)
+                .iter()
+                .map(|t| t.id.clone())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            ids(events::EventLayout::ByPlayer),
+            ["events.p1", "events.p2", markers::TRACK_ID, "events"]
+        );
+        // Other layouts (and by player before the events arrive) show the rows as they are.
+        assert_eq!(ids(events::EventLayout::ByType).len(), 6);
+        let no_events = &tracks[..3];
+        assert_eq!(shown_rows(no_events, events::EventLayout::ByPlayer).len(), 3);
+    }
+
+    #[test]
+    fn a_narrow_window_keeps_the_whole_timeline_and_the_buttons_apart() {
+        use TransportAction::*;
+        let mut h = Harness::new(fixture("ko-fd-puff-falcon-v3.20.slp"));
+        for width in [1280.0, 800.0, 700.0] {
+            h.size = vec2(width, 500.0);
+            for _ in 0..10 {
+                h.frame(Vec::new());
+            }
+            // The view ends where the side panel starts.
+            let side = h.ctx.read_response(h.tab.id.with("viewport")).expect("view").rect;
+            let scrub = h
+                .ctx
+                .read_response(h.tab.id.with("timeline").with("scrub"))
+                .expect("timeline")
+                .rect;
+            assert!(
+                scrub.right() <= side.right(),
+                "{width}: timeline {scrub:?} under the side panel {side:?}"
+            );
+            let buttons: Vec<_> = [
+                SkipBack,
+                StepBack,
+                TogglePlay,
+                StepForward,
+                SkipForward,
+                ToggleSidePanel,
+                TogglePresentation,
+                ToggleDrawMode,
+                ToggleFullscreen,
+            ]
+            .map(|a| {
+                let r = h
+                    .ctx
+                    .read_response(transport::button_id(h.tab.id, a))
+                    .expect("button");
+                (a, r.rect)
+            })
+            .to_vec();
+            for (i, (a, ra)) in buttons.iter().enumerate() {
+                assert!(ra.right() <= side.right(), "{width}: {a:?} under the side panel");
+                for (b, rb) in &buttons[i + 1..] {
+                    assert!(!ra.intersects(*rb), "{width}: {a:?} {ra:?} overlaps {b:?} {rb:?}");
+                }
+            }
+        }
+    }
+
+    #[test]
     fn timeline_shows_stock_losses_and_seeks() {
         let mut h = Harness::new(fixture("ko-ps-roy-puff-v3.19.1.slp"));
         let ids: Vec<_> = h.tab.tracks.iter().map(|t| t.id.as_str()).take(3).collect();
@@ -1582,7 +1697,7 @@ mod tests {
         h.frame(Vec::new());
         assert!(!ids(&h).contains(&"events.edgeguard".to_string()));
         assert!(ids(&h).contains(&"events.trade".to_string()));
-        h.tab.events.combined = true;
+        h.tab.events.layout = events::EventLayout::Combined;
         h.frame(Vec::new());
         assert_eq!(ids(&h), ["events"]);
         let state = h.tab.state();

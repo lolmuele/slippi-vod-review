@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=Slippi VOD Review
+GenericName=Replay review
+Comment=Review Slippi (Super Smash Bros. Melee) replays: browse, play, draw, take notes
+Exec=slippi-vod-review
+Icon=slippi-vod-review
+Terminal=false
+Categories=Game;Video;
+Keywords=slippi;melee;replay;vod;
+StartupWMClass=slippi-vod-review

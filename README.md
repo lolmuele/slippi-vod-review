@@ -8,6 +8,24 @@ sessions, and take over a player's position to show the options they had.
 **Status:** early development. See [plan.md](plan.md) for the step-by-step implementation plan, and
 [AGENTS.md](AGENTS.md) for how contributors (human or AI) pick up work.
 
+## Installing
+
+Packages are built by the `Package` workflow (`.github/workflows/package.yml`; download them from a
+run's artifacts until releases exist):
+
+- **Linux:** `slippi-vod-review-<version>-x86_64.AppImage`. Make it executable and run it
+  (`chmod +x slippi-vod-review-*.AppImage && ./slippi-vod-review-*.AppImage`). It needs glibc 2.36 or
+  newer (Debian 12, Ubuntu 23.04, Fedora 37 or later) and FUSE 3, which current desktops have;
+  **`libfuse2` is not needed**. Without FUSE (some containers, minimal installs) run it with
+  `--appimage-extract-and-run`, or `--appimage-extract` once and run `squashfs-root/AppRun`.
+  libmpv and an ffmpeg are inside. A system `ffmpeg` on `PATH` is used first for HQ renders.
+  OpenGL, X11/Wayland, audio and font libraries come from the system.
+- **Windows 10/11 (x64):** `slippi-vod-review-<version>-windows-x64-setup.exe`. It installs for the
+  current user by default (no administrator prompt) and adds a Start menu entry; libmpv and ffmpeg
+  are included. Windows may warn that the installer is unsigned ("More info" → "Run anyway").
+
+How the packages are made: [packaging/README.md](packaging/README.md).
+
 ## Building
 
 Rust (the version in `rust-toolchain.toml`) and libmpv are needed:

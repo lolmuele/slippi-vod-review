@@ -285,3 +285,45 @@ fn changing_folders_resets_the_library() {
     assert_eq!(ix.until_idle(), (0, 0));
     ix.stop();
 }
+
+#[test]
+fn a_replay_damaged_mid_file_is_corrected_when_read_whole() {
+    let t = tempfile::tempdir().unwrap();
+    let replays = t.path().join("Slippi");
+    std::fs::create_dir_all(&replays).unwrap();
+    let name = "broken-peppi-panic.slp";
+    let path = replays.join(name);
+    std::fs::copy(fixtures().join(name), &path).unwrap();
+    let cache = t.path().join("library.sqlite3");
+    let dirs = vec![ReplayDir {
+        path: replays.clone(),
+        recursive: true,
+    }];
+    let mut ix = Running::start(&cache);
+    ix.commands.send(IndexCommand::SetDirs(dirs.clone())).unwrap();
+    assert_eq!(ix.until_idle(), (0, 1));
+    // The scan reads only the start and end, which look sound.
+    let scanned = ix.library[&path].replay.clone().unwrap();
+    assert_eq!(scanned.damaged, None);
+
+    ix.commands.send(IndexCommand::ReadWhole(path.clone())).unwrap();
+    ix.until("the corrected entry", |lib| {
+        lib[&path].replay.as_ref().is_ok_and(|r| r.damaged.is_some())
+    });
+    let whole = ix.library[&path].replay.clone().unwrap();
+    assert_eq!(whole.damaged, Some(svr_core::types::DamageKind::Corrupt));
+    assert!(whole.last_frame < scanned.last_frame, "{whole:?}");
+    // Files outside the library are left alone.
+    ix.commands
+        .send(IndexCommand::ReadWhole(fixtures().join(name)))
+        .unwrap();
+    ix.stop();
+
+    // The correction is kept in the cache.
+    let mut ix = Running::start(&cache);
+    ix.commands.send(IndexCommand::SetDirs(dirs)).unwrap();
+    assert_eq!(ix.until_idle(), (1, 0));
+    assert_eq!(ix.library[&path].replay.as_ref().unwrap().damaged, whole.damaged);
+    assert_eq!(ix.library.len(), 1);
+    ix.stop();
+}

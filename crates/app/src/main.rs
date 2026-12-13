@@ -16,6 +16,9 @@
 
 // Unsafe code is only allowed in the libmpv glue module (viewer::sources::video::mpv_gl).
 #![deny(unsafe_code)]
+// No console window behind the app in release builds on Windows (8.1). Output still reaches a
+// parent that redirects it (the packaging test does).
+#![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
 mod app;
 mod library;
@@ -27,6 +30,7 @@ use app::dolphin::{DolphinAction, DolphinWindow};
 use app::file_drop::{DropAction, FileDrop};
 use app::keybinds::{self, CommandId, KeyContext, Keymap, ShortcutsWindow};
 use app::render::Renders;
+use app::setup::{SetupAction, SetupWindow};
 use app::tabs::OpenTabs;
 use eframe::egui;
 use library::Library;
@@ -196,15 +200,40 @@ struct SvrApp {
     file_drop: FileDrop,
     /// HQ renders (6.2).
     renders: Renders,
+    /// The first-run setup window (8.2).
+    setup: SetupWindow,
+    /// Replays the indexer was asked to read whole (opened, found damaged, listed as sound).
+    read_whole_asked: std::collections::HashSet<PathBuf>,
 }
 
 impl SvrApp {
+    /// The shown replay turned out damaged but the library lists it as sound (the scan reads
+    /// only a replay's start and end): have the indexer read it whole, once.
+    fn correct_damaged_entry(&mut self) {
+        let Some(services) = &self.services else { return };
+        let Some(tab) = self.tabs.active_tab() else { return };
+        if tab.damage().is_none() || self.read_whole_asked.contains(tab.path()) {
+            return;
+        }
+        if self.library.listed_as_sound(tab.path()) {
+            let path = tab.path().to_path_buf();
+            services.send(Command::Index(svr_core::msg::IndexCommand::ReadWhole(
+                path.clone(),
+            )));
+            self.read_whole_asked.insert(path);
+        }
+    }
+
     fn handle_events(&mut self) {
         let Some(services) = &self.services else { return };
         for event in services.poll() {
             match event {
                 Event::Settings(SettingsEvent::Loaded { settings, warnings }) => {
                     self.replay_dirs.on_loaded(&settings);
+                    if self.setup.on_loaded(&settings) {
+                        // The setup window shows the folder list itself.
+                        self.replay_dirs.open = false;
+                    }
                     self.keymap = Keymap::from_overrides(&settings.keybind_overrides);
                     self.settings = Some(settings);
                     if let Some(w) = warnings.into_iter().next() {
@@ -367,8 +396,15 @@ impl SvrApp {
             return; // The callback saves the image and closes the window.
         }
         let viewer = self.tabs.active_tab();
-        if let Some(e) = viewer.and_then(ViewerTab::error) {
+        // A tab's error, else (no tab yet) why the session didn't open.
+        let error = match viewer {
+            Some(v) => v.error().map(str::to_owned),
+            None => self.sessions.error().map(str::to_owned),
+        };
+        if let Some(e) = error {
             eprintln!("screenshot failed: {e}");
+            // Once: the window takes a frame or two to close.
+            self.screenshot = None;
             ctx.send_viewport_cmd(egui::ViewportCommand::Close);
             return;
         }
@@ -399,6 +435,7 @@ impl SvrApp {
             ctx.send_viewport_cmd(egui::ViewportCommand::Screenshot(callback));
         } else if job.started.elapsed() > SMOKE_TIMEOUT {
             eprintln!("screenshot failed: the replay wasn't shown after {SMOKE_TIMEOUT:?}");
+            self.screenshot = None;
             ctx.send_viewport_cmd(egui::ViewportCommand::Close);
         }
         ctx.request_repaint();
@@ -609,9 +646,35 @@ impl eframe::App for SvrApp {
         }
         // After the keys and the tab bar, which can switch tabs: hidden tabs pause.
         self.tabs.update();
+        self.correct_damaged_entry();
         let in_viewer = self.tabs.viewer_shown();
         // The app's windows wait while only the viewer is shown.
         if chrome && let Some(settings) = &self.settings {
+            let actions = self.setup.show(
+                ui.ctx(),
+                settings,
+                &mut self.replay_dirs,
+                self.dolphin.status(),
+                &self.library,
+                &self.keymap,
+            );
+            for action in actions {
+                match action {
+                    SetupAction::Settings(c) => {
+                        if let Some(services) = &self.services {
+                            services.send(Command::Settings(c));
+                        }
+                    }
+                    SetupAction::Dolphin(c) => {
+                        if let Some(services) = &self.services {
+                            services.send(Command::Dolphin(c));
+                        }
+                    }
+                    SetupAction::OpenDolphinWindow => self.dolphin.open = true,
+                    SetupAction::OpenShortcuts => self.shortcuts.open = true,
+                    SetupAction::OpenReplay(path) => self.tabs.open(ui.ctx(), path, None),
+                }
+            }
             for command in self.replay_dirs.show(ui.ctx(), settings) {
                 if let Some(services) = &self.services {
                     services.send(Command::Settings(command));
@@ -771,6 +834,9 @@ fn main() -> std::process::ExitCode {
         ok: screenshot_ok.clone(),
     });
     let wants_screenshot = screenshot.is_some();
+    // Started for one job: no first-run setup window this time (8.2).
+    let skip_setup =
+        !args.replays.is_empty() || args.session.is_some() || args.video.is_some() || args.smoke_test;
 
     let hq_video = match &args.hq_video {
         Some(path) => match read_render_info(path) {
@@ -875,6 +941,8 @@ fn main() -> std::process::ExitCode {
                 dolphin: DolphinWindow::default(),
                 file_drop: FileDrop::default(),
                 renders: Renders::default(),
+                setup: SetupWindow::skipped(skip_setup),
+                read_whole_asked: Default::default(),
             }))
         }),
     );

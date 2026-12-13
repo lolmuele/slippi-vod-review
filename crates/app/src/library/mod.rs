@@ -77,6 +77,14 @@ impl Library {
         }
     }
 
+    /// Whether a replay found damaged when opened is listed as sound: its scan read only the
+    /// start and end. The app then asks the indexer to read it whole
+    /// ([`IndexCommand::ReadWhole`](svr_core::msg::IndexCommand::ReadWhole)).
+    pub fn listed_as_sound(&self, path: &Path) -> bool {
+        self.get(path)
+            .is_some_and(|r| r.entry.replay.as_ref().is_ok_and(|s| s.damaged.is_none()))
+    }
+
     /// Apply an event. Returns a warning to show, if the event is one.
     pub fn apply(&mut self, event: IndexEvent) -> Option<String> {
         match event {
@@ -149,6 +157,24 @@ mod tests {
                 Err("unreadable".into())
             },
         }
+    }
+
+    #[test]
+    fn only_sound_looking_entries_are_read_whole() {
+        let mut lib = Library::new(jiff::tz::TimeZone::UTC, None);
+        let mut sound = entry("/sound.slp", true);
+        if let Ok(s) = &mut sound.replay {
+            s.damaged = None;
+        }
+        lib.apply(IndexEvent::Reset(vec![
+            sound,
+            entry("/flagged.slp", true),
+            entry("/unreadable.slp", false),
+        ]));
+        assert!(lib.listed_as_sound(Path::new("/sound.slp")));
+        assert!(!lib.listed_as_sound(Path::new("/flagged.slp")));
+        assert!(!lib.listed_as_sound(Path::new("/unreadable.slp")));
+        assert!(!lib.listed_as_sound(Path::new("/not-in-the-library.slp")));
     }
 
     #[test]

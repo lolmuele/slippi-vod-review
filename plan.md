@@ -82,12 +82,12 @@ It is written so that independent agents can each pick up one step, finish it, a
 | 6.4 | Source switching (2D ⇄ video) | 6.3 | done |
 | 6.5 | HQ 3D render backend (melee-3d-viewer in a headless browser → video) | R2, 6.2 | todo |
 | 6.6 | Live 3D view (Rust port of melee-3d-viewer's renderer) | R2, 2.3 | done (first version; open work in 6.7) |
-| 6.7 | 3D view polish and missing pieces (follow-ups to 6.6) | 6.6 | in progress (parts 1–2 merged: replay reading, shield draw order, status tints, stage backgrounds; part 3: particles, hit sparks, dust, sword trails, Fox/Falco shine and Firebird, game-like follow camera; open items listed in the step) |
+| 6.7 | 3D view polish and missing pieces (follow-ups to 6.6) | 6.6 | in progress (parts 1–2 merged: replay reading, shield draw order, status tints, stage backgrounds; part 3: particles, hit sparks, dust, sword trails, Fox/Falco shine and Firebird, game-like follow camera; part 4: the game's camera ported from the decompilation; open items listed in the step) |
 | 7.1 | Take-over stage A (simplest working approach from R3) | R3, 6.1 | todo |
 | 7.2 | Take-over UX in the viewer | 7.1, 2.3 | todo |
 | 7.3 | Take-over stage B: patched playback Dolphin (optional) | 7.2 | todo |
-| 8.1 | Packaging: Linux AppImage + Windows installer | 0.1 | todo |
-| 8.2 | Release workflow + first-run setup wizard | 8.1, 6.1 | todo |
+| 8.1 | Packaging: Linux AppImage + Windows installer | 0.1 | done (X11 + Mesa tested in CI; Wayland and NVIDIA untested) |
+| 8.2 | Release workflow + first-run setup wizard | 8.1, 6.1 | done (publishing runs on the first `v*` tag; dry run tested) |
 | R4  | Research: mistake taxonomy, signals and labelled ground truth (execution vs decision) ([report](docs/research/R4-mistakes.md)) | 5.1 | in progress (report and labelling sheet done; waiting for the owner's labels) |
 | 9.1 | Execution checks (L-cancel, tech, wavedash, ledgedash timing …) | 5.1 | done |
 | 9.2 | Why was this punished? (execution / decision / outplayed) | R4, 9.1, 9.3, 9.4 (soft) | todo |
@@ -97,7 +97,7 @@ It is written so that independent agents can each pick up one step, finish it, a
 | 9.6 | Punish quality and DI | 5.1, 9.3 (soft) | done |
 | 9.7 | Analysis tracks in the viewer + coach confirm/override | 9.2, 5.2, 5.3 | todo |
 | 9.8 | Student report across replays | 9.2, 9.4, 9.6 | todo |
-| I.1 | Fix the issues the owner recorded in `issues.txt` (the last step) | every step above | todo |
+| I.1 | Fix the issues the owner recorded in `issues.txt` (the last step) | every step above | done (until the owner adds new issues) |
 | F.x | Future work (see §11) | — | later |
 
 **Parallel lanes once 0.x is done** (each lane can have its own agent):
@@ -251,6 +251,13 @@ but they aren't tested), live spectating of games in progress.
 | 2026-12-11 | 9.6 **DI is read from the replay's own knockback velocity** (peppi's post-frame `knockback_x/y`, v3.5+) and the stick on the last hitlag frame (`hitlag`, v3.8+); the launch without DI is solved from Melee's rule (up to 18° times the stick's part perpendicular to the base launch) | No per-move angle table is needed (9.3 has none yet): the estimate matches the moves' known angles within 2° on the fixtures (Falcon's down throw 65°, up-air 130°, dair 270°), and no-DI hits come out exactly at them |
 | 2026-12-11 | R4 **frame data (9.3) is read from the user's own ISO at runtime** with `svr-render3d`'s existing readers (move scripts in `PlXx.dat`: hitbox, IASA and auto-cancel commands; animation length; landing lag from the common attributes), kept in memory or the user's cache, never committed; tests compare it with a small committed extract of libmelee's LGPL `framedata.csv` and slippi-js's landing lags, the ISO part only when `SVR_MELEE_ISO` is set | The only source with damage, angle, knockback and shield damage for every move (9.2, 9.6 need them); exactly the game the replays come from; no licence question. libmelee lacks damage, landing lag and auto-cancel, pfirsich's extractor has no licence, and the frame data sites' licences couldn't be checked |
 | 2026-12-11 | 9.6 **"could have saved the stock" uses a knockback-only model** (decay 0.051 units/frame², no gravity, the stage's blast zones): plausible when the held launch ends past a blast zone and the best DI angle wouldn't | A real trajectory needs per-character gravity and fall speed (9.3). The model is conservative for upward kills (no gravity: it overestimates how far they go), so it flags only clear cases |
+| 2026-12-11 | 8.1 **The AppImage is built in a `debian:12` container**, not on `ubuntu-22.04` | Ubuntu 22.04's libmpv is 0.34 (client API 1) and the `libmpv2` crate needs API 2, so a 22.04 build would need libmpv from source. Debian 12 (glibc 2.36, mpv 0.35) is the oldest base with a usable libmpv; the AppImage then runs on Debian 12, Ubuntu 23.04+, Fedora 37+ |
+| 2026-12-11 | 8.1 **AppImage: libstdc++/libgcc_s, libdrm and libgbm come from the host; libjack and libxkbcommon(-x11) are bundled although linuxdeploy excludes or can't see them; ffmpeg sits in `usr/libexec` at the end of `PATH`; no `LD_LIBRARY_PATH`** | The host's GPU driver loads into the process and needs its own (newer) copies of the first group. libmpv links libjack (many desktops lack it; JACK is never used), and winit `dlopen`s xkbcommon-x11 (missing on minimal installs). A system ffmpeg should win (plan), and Dolphin/ffmpeg launched by the app must keep the host's libraries |
+| 2026-12-11 | 8.1 **Windows: an Inno Setup installer that installs per user by default** (`PrivilegesRequired=lowest`, all users on request), with libmpv-2.dll and Gyan's ffmpeg essentials build next to the exe | No admin prompt for coaches on a school or work PC; ffmpeg next to the exe is where 6.2's lookup looks first; Inno Setup is on the GitHub runners |
+| 2026-12-11 | 8.2 **Releases come from the `Package` workflow on a `v*` tag** that must equal Cargo.toml's version (a `-` suffix = pre-release of that version), after the packages passed their install tests; notes generated from merged PRs; `SHA256SUMS.txt` attached | One workflow builds, tests and publishes the same files; no separate release build that could differ. A PR touching packaging runs the job as a dry run (all but publishing) |
+| 2026-12-11 | 8.2 **The first-run setup is one window, not a paged wizard**, shown until finished or closed (`Settings::setup_done`, so existing installs see it once): the replay folder list (reused from 1.1), Dolphin/ISO status (6.1, optional: warnings, not errors), the essential keys, then "Open the newest replay" | Everything needed fits on one screen; each part stays reachable from the top bar; started with `--replay`/`--session`/`--video`/`--smoke-test` it isn't shown (tests and dev screenshots) |
+| 2026-12-11 | 3D **the game's camera is ported from the Melee decompilation** (`doldecomp/melee` `src/melee/cm/camera.c` and the fighter/stage code that feeds it): our own Rust written from it, with its tuning constants restated in our code; the per-stage and per-fighter values are read from the user's files at run time. Supersedes the "camera is our own" and the fitted-by-eye follow-camera rows. The rest of the 3D view keeps the no-decompilation rule | Owner's decision (2026-12-11): the camera should be exactly like the game's, and the decompilation may be used for camera behaviour. No decompilation code is copied, no game data is committed |
+| 2026-12-11 | Timeline event rows have three layouts (**By type** / **One row** / **By player**), chosen in the Events panel and saved per tab (`combined_events` + new `events_by_player`). By player puts each player's stock losses and every shown event they started (actor, else target) on that player's row, replacing the `stocks.pN` rows; events with no player go to an "Other events" row. Middle-drag pans the zoomed timeline; only the left button seeks or drags items | Owner's issues in `issues.txt`. Reusing the stock rows' ids/labels keeps the player colours; the two saved flags stay readable by older builds |
 
 ---
 
@@ -914,7 +921,7 @@ Goal: at frame N of a replay, hand control of port X to a real controller with t
   the replay-reading bug below).
 - **Read first:** step 6.6, its decision-log rows and the "6.6 …" implementer notes at the bottom (each lists its own open items in
   more detail). Same rules as 6.6: no game data in the repo, never the Melee decompilation or tables generated from it, never TM-CE
-  source. Game behaviour must match the real game exactly; colours must be close to it. Check every change against the playback
+  source (one exception, the owner's 2026-12-11 decision: the camera may be ported from the decompilation). Game behaviour must match the real game exactly; colours must be close to it. Check every change against the playback
   Dolphin showing the same replay frame (frame-dump the replay and compare; keep reference images local, never commit them).
 - **Quick start for the next agent:**
   - Game files: set `SVR_MELEE_ISO` to an NTSC 1.02 Melee ISO (empty counts as unset; tests that need it skip without it). The app
@@ -938,13 +945,14 @@ Goal: at frame N of a replay, hand control of port X to a real controller with t
         _Done (fitted to frame dumps): no tint for dodges, ledge, throws, Rest or hits; white in `EntryStart`/`EntryEnd`; a white pulse
         every 11 frames for the 120 invulnerable frames after a respawn. Still open: the smash-charge flash, element hit flashes
         (electric, fire; the replay doesn't record the element), the pulse pausing during hitlag._
-  - [ ] Camera: during a KO ours zooms into the blast zone while the game stays wide on the stage; FoD's angle differs. The game's
-        camera code isn't ported (melee-3d-viewer's `camera.ts` is excluded); fit the behaviour by observation.
-        _Part 3: a follow camera fitted by eye to Dolphin (FD, PS, DL): it reads each stage's FOV, sideways turn, framing margin
-        and smoothness from the stage file (HSDLib's `SBM_GroundParam`), turns toward the middle like the game, zooms out fast and
-        in slowly, and ignores fighters more than 20 units past the camera limits (KO flights). Still open: the game zooms out
-        further for fast-moving fighters (DL 3000); the stage's vertical turn (`vrot`) is unused (applied per unit it tilts DL
-        far too much)._
+  - [x] Camera: during a KO ours zooms into the blast zone while the game stays wide on the stage; FoD's angle differs. The game's
+        camera code isn't ported (melee-3d-viewer's `camera.ts` is excluded); fit the behaviour by observation. _(Owner, 2026-12-11:
+        port it from the decompilation instead, exactly like the game; see the decision log.)_
+        _Part 4: the game's match camera ported from the decompilation (`svr_render3d::gamecam`, run by
+        `threed/follow.rs`): fighters' camera boxes, framing, turn, smoothing, the view kept inside the camera limits, KO
+        and bounce screen shakes. Matches Dolphin to the pixel through FD's 3296 KO (every frame 3286–3320) and at the FD,
+        DL, PS and FoD reference frames. Still open: character moves' shakes (Jigglypuff's Rollout bounce, Yoshi's down-B,
+        Pikachu's down-B, Bowser), the stage's looping quake, items with a camera box (Poké Ball Pokémon)._
   - [ ] Stage backgrounds: FD's galaxy and grid backgrounds are dark in ours; Battlefield's background is a bright swirl where the game
         is dark. What decides FD's galaxy → grid switch (around frames 1900–2100 in some replays, not in others) is unknown.
         _Part 2: FD's galaxy shows (its joints are flagged hidden and shown by their animation's visibility tracks, which we
@@ -1028,31 +1036,37 @@ Goal: at frame N of a replay, hand control of port X to a real controller with t
 ### 8.1 Packaging
 - **Touches:** packaging config (`packaging/`), CI
 - **Do:**
-  - [ ] Linux AppImage (and optionally .deb); Windows installer (Inno Setup or `cargo-wix`); app icon.
-  - [ ] Bundle libmpv: on Windows ship `libmpv-2.dll` next to the exe; in the AppImage bundle libmpv
+  - [x] Linux AppImage (and optionally .deb); Windows installer (Inno Setup or `cargo-wix`); app icon.
+  - [x] Bundle libmpv: on Windows ship `libmpv-2.dll` next to the exe; in the AppImage bundle libmpv
         and its ffmpeg libs (`linuxdeploy`), with the `.deb` depending on the distro's `libmpv2`.
         Bundle an `ffmpeg` binary for 6.2 on Windows; on Linux prefer the system one, falling back to a bundled one.
-  - [ ] **Build Linux packages on an older base** (e.g. the `ubuntu-22.04` runner or an older container),
+  - [x] **Build Linux packages on an older base** (e.g. the `ubuntu-22.04` runner or an older container),
         never on the newest Ubuntu. The AppImage only runs on distros whose glibc is at least as new as
         the build machine's. This applies to the Rust binary and to every bundled library.
-  - [ ] **GL/EGL:** don't bundle `libGL`/`libEGL`/GPU driver libraries; they must come from the host
+  - [x] **GL/EGL:** don't bundle `libGL`/`libEGL`/GPU driver libraries; they must come from the host
         (NVIDIA especially). Test on Wayland (Hyprland/KDE) and X11, NVIDIA and Mesa.
-  - [ ] **FUSE dependency:** older AppImage runtimes need `libfuse2`, which newer distros don't install by
+  - [x] **FUSE dependency:** older AppImage runtimes need `libfuse2`, which newer distros don't install by
         default (Ubuntu 24.04 calls the package `libfuse2t64`). Use the static type-2 runtime that doesn't
         need `libfuse2`; otherwise document the package and the `--appimage-extract-and-run` fallback in the README.
-  - [ ] (The AppArmor / `chrome-sandbox` problem that the previous Electron plan had to handle doesn't apply
+  - [x] (The AppArmor / `chrome-sandbox` problem that the previous Electron plan had to handle doesn't apply
         to a native binary.)
-  - [ ] Flatpak is **out of scope** for now: launching the host's Slippi Dolphin needs `flatpak-spawn --host`,
+  - [x] Flatpak is **out of scope** for now: launching the host's Slippi Dolphin needs `flatpak-spawn --host`,
         and watching arbitrary replay folders needs broad filesystem access, both of which work against the sandbox.
         Revisit only if someone asks for it.
+- _Done (see "8.1" in the notes): AppImage built on Debian 12 (not ubuntu-22.04: its libmpv is too old) and an
+  Inno Setup installer; CI installs each on a clean machine (stock Ubuntu 24.04 without libfuse2, a Debian 12
+  container, Windows Server) and plays a video, opens a replay and indexes three. No .deb yet; tested on X11 with
+  Mesa only (Wayland and NVIDIA need a person with that hardware)._
 - **Done when:** installers built in CI start, play a test video and index replays on a clean machine or VM
   for each OS, including a stock Ubuntu 24.04 VM (no `libfuse2`) and one older distro (e.g. Ubuntu 22.04
   or Debian 12).
 
 ### 8.2 Release workflow + first-run setup
 - **Do:**
-  - [ ] Tag `v*` → GitHub Release with both installers.
-  - [ ] First-run wizard: replay directories (auto-suggest), Dolphin + ISO detection (6.1), keybind cheat sheet.
+  - [x] Tag `v*` → GitHub Release with both installers.
+  - [x] First-run wizard: replay directories (auto-suggest), Dolphin + ISO detection (6.1), keybind cheat sheet.
+- _Done (see "8.2" in the notes): the `release` job in `package.yml`, and a "Welcome" window on first start; a fresh
+  install with Slippi Launcher's settings reached a playing replay in 14 s (one click), without them in two._
 - **Done when:** a fresh install reaches a playable replay in under 2 minutes.
 
 ---
@@ -1230,13 +1244,13 @@ text, one entry per `- ` line). This step comes after everything else in the pla
 - **Depends on:** every other step in the status table (not `F.x`).
 - **Touches:** whatever each issue needs, plus `issues.txt` (status marks only).
 - **Do:**
-  - [ ] Take one issue, or a few that share a cause, per branch: `step/I.1-<short-name>`. Claim them like a step
+  - [x] Take one issue, or a few that share a cause, per branch: `step/I.1-<short-name>`. Claim them like a step
         (plan.md §0 step 2): in the first commit add `[taken: step/I.1-<short-name>]` at the end of each issue's first
         line, push, and open a draft PR. An issue another open PR or unmerged branch has taken is not yours.
-  - [ ] Reproduce the issue first (a test, or the real app if it can't be tested). If it can't be reproduced or is
+  - [x] Reproduce the issue first (a test, or the real app if it can't be tested). If it can't be reproduced or is
         unclear, add an indented `? …` question under it for the owner and leave it open.
-  - [ ] Fix it with a test that fails without the fix, wherever the fix is in tested code.
-  - [ ] On merge, change the mark to `[fixed in #<PR>]`. Never reword or delete the owner's text.
+  - [x] Fix it with a test that fails without the fix, wherever the fix is in tested code.
+  - [x] On merge, change the mark to `[fixed in #<PR>]`. Never reword or delete the owner's text.
 - **Status:** this row stays `todo` while `issues.txt` has issues without `[fixed in …]`, and is `done` when none
   are left. New issues put it back to `todo`. Don't set it to `in progress`: the `[taken: …]` marks and draft PRs
   are the claims, so several agents can fix different issues at once.
@@ -2507,3 +2521,90 @@ _(Append here: gotchas, deviations from the plan, things the next agent must kno
     labels by `id`). ~67 more rows need 4–6 more anonymized games from the owner (report §7).
   - Outside Touches (additive, no library code): `crates/analysis/examples/r4_labels.rs`, a section in
     `test/fixtures/README.md`, 9.3's Touches line.
+- **2026-12-11 · 8.1** — Packaging: `packaging/` and `.github/workflows/package.yml` (see `packaging/README.md`).
+  - The `Package` workflow builds `slippi-vod-review-<version>-x86_64.AppImage` in a `debian:12` container and
+    `slippi-vod-review-<version>-windows-x64-setup.exe` (Inno Setup, ~67 MB) as run artifacts, then tests each on
+    a clean machine: stock Ubuntu 24.04 (no libfuse2; runs through FUSE 3), a minimal Debian 12 container
+    (`APPIMAGE_EXTRACT_AND_RUN`), Windows Server (silent per-user install with a clean `PATH`, then uninstall).
+    The tests are: no library missing (`ldd` over the AppImage), `--smoke-test` on a video, a `--replay
+    --screenshot`, and three fixtures indexed from a settings file (rows counted in `library.sqlite3`).
+    It runs on main, `v*` tags, PRs touching `packaging/` or the workflow, and by hand: 8.2 can take its artifacts.
+  - Pinned downloads with SHA-256: linuxdeploy `1-alpha-20251107-1`, appimagetool `1.9.1` (it fetches the static
+    type-2 runtime itself, unpinned), Gyan's ffmpeg `8.0.1` essentials (Windows), Mesa `26.3.1` (Windows test only).
+  - Linux: what is and isn't bundled and why is in `packaging/README.md` and the decision log. Bundled ffmpeg in
+    `usr/libexec` (a system one wins). ~100 MB.
+  - Outside Touches: `crates/app/src/main.rs` (release builds on Windows use the GUI subsystem: no console
+    window), `README.md` (an Installing section).
+  - Not done: a `.deb`; an icon embedded in the Windows exe and a window icon (eframe shows its default; the
+    shortcuts use the `.ico`); code signing; testing on Wayland (Hyprland/KDE) and NVIDIA, which needs real
+    hardware. A local check on Ubuntu 24.04 under Xvfb showed the library, a replay and the indexer working too.
+- **2026-12-11 · 8.2** — Release workflow and first-run setup.
+  - Release: the `release` job in `.github/workflows/package.yml` (how-to in `packaging/README.md`, "Releasing").
+    It has not published anything yet: the first `v*` tag is the owner's call. The PR ran it as a dry run.
+  - First-run setup: `crates/app/src/app/setup.rs` (`SetupWindow`, `newest_playable`, `essential_keys`, tests),
+    wired in `main.rs`; `ReplayDirsWindow::show_inline` draws the folder list inside it; `DolphinWindow::status`
+    is public; the window asks the Dolphin service for its own `Check`. `svr_core::settings::Settings::setup_done`
+    (additive, serde default `false`).
+  - Checked by hand under Xvfb with a fresh home: with Slippi Launcher's settings (folder prefilled) → "Open the
+    newest replay" → the replay plays (14 s from start); without them, `~/Slippi` is offered → Add → Open; after
+    that the window stays closed. (Under Xvfb without a window manager, keys need `xdotool windowfocus` first.)
+  - Not done: Dolphin and ISO can't be set from inside the window (its button opens the Dolphin window).
+- **2026-12-11 · 6.7 part 4** — branch `step/6.7-game-camera`: the game's camera, ported from the decompilation (owner's
+  decision, see the decision log; sources: `doldecomp/melee` `src/melee/cm/camera.c`, `ft/ftcamera.c`, `gr/stage.c`,
+  `gr/ground.c`, `gr/grlib.c`, `lb/lbvector.c`).
+  - `svr_render3d::gamecam::GameCamera::step` is the game's standard-mode update: each fighter's subject (point = position
+    + the box's height; box from `ftData` +0x3C, front × the stage's fixed zoom, eased 0.5 a frame per side), the framed
+    box (× 1.5/1.32/1.16/1 for 1–4 subjects × track ratio, clamped into the camera limits, bottom lowered with distance),
+    the aim (`Camera_80029CF8`), the corners kept inside the limits (`Camera_8002A768`), then the look-at point and eye
+    move a share of the way. The tuning constants are restated in `gamecam::k`; stage values come from `grGroundParam`
+    (`StageFile::game_camera`), the centre from point 148 (without it the game uses its fallback limits ±170/120/−60:
+    Pokémon Stadium's file has none).
+  - The game's polynomial sine (`lbvector_sin`) is used for the corner rays: with the exact sine the view sat 13 px (of
+    480) higher whenever the bottom limit was pushing it (fighters below the stage). Measured with a magenta-edge
+    alignment script against frame-by-frame Dolphin dumps; after the change every frame 3286–3320 lines up at (0, 0).
+  - KO states: 0–3 freeze the subject, 4–10 lift it to the top blast zone, Sleep (11) switches it off, Rebirth (12)
+    respawns it with its point where the platform stops (the first non-Rebirth frame's position). Kirby's up throw
+    freezes both fighters' points. `threed/follow.rs` runs the camera over the 600 frames before the shown one (from
+    the match's first frame when nearer), settling it on the first.
+  - Quakes: `quake_model_set` in the stage file, animations 1–3 (small/medium/large); the root joint's x/y × 10 × a pixel's
+    size at the framed distance, × 1 → 0.6 with distance. Large on the first frame of a blast KO and of a screen KO's hit
+    (states 7/8/10) and again `PlCo.dat` common +0x52C + +0x530 frames later (43); small on a `DownReflect` bounce. A quake
+    asked for on frame N shakes from N+1.
+  - The 3D view shows the game's 4:3 picture as big as the tab allows (projection aspect = viewport × 1.2173/1.3333) and
+    more of the scene around it. Compare with `crop=<4:3 part of the 3D rect>` against Dolphin's 640×480 dumps.
+  - Removed: `camera::{StageView, FollowTuning, follow_smooth, Camera::following}` and `StageFile::camera_view`;
+    `Camera::looking(eye, target, fov, scene)` builds the view; `Camera::framing`/`follow` stay for the dev examples.
+- **2026-12-11 · I.1 (timeline issues)** — `viewer::events::EventLayout` replaces the `combined` bool. By-player rows are
+  built in `TabEvents::tracks` from the `stocks.p*` tracks passed in; `viewer::tab::shown_rows` then hides those stock
+  rows and orders player rows → markers → other event rows. Rows sort ranges before points so a point marker isn't
+  painted under a long punish bar. An event's row is `actor_port`, falling back to `target_port`, so "Stock taken" sits
+  on the taker's row while the stock-loss marks stay on the loser's row, as before. Timeline buttons: left
+  seeks/drags, middle drag pans when zoomed, right does nothing on the timeline itself.
+- **2026-12-11 · 6.1 (fix)** — `LaunchSpec::spawn` retries for up to ~0.5 s while starting fails with "Text file
+  busy" (`ETXTBSY`). The `svr-dolphin` tests that write a fake Dolphin script and then start it failed now and then on
+  Linux CI: another test thread forking at that moment keeps the script's write handle open until it `exec`s. Tests
+  that start a freshly written executable outside `LaunchSpec` need the same `retry_while_busy`.
+- **2026-12-12 · QA fixes** (an agent's hands-on pass under Xvfb, not owner issues; branch `step/I.1-qa-fixes`):
+  - Library rows: the table's labels aren't selectable, so a click on a row's text selects it and a double-click opens
+    it (selectable text took the clicks; only blank parts of a row worked).
+  - Viewer at small widths: the transport bar puts its right-hand buttons on a second row (and wraps the rest) when
+    the two groups don't fit, using their widths from the last frame; the timeline is capped to the bottom panel's
+    width. Before, the overflowing row widened the panel's content and the timeline's end ran on under the side panel.
+  - Welcome window: status lines wrap (`dolphin::tone_label`), and the window is at most the screen's width.
+  - Timeline: overlapping ranges on one row (By player / One row) are stacked in up to 3 lanes
+    (`timeline::range_lanes`); a click prefers the lane under the pointer; range labels only show with one lane.
+  - 2D view: the HUD band is a share of the view's height (`HUD_SHARE`), not 66 px, and the HUD scales with the view.
+    Drawings are stored relative to the view; with a fixed band the stage moved inside the view when it was resized or
+    presented, so arrows drawn on a ledge ended up beside it.
+  - Seen but not fixed: Save/Open do nothing without an xdg portal (rfd).
+- **2026-12-12 · damaged replays in the library** (QA follow-up, `step/I.1-damage-feedback`): scans read only a
+  replay's start and end, so one damaged in the middle (`broken-peppi-panic.slp`) was listed with its full length and a
+  winner. When the shown viewer tab finds damage that its library row doesn't have, the app sends the new
+  `IndexCommand::ReadWhole(path)` (additive, `crates/core/src/msg.rs`) once; the indexer reads that file whole
+  (`svr_replay::read_whole_overview`), stores the corrected entry in its cache (kept across restarts) and sends it as
+  `Upserted`. Only for files in the library and unchanged since they were read.
+- **2026-12-12 · QA polish** (`step/I.1-qa-polish`): a session message in the top bar is at most 360 px wide (cut with
+  "…", the whole text in its tooltip) so a long "Couldn't open …" no longer pushes the bar's buttons off the window.
+  `--screenshot` reports a failure once (the job ends with it) and, with no tab open, gives the session's error
+  (`Sessions::error`) instead of "the replay wasn't shown". Not changed on purpose: event types with no events keep
+  their empty timeline row (an earlier step's test says so; the empty row means "none in this game").

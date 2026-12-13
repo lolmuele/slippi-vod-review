@@ -127,6 +127,8 @@ pub struct ReplayDirsWindow {
     suggestions: Vec<(PathBuf, ReplayDirStatus)>,
     suggestions_job: Option<Receiver<Vec<(PathBuf, ReplayDirStatus)>>>,
     suggestions_checked: bool,
+    /// The folder list was drawn inside the first-run setup window (8.2) at least once.
+    inline_started: bool,
 }
 
 impl ReplayDirsWindow {
@@ -164,22 +166,7 @@ impl ReplayDirsWindow {
             return commands;
         }
         if just_opened {
-            commands.push(SettingsCommand::CheckReplayDirs);
-            if !self.suggestions_checked {
-                self.suggestions_checked = true;
-                self.suggestions_job = background(ctx, "ui-suggest-dirs", || {
-                    default_slippi_dirs()
-                        .into_iter()
-                        .filter_map(|path| {
-                            let status = svr_indexer::check_replay_dir(&ReplayDir {
-                                path: path.clone(),
-                                recursive: true,
-                            });
-                            matches!(status, ReplayDirStatus::Ok { .. }).then_some((path, status))
-                        })
-                        .collect()
-                });
-            }
+            self.start(ctx, &mut commands);
         }
         self.poll_jobs(settings, &mut commands);
 
@@ -191,6 +178,38 @@ impl ReplayDirsWindow {
             .show(ctx, |ui| self.contents(ui, settings, &mut commands));
         self.open = open;
         commands
+    }
+
+    /// The same folder list inside another window (the first-run setup, 8.2).
+    pub fn show_inline(&mut self, ui: &mut egui::Ui, settings: &Settings) -> Vec<SettingsCommand> {
+        let mut commands = Vec::new();
+        if !self.inline_started {
+            self.inline_started = true;
+            self.start(ui.ctx(), &mut commands);
+        }
+        self.poll_jobs(settings, &mut commands);
+        self.contents(ui, settings, &mut commands);
+        commands
+    }
+
+    /// When the list is first shown: count the folders again and look for Slippi's default ones.
+    fn start(&mut self, ctx: &egui::Context, commands: &mut Vec<SettingsCommand>) {
+        commands.push(SettingsCommand::CheckReplayDirs);
+        if !self.suggestions_checked {
+            self.suggestions_checked = true;
+            self.suggestions_job = background(ctx, "ui-suggest-dirs", || {
+                default_slippi_dirs()
+                    .into_iter()
+                    .filter_map(|path| {
+                        let status = svr_indexer::check_replay_dir(&ReplayDir {
+                            path: path.clone(),
+                            recursive: true,
+                        });
+                        matches!(status, ReplayDirStatus::Ok { .. }).then_some((path, status))
+                    })
+                    .collect()
+            });
+        }
     }
 
     fn poll_jobs(&mut self, settings: &Settings, commands: &mut Vec<SettingsCommand>) {

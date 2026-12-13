@@ -1,7 +1,8 @@
 //! The timeline under the viewport (plan 2.5): a ruler with the game clock, a playhead, and
-//! rows of [`Track`]s. Click or drag anywhere on it to seek; Ctrl+scroll zooms around the
-//! pointer, scrolling pans while zoomed, and the overview strip above the ruler shows (and
-//! drags) the visible stretch. Hovering shows the frame and time, and an item's tooltip.
+//! rows of [`Track`]s. Click or drag anywhere on it with the left button to seek; Ctrl+scroll
+//! zooms around the pointer, scrolling or dragging with the middle button pans while zoomed, and
+//! the overview strip above the ruler shows (and drags) the visible stretch. The right button
+//! does nothing yet. Hovering shows the frame and time, and an item's tooltip.
 //!
 //! Tracks come from outside ([`Track`], [`TrackItem`]): the viewer tab adds the stock-loss
 //! tracks itself; markers (3.3) and game events (5.2) add theirs the same way. The widget only
@@ -11,6 +12,7 @@ pub mod track;
 pub mod view;
 
 pub use track::Track;
+use track::TrackItem;
 pub use view::View;
 
 use eframe::egui::{self, Align2, Color32, FontId, Id, Pos2, Rect, Response, Sense, Stroke, Ui, pos2, vec2};
@@ -206,13 +208,27 @@ impl Timeline {
             }
         }
 
-        // Seeking: press or drag anywhere; a click on an item jumps to it.
+        // Middle-button drag: grab the timeline and move it (while zoomed), never seek.
+        if r.dragged_by(egui::PointerButton::Middle) {
+            ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
+            let px = r.drag_delta().x;
+            if px != 0.0 && view.is_zoomed(first, last) {
+                let frames =
+                    -px / (layout.right - layout.left).max(1.0) * view.span() as f32 + self.pan_carry;
+                let whole = frames.trunc();
+                self.pan_carry = frames - whole;
+                view = view.pan(whole as Frame, first, last);
+            }
+        }
+        let primary_down = ui.input(|i| i.pointer.primary_down());
+
+        // Seeking: press or drag anywhere with the left button; a click on an item jumps to it.
         let pointer_frame = |pos: Pos2| view.frame_at(pos.x, layout.left, layout.right);
         // egui reports neither a click nor a drag for a press and release in the same pass (a
         // quick tap); treat it as a click at the hover position.
         let tapped = r.hovered() && ui.input(|i| i.pointer.primary_pressed() && i.pointer.primary_released());
         // Grab a draggable item when a drag starts on it.
-        if r.drag_started()
+        if r.drag_started_by(egui::PointerButton::Primary)
             && let Some(origin) = ui.input(|i| i.pointer.press_origin())
             && let Some((t, index)) = item_under(tracks, &layout, view, origin)
             && tracks[t].items[index].draggable
@@ -258,7 +274,8 @@ impl Timeline {
             } else if let Some(pos) = r.interact_pointer_pos().or(hover) {
                 push_seek(&mut actions, p.frame, pointer_frame(pos));
             }
-        } else if (r.is_pointer_button_down_on() || r.dragged())
+        } else if primary_down
+            && (r.is_pointer_button_down_on() || r.dragged_by(egui::PointerButton::Primary))
             && let Some(pos) = r.interact_pointer_pos()
         {
             push_seek(&mut actions, p.frame, pointer_frame(pos));
@@ -338,12 +355,50 @@ fn row_at(layout: &Layout, y: f32) -> Option<usize> {
     Some(((y - layout.rows.top()) / ROW_H) as usize)
 }
 
+/// Overlapping ranges on one row are stacked: at most this many lanes, each a slice of the row.
+const MAX_LANES: usize = 3;
+
+/// Each item's lane (points: 0) and the number of lanes the row's ranges need. Ranges go into the
+/// first lane free at their start, in start order, so two overlapping bars (a long punish and an
+/// edgeguard of the same player) don't hide each other.
+fn range_lanes(items: &[TrackItem]) -> (Vec<usize>, usize) {
+    let mut lanes = vec![0; items.len()];
+    let mut order: Vec<usize> = (0..items.len()).filter(|&i| items[i].end.is_some()).collect();
+    order.sort_by_key(|&i| (items[i].start, i));
+    // The last frame each lane is taken up to.
+    let mut busy_until: Vec<Frame> = Vec::new();
+    for i in order {
+        let item = &items[i];
+        let lane = match busy_until.iter().position(|&last| last < item.start) {
+            Some(l) => l,
+            None if busy_until.len() < MAX_LANES => {
+                busy_until.push(Frame::MIN);
+                busy_until.len() - 1
+            }
+            // Too many at once: share the lane that frees up first.
+            None => (0..busy_until.len()).min_by_key(|&l| busy_until[l]).unwrap_or(0),
+        };
+        busy_until[lane] = busy_until[lane].max(item.last());
+        lanes[i] = lane;
+    }
+    (lanes, busy_until.len().max(1))
+}
+
+/// The vertical span of lane `lane` of `lanes` between `top` and `bottom`.
+fn lane_span(top: f32, bottom: f32, lane: usize, lanes: usize) -> (f32, f32) {
+    let h = (bottom - top) / lanes as f32;
+    let t = top + lane as f32 * h;
+    (t, if lane + 1 == lanes { bottom } else { t + h - 1.0 })
+}
+
 /// The track and item under the pointer: on that row, the item nearest the pointer within
 /// [`HIT_PX`] (ranges count anywhere inside).
 fn item_under(tracks: &[Track], layout: &Layout, view: View, pos: Pos2) -> Option<(usize, usize)> {
     let t = row_at(layout, pos.y)?;
     let track = tracks.get(t)?;
     let x_of = |f| view.x_of(f, layout.left, layout.right);
+    let (lanes, n) = range_lanes(&track.items);
+    let top = layout.rows.top() + t as f32 * ROW_H;
     track
         .items
         .iter()
@@ -357,10 +412,13 @@ fn item_under(tracks: &[Track], layout: &Layout, view: View, pos: Pos2) -> Optio
             } else {
                 0.0
             };
-            (d <= HIT_PX).then_some((d, i))
+            // A stacked range in another lane only counts when nothing is in this one.
+            let (lt, lb) = lane_span(top, top + ROW_H, lanes[i], n);
+            let other_lane = item.end.is_some() && n > 1 && !(lt..=lb).contains(&pos.y);
+            (d <= HIT_PX).then_some((other_lane, d, i))
         })
-        .min_by(|x, y| x.0.total_cmp(&y.0))
-        .map(|(_, i)| (t, i))
+        .min_by(|x, y| x.0.cmp(&y.0).then(x.1.total_cmp(&y.1)))
+        .map(|(_, _, i)| (t, i))
 }
 
 /// A small text button at a fixed place with a given id.
@@ -492,13 +550,15 @@ fn paint_items(painter: &egui::Painter, track: &Track, view: View, l: &Layout, r
         pos2(l.right, row.bottom()),
     ));
     let (top, bottom) = (row.top() + 2.0, row.bottom() - 2.0);
-    for item in &track.items {
+    let (lanes, n) = range_lanes(&track.items);
+    for (item, &lane) in track.items.iter().zip(&lanes) {
         if item.last() < view.start || item.start > view.end {
             continue;
         }
         let a = x_of(item.start);
         let label_x = if let Some(end) = item.end {
             let b = x_of(end + 1).max(a + 2.0);
+            let (top, bottom) = lane_span(top, bottom, lane, n);
             painter.rect_filled(
                 Rect::from_min_max(pos2(a, top), pos2(b, bottom)),
                 2.0,
@@ -514,7 +574,7 @@ fn paint_items(painter: &egui::Painter, track: &Track, view: View, l: &Layout, r
             ));
             a + 5.0
         };
-        if let Some(text) = &item.label {
+        if let Some(text) = item.label.as_ref().filter(|_| item.end.is_none() || n == 1) {
             let room = item.end.map_or(80.0, |e| x_of(e + 1) - label_x - 2.0);
             if room > 12.0 {
                 let galley = painter.layout_no_wrap(text.clone(), font.clone(), Color32::WHITE);
@@ -538,6 +598,29 @@ mod tests {
 
     const FIRST: Frame = -123;
     const LAST: Frame = 28_677;
+
+    #[test]
+    fn overlapping_ranges_get_their_own_lanes() {
+        let c = Color32::RED;
+        let range = |a, b| TrackItem::range(a, b, c);
+        // 0–100 and 50–150 overlap; 120–200 fits after the first; the point needs no lane.
+        let items = vec![
+            range(50, 150),
+            TrackItem::at(60, c),
+            range(0, 100),
+            range(120, 200),
+        ];
+        assert_eq!(range_lanes(&items), (vec![1, 0, 0, 0], 2));
+        // Ranges that only touch end to start share a lane.
+        assert_eq!(range_lanes(&[range(0, 9), range(10, 20)]), (vec![0, 0], 1));
+        // No more than MAX_LANES: the fourth shares the lane that frees up first.
+        let many = vec![range(0, 100), range(1, 50), range(2, 300), range(3, 10)];
+        assert_eq!(range_lanes(&many), (vec![0, 1, 2, 1], MAX_LANES));
+        assert_eq!(range_lanes(&[]), (vec![], 1));
+        // Lanes split the row without overlapping.
+        let (a, b) = (lane_span(0.0, 12.0, 0, 2), lane_span(0.0, 12.0, 1, 2));
+        assert!(a.1 < b.0 && a.0 == 0.0 && b.1 == 12.0, "{a:?} {b:?}");
+    }
 
     /// The timeline in a headless egui context, with the tab's part (applying seeks) done here.
     struct Harness {
@@ -660,6 +743,57 @@ mod tests {
         assert!((h.frame - 20_000).abs() <= 30, "{}", h.frame);
         h.run(vec![Harness::button(b, false)]);
         assert!((h.frame - 20_000).abs() <= 30);
+    }
+
+    #[test]
+    fn middle_drag_pans_and_other_buttons_dont_seek() {
+        let mut h = Harness::new(Vec::new());
+        // Zoom in so there is something to pan.
+        let y = h.ruler_y();
+        let mid = pos2(h.x(10_000), y);
+        h.run(vec![Event::PointerMoved(mid)]);
+        h.run(vec![Event::Zoom(8.0)]);
+        h.run(Vec::new());
+        let before = h.view();
+        assert!(before.is_zoomed(FIRST, LAST));
+        let frame = h.frame;
+        let press = |button, pressed, pos| Event::PointerButton {
+            pos,
+            button,
+            pressed,
+            modifiers: Modifiers::NONE,
+        };
+        // Middle-drag 200 px to the right: earlier frames come into view, the playhead stays.
+        let y = h.ruler_y();
+        let a = pos2(600.0, y);
+        h.run(vec![Event::PointerMoved(a)]);
+        h.run(vec![press(PointerButton::Middle, true, a)]);
+        for k in 1..=10 {
+            h.run(vec![Event::PointerMoved(pos2(600.0 + 20.0 * k as f32, y))]);
+        }
+        h.run(vec![press(PointerButton::Middle, false, pos2(800.0, y))]);
+        h.run(Vec::new());
+        let after = h.view();
+        let expected = (200.0 / (1090.0 - GUTTER) * before.span() as f32) as Frame;
+        assert!(
+            ((before.start - after.start) - expected).abs() <= expected / 10 + 2,
+            "moved {} frames, expected about {expected}",
+            before.start - after.start
+        );
+        assert_eq!(after.span(), before.span());
+        assert_eq!(h.frame, frame, "the middle button never seeks");
+        // A right click doesn't seek either.
+        let b = pos2(300.0, y);
+        h.run(vec![Event::PointerMoved(b)]);
+        h.run(vec![press(PointerButton::Secondary, true, b)]);
+        h.run(vec![press(PointerButton::Secondary, false, b)]);
+        h.run(Vec::new());
+        assert_eq!(h.frame, frame, "the right button doesn't seek");
+        assert!(
+            !h.actions.iter().any(|a| matches!(a, TimelineAction::Seek(_))),
+            "{:?}",
+            h.actions
+        );
     }
 
     #[test]

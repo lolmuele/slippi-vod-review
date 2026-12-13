@@ -53,6 +53,18 @@ pub fn read_entry(f: &FoundReplay) -> LibraryEntry {
     }
 }
 
+/// [`read_entry`] from the whole file ([`IndexCommand::ReadWhole`]).
+fn read_whole_entry(f: &FoundReplay) -> LibraryEntry {
+    LibraryEntry {
+        path: f.path.clone(),
+        size: f.size,
+        mtime_ms: f.mtime_ms,
+        replay: svr_replay::read_whole_overview(&f.path)
+            .map(|o| summarize(&o))
+            .map_err(|e| e.to_string()),
+    }
+}
+
 /// Whether `file` belongs to one of the folders (directly, or below a recursive one).
 fn covered(dirs: &[ReplayDir], file: &Path) -> bool {
     file.parent()
@@ -177,6 +189,10 @@ pub fn run(config: IndexerConfig, commands: Receiver<IndexCommand>, emit: &dyn F
                 }
             }
             Some(IndexCommand::Rescan) => ix.scan(false, &commands),
+            Some(IndexCommand::ReadWhole(path)) => {
+                ix.read_whole(path);
+                Flow::Done
+            }
             None => ix.handle_due(&commands),
         };
         match flow {
@@ -335,6 +351,33 @@ impl Indexer<'_> {
     }
 
     /// Read the files that have been quiet long enough, and rescan when a folder changed.
+    /// Correct a library entry from the whole file. Only for a replay in the library whose file
+    /// hasn't changed since it was read (a changed one is read again by the watcher anyway).
+    fn read_whole(&mut self, path: PathBuf) {
+        let Some(known) = self.known.get(&path) else {
+            return;
+        };
+        if !covered(&self.dirs, &path) {
+            return;
+        }
+        let Ok(m) = std::fs::metadata(&path) else { return };
+        let f = FoundReplay {
+            size: m.len(),
+            mtime_ms: mtime_ms(&m),
+            path,
+        };
+        if (known.size, known.mtime_ms) != (f.size, f.mtime_ms) {
+            return;
+        }
+        let entry = read_whole_entry(&f);
+        if self.known.get(&f.path) == Some(&entry) {
+            return;
+        }
+        let entries = vec![entry];
+        self.save(&entries);
+        self.emit(IndexEvent::Upserted(entries));
+    }
+
     fn handle_due(&mut self, commands: &Receiver<IndexCommand>) -> Flow {
         let now = Instant::now();
         if self.rescan_at.is_some_and(|t| t <= now) {

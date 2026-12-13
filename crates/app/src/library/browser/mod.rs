@@ -326,6 +326,9 @@ impl Browser {
         }
         let rows = library.rows();
         let row_height = ui.text_style_height(&egui::TextStyle::Body) + 8.0;
+        // A row is clicked as a whole: selectable text would take the clicks on it (a
+        // double-click on a name selected the word instead of opening the replay).
+        ui.style_mut().interaction.selectable_labels = false;
         let mut table = TableBuilder::new(ui)
             .id_salt("replay-browser")
             .striped(true)
@@ -537,5 +540,118 @@ fn players_cell(ui: &mut Ui, row: &Row, focus: Option<u8>) {
                 ui.label(name);
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod click_tests {
+    use super::*;
+    use egui::{Event, Modifiers, PointerButton, Pos2, RawInput, Rect, vec2};
+    use jiff::tz::TimeZone;
+    use svr_core::msg::IndexEvent;
+    use svr_indexer::walk::FoundReplay;
+
+    fn library() -> Library {
+        let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../test/fixtures");
+        let entries = ["ko-fd-puff-falcon-v3.20", "ko-ps-roy-puff-v3.19.1"]
+            .map(|name| {
+                let path = dir.join(format!("{name}.slp"));
+                let size = std::fs::metadata(&path).unwrap().len();
+                svr_indexer::read_entry(&FoundReplay {
+                    path,
+                    size,
+                    mtime_ms: 1,
+                })
+            })
+            .to_vec();
+        let mut library = Library::new(TimeZone::UTC, None);
+        library.apply(IndexEvent::Reset(entries));
+        library
+    }
+
+    struct Harness {
+        ctx: egui::Context,
+        browser: Browser,
+        library: Library,
+        time: f64,
+    }
+
+    impl Harness {
+        /// Runs a frame; returns the actions and where each text was drawn.
+        fn frame(&mut self, events: Vec<Event>) -> (Vec<BrowserAction>, Vec<(String, Rect)>) {
+            self.time += 1.0 / 60.0;
+            let raw = RawInput {
+                time: Some(self.time),
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1280.0, 600.0))),
+                events,
+                ..Default::default()
+            };
+            let mut actions = Vec::new();
+            let mut out = self.ctx.run_ui(raw, |ui| {
+                egui::CentralPanel::default()
+                    .show(ui, |ui| actions = self.browser.show(ui, &self.library, None));
+            });
+            out.textures_delta.clear();
+            let texts = out
+                .shapes
+                .iter()
+                .filter_map(|c| match &c.shape {
+                    egui::Shape::Text(t) => Some((t.galley.text().to_owned(), t.visual_bounding_rect())),
+                    _ => None,
+                })
+                .collect();
+            (actions, texts)
+        }
+
+        fn text_pos(&mut self, text: &str) -> Pos2 {
+            let (_, texts) = self.frame(Vec::new());
+            texts
+                .iter()
+                .find(|(t, _)| t == text)
+                .unwrap_or_else(|| panic!("{text:?} not drawn"))
+                .1
+                .center()
+        }
+
+        fn click(&mut self, pos: Pos2) -> Vec<BrowserAction> {
+            let ev = |pressed| Event::PointerButton {
+                pos,
+                button: PointerButton::Primary,
+                pressed,
+                modifiers: Modifiers::NONE,
+            };
+            let mut actions = self.frame(vec![Event::PointerMoved(pos)]).0;
+            actions.extend(self.frame(vec![ev(true)]).0);
+            actions.extend(self.frame(vec![ev(false)]).0);
+            actions
+        }
+    }
+
+    #[test]
+    fn clicking_a_rows_text_selects_it_and_a_double_click_opens_it() {
+        let mut h = Harness {
+            ctx: egui::Context::default(),
+            browser: Browser::default(),
+            library: library(),
+            time: 0.0,
+        };
+        h.frame(Vec::new());
+        let row = |h: &Harness, pos: usize| {
+            let r = &h.library.rows()[h.browser.view[pos].row];
+            (r.entry.path.clone(), r.date.clone(), r.stage_name.clone())
+        };
+        let (first, _, first_stage) = row(&h, 0);
+        let (second, second_date, _) = row(&h, 1);
+
+        let date = h.text_pos(&second_date);
+        h.click(date);
+        assert_eq!(h.browser.selected(), Some(second.as_path()));
+        h.time += 1.0; // the next click starts a new gesture
+
+        let stage = h.text_pos(&first_stage);
+        let mut actions = h.click(stage);
+        assert_eq!(h.browser.selected(), Some(first.as_path()));
+        actions.extend(h.click(stage));
+        assert_eq!(actions, vec![BrowserAction::Open(first)]);
     }
 }

@@ -1,9 +1,9 @@
 //! The side panel's "Events" section: a checkbox per event type with its count and colour,
-//! one track per type or one combined track, buttons for all / none / the defaults, and the
+//! a row per type, one combined row or a row per player, buttons for all / none / the defaults, and the
 //! list of the shown events (filterable; click to watch, right-click to make a marker, or make
 //! markers for every listed event at once).
 
-use super::{Detection, EventPrefs, TabEvents, color32, in_registry_order, matches, watch_from};
+use super::{Detection, EventLayout, EventPrefs, TabEvents, color32, in_registry_order, matches, watch_from};
 use eframe::egui::{self, Color32, Id, RichText, Ui};
 use svr_analysis::events::{EVENT_TYPES, event_type};
 use svr_core::Frame;
@@ -101,8 +101,13 @@ pub fn section(
             events.set_enabled(prefs, ty.id, on);
         }
     }
-    ui.checkbox(&mut events.combined, "One track for all types")
-        .on_hover_text("Show the events in one timeline row, coloured by type, instead of a row per type");
+    ui.horizontal(|ui| {
+        ui.label("Timeline rows:");
+        for layout in EventLayout::ALL {
+            ui.selectable_value(&mut events.layout, layout, layout.name())
+                .on_hover_text(layout.description());
+        }
+    });
     ui.horizontal_wrapped(|ui| {
         if ui.small_button("All").clicked() {
             events.set_all(EVENT_TYPES.iter().map(|t| t.id.to_string()).collect());
