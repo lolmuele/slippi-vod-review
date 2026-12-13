@@ -981,6 +981,8 @@ Goal: at frame N of a replay, hand control of port X to a real controller with t
         turnip faces and item material animations, Kirby's copy items (0x82–0x99), capes, Disable, Toad's spores, Pokémon and stage
         items, whether inhaled (`CaptureWaitKirby`) or barrelled (`BarrelWait`) fighters are hidden.
   - [ ] Windows: build and run the app with the 3D view on Windows (so far only the render3d crates were checked with `cargo check`).
+  - [ ] Costume accessories: Jigglypuff's (the red costume's flower and the other colours' hats) aren't drawn; Pichu shows the default
+        costume's in every colour. _Taken: `step/6.7-accessories` (separate from part 5)._
 - **Kept for now, re-derive later by observation** (owner's decision 2026-12-09, see the decision log): DOL data offsets (`dol.ts`),
   a fighter's starting parts and the root-motion rule, item article indices and article drawing, Game & Watch's offsets, the Kirby
   hats groundwork. They came from melee-3d-viewer files that cite the decompilation.
