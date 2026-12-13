@@ -25,4 +25,10 @@ Open issues
 - Scrolling through the timeline should be possible with middle mouse click, currently middle mouse, left and right mouse all just move the scrubber. (Linux) [fixed in #54]
   ! Middle-drag now pans the timeline while it's zoomed in (zoom with Ctrl+wheel or the +/− buttons). Only the left button seeks; right click no longer moves the scrubber.
 
+- When rendering HQ video the dolphin instance is only running at 60 fps. it'd be nice if it could run at more than 60 so you don't have to wait until the entire match played out.
+
+- When Playing the HQ render video, music should never be recorded and sound needs a volume level/mute option.
+
+- Pokemon Stadium Screen Flickers and artifacts in 3d viewer, either fix or disable fully
+
 
