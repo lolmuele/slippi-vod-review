@@ -22,6 +22,7 @@ use svr_render3d::effects::events::{
     DEATH_BLAST_MODEL, FighterFrame, HIT_PARTICLES, StateFrame, damage_frames, hit_point, last_death,
     script_events, state_left,
 };
+use svr_render3d::effects::launch::{self, FlyFrame, SmokeTimes};
 use svr_render3d::effects::states::{Show, action_effects, files_for};
 use svr_render3d::effects::{EffectFile, PosedEffect, PreparedEffect};
 use svr_render3d::iso::GameFiles;
@@ -51,6 +52,8 @@ pub struct EffectLibrary {
     pub image_base: Vec<usize>,
     /// All banks' images, one list for the particle renderer.
     pub images: Vec<svr_render3d::gx::texture::Rgba>,
+    /// How often launched fighters leave smoke (`None`: `PlCo.dat` didn't read).
+    smoke: Option<SmokeTimes>,
 }
 
 impl EffectLibrary {
@@ -88,6 +91,10 @@ pub fn load(iso: &Path, codes: &[&str]) -> EffectLibrary {
             names.push(name);
         }
     }
+    lib.smoke = SmokeTimes::load(&mut files).unwrap_or_else(|e| {
+        eprintln!("3D view: no launch smoke: {e}");
+        None
+    });
     for name in names {
         let file = match EffectFile::load(&mut files, name) {
             Ok(f) => f,
@@ -505,6 +512,49 @@ fn hits(lib: &EffectLibrary, fighters: &[Fighter], game: &GameFrames, frame: Fra
     }
 }
 
+/// How far back launch smoke is looked for (longer than its particles live).
+const SMOKE_FRAMES: i32 = 60;
+
+/// The flying-hit actions (`DamageFlyHi` to `DamageFlyRoll`).
+const DAMAGE_FLY: std::ops::RangeInclusive<u16> = 87..=91;
+
+/// The smoke launched fighters leave (see `svr_render3d::effects::launch`).
+fn smoke(lib: &EffectLibrary, fighters: &[Fighter], game: &GameFrames, frame: Frame, out: &mut Shown) {
+    let Some(times) = &lib.smoke else { return };
+    let models: Vec<(usize, u8)> = fighters.iter().map(|f| (f.track, f.character)).collect();
+    for (k, f) in fighters.iter().enumerate() {
+        let Some(track) = game.players.get(f.track) else {
+            continue;
+        };
+        let state = |n: Frame| {
+            let s = track.at(usize::try_from(n - game.first).ok()?)?;
+            shown(&models, k, s.character).then_some(*s)
+        };
+        let at = |n: Frame| {
+            let s = state(n)?;
+            let flying = DAMAGE_FLY.contains(&s.state);
+            let before = state(n - 1);
+            Some(FlyFrame {
+                flying,
+                entered: flying && before.is_none_or(|p| p.state != s.state || s.state_age < p.state_age),
+                hitlag: s.hitlag > 0.0,
+                knockback: Vec2::from(s.knockback),
+            })
+        };
+        for (n, turn) in launch::puffs(times, at, frame - SMOKE_FRAMES, frame) {
+            let Some(s) = state(n) else { continue };
+            let seed = (f.track as u64) << 48 ^ (n as u64) << 8 ^ 0x534d;
+            let run = Run::at(
+                launch::SMOKE,
+                Vec3::new(s.x, s.y, 0.0),
+                Mat3::from_rotation_z(turn),
+                1.0,
+            );
+            particles(lib, &run, seed, frame - n, &mut out.particles);
+        }
+    }
+}
+
 /// The hit sparks' size against the generators' own (by eye, against Dolphin; the game sizes
 /// them by the hitbox, which the replay doesn't have).
 const HIT_SCALE: f32 = 0.8;
@@ -669,6 +719,7 @@ pub fn pose(lib: &EffectLibrary, fighters: &[Fighter], game: &GameFrames, frame:
     let mut shown = Shown::default();
     script_effects(lib, fighters, game, frame, &mut shown);
     hits(lib, fighters, game, frame, &mut shown);
+    smoke(lib, fighters, game, frame, &mut shown);
     actions(lib, fighters, game, frame, &mut shown);
     trails(fighters, game, frame, &mut shown);
     shown.models.extend(deaths(lib, game, frame));

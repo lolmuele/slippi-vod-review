@@ -43,6 +43,8 @@ pub struct PlayerState {
     /// The action state's own value (Slippi ≥ 2.0): in the damage states, the hitstun frames
     /// left (knockback × 0.4 when the hit lands).
     pub misc: f32,
+    /// The knockback velocity (x, y; Slippi ≥ 3.5, else zero).
+    pub knockback: [f32; 2],
     /// External character id; changes when Zelda/Sheik transform.
     pub character: u8,
     /// The five state bit-flag bytes (Slippi ≥ 2.0).
@@ -160,6 +162,11 @@ fn read_state(data: &Data, row: usize) -> PlayerState {
         },
         hitlag: opt_at!(post.hitlag, row).unwrap_or_default(),
         misc: opt_at!(post.misc_as, row).unwrap_or_default(),
+        knockback: post
+            .velocities
+            .as_ref()
+            .and_then(|v| Some([at!(v.knockback_x, row)?, at!(v.knockback_y, row)?]))
+            .unwrap_or_default(),
         character: melee::external_character(internal).unwrap_or(u8::MAX),
         flags: post.state_flags.as_ref().and_then(|f| {
             Some([

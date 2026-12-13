@@ -13,6 +13,7 @@
 
 pub mod dispatch;
 pub mod events;
+pub mod launch;
 pub mod states;
 
 use crate::LoadError;
