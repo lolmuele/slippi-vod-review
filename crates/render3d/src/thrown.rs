@@ -225,12 +225,7 @@ impl FighterAssets {
         let srt = victim_pose(rest_pose(&self.model.tree), parts, a, s.flags, f);
         let place = place * Mat4::from_scale(glam::Vec3::splat(self.scale));
         let joints = pose(&self.model.tree, &srt, place);
-        Some(Posed {
-            meshes: self.prepared.pose(&self.model.tree, &joints),
-            animation: Some((a.name.clone(), f)),
-            matched: true,
-            joints,
-        })
+        Some(self.posed(joints, Some((a.name.clone(), f)), true))
     }
 }
 
