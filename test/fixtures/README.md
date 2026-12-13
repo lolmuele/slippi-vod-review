@@ -150,6 +150,15 @@ velocity after it); `crates/analysis/src/punish_quality/tests.rs` asserts them. 
 | | 23808 | DI out | Pound held right: 65° → 55° |
 | `ko-ps-roy-puff-v3.19.1.slp` | 89, 776, 1438, 2295 | DI none, died | Roy's up-B at 4–5 % launches at 5.8 units/frame with no DI; no DI would have saved the stock |
 
+## Labelled openings (research step R4)
+
+[`R4-labels.csv`](R4-labels.csv) lists every conversion and every stock lost without one in the four 1v1
+games above (33 rows), with what 5.0–9.6 say about the punished player and a machine pre-guess. The columns
+`class`, `subcategory`, `mistake_frame` and `notes` are for the owner's labels: the ground truth step 9.2 is
+measured against. How to label and how to add replays: [`docs/research/R4-mistakes.md`](../../docs/research/R4-mistakes.md) §7.
+Regenerate (labels already filled in are kept) with
+`cargo run -p svr-analysis --example r4_labels -- --out test/fixtures/R4-labels.csv <file.slp>…`.
+
 ## Adding a fixture
 
 ```sh
