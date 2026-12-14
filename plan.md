@@ -82,7 +82,7 @@ It is written so that independent agents can each pick up one step, finish it, a
 | 6.4 | Source switching (2D ⇄ video) | 6.3 | done |
 | 6.5 | HQ 3D render backend (melee-3d-viewer in a headless browser → video) | R2, 6.2 | todo |
 | 6.6 | Live 3D view (Rust port of melee-3d-viewer's renderer) | R2, 2.3 | done (first version; open work in 6.7) |
-| 6.7 | 3D view polish and missing pieces (follow-ups to 6.6) | 6.6 | in progress (parts 1–2 merged: replay reading, shield draw order, status tints, stage backgrounds; part 3: particles, hit sparks, dust, sword trails, Fox/Falco shine and Firebird, game-like follow camera; part 4: the game's camera ported from the decompilation; part 5: Pokémon Stadium's screen, stage and hit quakes, script effects and launch smoke from the decompilation; open items listed in the step) |
+| 6.7 | 3D view polish and missing pieces (follow-ups to 6.6) | 6.6 | in progress (parts 1–2 merged: replay reading, shield draw order, status tints, stage backgrounds; part 3: particles, hit sparks, dust, sword trails, Fox/Falco shine and Firebird, game-like follow camera; part 4: the game's camera ported from the decompilation; part 5: Pokémon Stadium's screen, stage and hit quakes, script effects and launch smoke from the decompilation; part 6: element hit effects and the special moves' own effects from the decompilation, Firefox's body turn; open items listed in the step) |
 | 7.1 | Take-over stage A (simplest working approach from R3) | R3, 6.1 | todo |
 | 7.2 | Take-over UX in the viewer | 7.1, 2.3 | todo |
 | 7.3 | Take-over stage B: patched playback Dolphin (optional) | 7.2 | todo |
@@ -260,6 +260,7 @@ but they aren't tested), live spectating of games in progress.
 | 2026-12-13 | 3D **the Melee decompilation may be used for all of the 3D view's logic** (`doldecomp/melee`): which effects, tints, stage phases and attachments the game uses, and when. Our own Rust written from it, constants restated in our code; still no game data in the repo, values that live in the user's files are read from them at run time, and no decompilation code is copied. Supersedes the no-decompilation rule of the 6.6/6.7 rows above (incl. "effects matched by observation") and settles the "decompilation-informed" provenance questions (DOL offsets, starting parts, item articles, G&W offsets, Kirby hats) | Owner's decision (2026-12-13): matching the game by observation alone was too slow and inexact; the owner found the use legal in the EU |
 | 2026-12-11 | Timeline event rows have three layouts (**By type** / **One row** / **By player**), chosen in the Events panel and saved per tab (`combined_events` + new `events_by_player`). By player puts each player's stock losses and every shown event they started (actor, else target) on that player's row, replacing the `stocks.pN` rows; events with no player go to an "Other events" row. Middle-drag pans the zoomed timeline; only the left button seeks or drags items | Owner's issues in `issues.txt`. Reusing the stock rows' ids/labels keeps the player colours; the two saved flags stay readable by older builds |
 | 2026-12-13 | 3D **an accessory's metal meshes are in the third visibility table, a fighter's in the fourth**; an accessory that can't be read is left out instead of failing the fighter | A fighter's third table is about the metal model all fighters share. With the fourth table the grey metal headband was drawn over the green one. Modded costume files may have no accessory |
+| 2026-12-14 | 3D **hit effects come from the attacker's script hitboxes against the victim's hurtboxes**, and **the special moves' effects from a table of the fighters' code** (`effects/moves.rs`: trigger state or script flag, joints, the states an effect lasts through) | The replay doesn't record which hitbox hit or what the fighters' code spawned; the scripts and the fighter files have the hitboxes and hurtboxes, and the code's triggers are all state changes or script flags the replay shows. A table keeps each move's facts in one place, checked against the decompilation |
 
 ---
 
@@ -987,6 +988,20 @@ Goal: at frame N of a replay, hand control of port X to a real controller with t
         breaks, the KO column and star, footstep dust (it depends on the floor's material), the floor's slope under turned
         effects (taken as flat), and the move effects the fighters' code starts (Firebird, shine, …) still matched by eye
         in `effects/states.rs`: port them from each fighter's special-move code._
+        _Part 6 (decompilation): hits take their effect from the attacker's script hitbox that touches the victim's
+        hurtboxes (`effects/hits.rs`: the element's sparks, fire, electricity, slash, ice and darkness; normal hits'
+        spark sized by damage, the knockback burst and the rare streak as `ftColl` picks them); the special moves' own
+        effects come from a port of the fighters' code (`effects/moves.rs`, replacing `states.rs`): Fox's and Falco's
+        reflector, Firefox charge, flame along the path (and the fighter turned along it) and wall/floor flash, Illusion's
+        dash; Captain Falcon's and Ganondorf's Punch fire (on and off by the script's flag), Kick fire and Raptor Boost;
+        Mario's Tornado, Samus's Screw Attack, Link's Spin Attack, DK's Spinning Kong, Jigglypuff's Sing, Bowser's
+        Whirling Fortress, Marth's and Roy's Counter and Shield Breaker, Zelda's Nayru's Love and Farore's Wind, Zelda's
+        and Sheik's change. Effect meshes on joints drawn hidden now show when their visibility tracks show them (the
+        Punch's fire was never drawn). Still open: the hit element's colour flash on the victim (`ftCo_800BFFD0`), the
+        Illusion/Phantasm afterimages (item 0x38/0x39), the other fighters' move effects (Pikachu, Ness, Ice Climbers,
+        Peach, Yoshi, Kirby's copies, Mewtwo, Luigi, Sheik's Vanish, DK's Hand Slap and Giant Punch), shield hits and
+        breaks, effects whiter than the game's on bright backgrounds (the reflector, the Firefox flame: same additive
+        blend as the game's own description; cause unknown), throws' hit effects._
   - [ ] Items: item 0x38 is unidentified (6 frames under the stage in `lras-fod-fox-puff-v3.19.0.slp` from frame 1092); ~~items are drawn
         after see-through shields (draw order)~~ _fixed: shields are drawn after the items now._
   - [x] Replay reading: `stadiumTransformations.slp` (slippi-js test replay, v3.17) fails with "failed to fill whole buffer"; a v0.1.0
@@ -2615,6 +2630,26 @@ _(Append here: gotchas, deviations from the plan, things the next agent must kno
   - Launch smoke (`effects/launch.rs`): `PlCo.dat` common data +0x568 (speeds 4, 6, 7, 8, 10; countdowns 4, 3, 2, 1);
     the knockback velocity comes from the replay (Slippi ≥ 3.5). Grounded flying hits use the replay's knockback too
     (the game uses its ground knockback speed, which the replay doesn't have).
+- **2026-12-14 · 6.7 part 6** — branch `step/6.7-3d-part6`: element hit effects and the special moves' effects.
+  - Hits (`effects/hits.rs`, app `effects.rs` `hits`/`landing`): the script's hitbox command (code 11) gives bone,
+    offset, size, damage, element and sfx severity; hurtboxes are `ftData` +0x30 (count, then 0x28-byte entries:
+    bone, two ends, radius). The landing point is where the swept hitbox touches a hurtbox, as `lbColl_80006E58`;
+    misses within 3 units count (our poses are a little off the game's). Unexplained hits (throws, items) fall back to
+    a normal spark between the fighters. The burst/streak limits are `PlCo.dat` common data +0x3F0.
+  - Move effects (`effects/moves.rs`): `efSync_Spawn` ids ≥ 0x479 go to `efAlt_Spawn` (< 0x4BA) or `efSync_Spawn`'s own
+    cases; `fp->parts[n]` is the fighter's joint n, `ftParts_GetBoneIndex` goes through the part table. Effects the code
+    marks live (`x2219_b0`) end on the next state change unless it keeps effects (`Ft_MF_KeepGfx`: a move's ground/air
+    switch), so each entry lists the states it lasts through; the others last their own length. An effect's length is
+    the whole frames of its model's count (`efLib_Create`); under one frame (the reflector's 0.1) means until ended.
+    Effects stand still during hitlag (`Fighter_SetEffectHitlagCallbacks`). Script flag commands: 20 sets
+    `throw_flags` bit 3 or 4 (by its value), 21 bit 1, 22 bit 2, 24 bit 0; Falcon Punch and Kick toggle their fire on
+    bit 1. Firefox's angle (`rotateModel`, `mv` +4) isn't in the replay: it is the angle of the fighter's path.
+  - HSD visibility (`effects/mod.rs` `joint_values`): a joint starts hidden when flagged `JOBJ_HIDDEN`; a branch track
+    sets it for the joint and everything under it, a node track only for the joint, parents first. Effect meshes of
+    hidden joints are kept (`PreparedModel::with_hidden`). Joints flagged `JOBJ_PTCL` hold particle references
+    started when first drawn (read, none seen yet in the files checked).
+  - Checked against Dolphin: Falcon Punch (FD fixture 1960–2006), Fox's reflector and Illusion (FoD fixture 328–400,
+    1091), Firefox charge and flight (a local replay). The reference images and the owner's replays stay local.
 - **2026-12-11 · I.1 (timeline issues)** — `viewer::events::EventLayout` replaces the `combined` bool. By-player rows are
   built in `TabEvents::tracks` from the `stocks.p*` tracks passed in; `viewer::tab::shown_rows` then hides those stock
   rows and orders player rows → markers → other event rows. Rows sort ranges before points so a point marker isn't

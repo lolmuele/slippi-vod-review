@@ -7,9 +7,9 @@
 //! particle generators placed, turned and sized as the game does, with the particles the models'
 //! animations start.
 
-use super::super::twod::frames::{GameFrames, PlayerTrack};
+use super::super::twod::frames::{GameFrames, PlayerState, PlayerTrack};
 use super::fighters::{Fighter, shown};
-use glam::{Mat3, Mat4, Vec2, Vec3, Vec4};
+use glam::{Mat3, Mat4, Vec2, Vec3};
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::f32::consts::{FRAC_PI_2, TAU};
@@ -19,12 +19,14 @@ use std::sync::{Arc, Mutex};
 use svr_core::Frame;
 use svr_render3d::effects::dispatch::{self, Anchor, Facing, Size, Thing};
 use svr_render3d::effects::events::{
-    DEATH_BLAST_MODEL, FighterFrame, HIT_PARTICLES, StateFrame, damage_frames, hit_point, last_death,
-    script_events, state_left,
+    DEATH_BLAST_MODEL, FighterFrame, StateFrame, damage_frames, hit_point, last_death, script_events,
+    state_left,
 };
+use svr_render3d::effects::hits::{self, Landed, SparkLimits};
 use svr_render3d::effects::launch::{self, FlyFrame, SmokeTimes};
-use svr_render3d::effects::states::{Show, action_effects, files_for};
+use svr_render3d::effects::moves::{self, At, Hold, MoveEffect, Param, Start, Turn};
 use svr_render3d::effects::{EffectFile, PosedEffect, PreparedEffect};
+use svr_render3d::hsd::archive::Archive;
 use svr_render3d::iso::GameFiles;
 use svr_render3d::model::Textures;
 use svr_render3d::particles::Sprite;
@@ -54,6 +56,8 @@ pub struct EffectLibrary {
     pub images: Vec<svr_render3d::gx::texture::Rgba>,
     /// How often launched fighters leave smoke (`None`: `PlCo.dat` didn't read).
     smoke: Option<SmokeTimes>,
+    /// The hit sparks' limits (`None`: `PlCo.dat` didn't read).
+    sparks: Option<SparkLimits>,
 }
 
 impl EffectLibrary {
@@ -86,15 +90,22 @@ pub fn load(iso: &Path, codes: &[&str]) -> EffectLibrary {
     let own = codes
         .iter()
         .filter_map(|c| dispatch::file_name(dispatch::fighter_file(c)?));
-    for name in own.chain(files_for(codes.iter().copied())) {
+    let moved = moves::files_for(codes.iter().copied())
+        .into_iter()
+        .filter_map(dispatch::file_name);
+    for name in own.chain(moved) {
         if !names.contains(&name) {
             names.push(name);
         }
     }
-    lib.smoke = SmokeTimes::load(&mut files).unwrap_or_else(|e| {
-        eprintln!("3D view: no launch smoke: {e}");
-        None
-    });
+    match files.read("PlCo.dat").map(|b| Archive::parse(&b)) {
+        Ok(Ok(a)) => {
+            lib.smoke = SmokeTimes::parse(&a).ok().flatten();
+            lib.sparks = SparkLimits::parse(&a).ok().flatten();
+        }
+        Ok(Err(e)) => eprintln!("3D view: PlCo.dat: {e}"),
+        Err(e) => eprintln!("3D view: PlCo.dat: {e}"),
+    }
     for name in names {
         let file = match EffectFile::load(&mut files, name) {
             Ok(f) => f,
@@ -181,10 +192,11 @@ impl<'a> Joints<'a> {
         let s = self.track.at(usize::try_from(n - self.first).ok()?)?;
         let place =
             Mat4::from_translation(Vec3::new(s.x, s.y, 0.0)) * Mat4::from_rotation_y(s.facing * FRAC_PI_2);
+        let turn = body_turn(self.fighter, self.track, self.first, n);
         let (j, _, _) = self
             .fighter
             .assets
-            .pose_joints(s.state, s.state_age, s.airborne, place);
+            .pose_joints_turned(s.state, s.state_age, s.airborne, place, turn);
         let j = Rc::new(j);
         self.posed.borrow_mut().insert(n, j.clone());
         Some(j)
@@ -321,9 +333,6 @@ fn script_effects(
                         let Some(key) = lib.key(file, index) else {
                             continue;
                         };
-                        let Some(model) = lib.models.get(&key) else {
-                            continue;
-                        };
                         let placed = |t: i32| {
                             Some(
                                 Mat4::from_translation(place(t)?)
@@ -331,38 +340,15 @@ fn script_effects(
                                     * Mat4::from_scale(Vec3::splat(size)),
                             )
                         };
-                        let over =
-                            |t: i32| sp.lifetime.is_some_and(|l| t >= i32::from(l)) || model.ended(t as f32);
-                        if !over(age)
-                            && let Some(pl) = placed(age)
-                        {
-                            out.models.push((key, model.pose(age as f32, pl)));
-                        }
-                        // the particles its animation starts, on its joints
-                        for (j, (start, emit)) in model.model.emitted(age as f32).into_iter().enumerate() {
-                            let t0 = start.ceil() as i32;
-                            if over(t0) {
-                                continue;
-                            }
-                            let on_joint = |t: i32| {
-                                let n = t0 + t;
-                                model.joints(n as f32, placed(n)?).get(emit.joint).copied()
-                            };
-                            let Some(m0) = on_joint(0) else { continue };
-                            let follow = |t: i32| {
-                                on_joint(t)
-                                    .map(|m| m.transform_point3(Vec3::ZERO))
-                                    .filter(|p| p.is_finite())
-                            };
-                            let run = Run {
-                                id: emit.id,
-                                pos: m0.transform_point3(Vec3::ZERO),
-                                orient: turn_of(m0),
-                                follow: Some(&follow),
-                                ..Run::at(emit.id, Vec3::ZERO, Mat3::IDENTITY, 1.0)
-                            };
-                            particles(lib, &run, seed ^ (j as u64) << 4, age - t0, &mut out.particles);
-                        }
+                        show_model(
+                            lib,
+                            key,
+                            &placed,
+                            age,
+                            Length::Animation(sp.lifetime.map(i32::from)),
+                            seed,
+                            out,
+                        );
                     }
                     Thing::Generator(gid) => {
                         let Some(pos) = place(0) else { continue };
@@ -386,6 +372,66 @@ fn script_effects(
                 }
             }
         }
+    }
+}
+
+/// How long an effect model shows.
+#[derive(Clone, Copy)]
+enum Length {
+    /// Until its animation ends, or after this many frames.
+    Animation(Option<i32>),
+    /// As the game keeps it ([`PreparedEffect::lifetime`]), or until this many frames when the
+    /// code that started it ends it sooner.
+    Game(Option<i32>),
+}
+
+/// Effect model `key` started `age` frames ago, placed `t` frames after it started by
+/// `placed`, shown for `length`, with the particles its animation starts on its joints.
+fn show_model(
+    lib: &EffectLibrary,
+    key: usize,
+    placed: &dyn Fn(i32) -> Option<Mat4>,
+    age: i32,
+    length: Length,
+    seed: u64,
+    out: &mut Shown,
+) {
+    let Some(model) = lib.models.get(&key) else {
+        return;
+    };
+    let over = |t: i32| match length {
+        Length::Animation(l) => l.is_some_and(|l| t >= l) || model.ended(t as f32),
+        Length::Game(l) => l.is_some_and(|l| t >= l) || model.lifetime().is_some_and(|l| t >= l),
+    };
+    if !over(age)
+        && let Some(pl) = placed(age)
+    {
+        out.models.push((key, model.pose(age as f32, pl)));
+    }
+    // the particles its animation starts, on its joints
+    for (j, (start, emit)) in model.model.emitted(age as f32).into_iter().enumerate() {
+        let t0 = start.ceil() as i32;
+        if over(t0) {
+            continue;
+        }
+        let on_joint = |t: i32| {
+            let n = t0 + t;
+            model.joints(n as f32, placed(n)?).get(emit.joint).copied()
+        };
+        let Some(m0) = on_joint(0) else { continue };
+        let follow = |t: i32| {
+            on_joint(t)
+                .map(|m| m.transform_point3(Vec3::ZERO))
+                .filter(|p| p.is_finite())
+        };
+        let run = Run {
+            id: emit.id,
+            pos: m0.transform_point3(Vec3::ZERO),
+            orient: turn_of(m0),
+            follow: Some(&follow),
+            ..Run::at(emit.id, Vec3::ZERO, Mat3::IDENTITY, 1.0)
+        };
+        particles(lib, &run, seed ^ (j as u64) << 4, age - t0, &mut out.particles);
     }
 }
 
@@ -475,42 +521,218 @@ fn middle(f: &Fighter, track: &PlayerTrack, first: Frame, frame: Frame) -> Optio
     (!points.is_empty()).then(|| points.iter().sum::<Vec3>() / points.len() as f32)
 }
 
-/// How long a hit's spark shows (frames; its particles live shorter).
-const HIT_SHOWS: i32 = 40;
+/// How long a hit's effect is followed (frames; longer than any of them shows).
+const HIT_SHOWS: i32 = 60;
 
-/// The sparks of the hits in the last [`HIT_SHOWS`] frames (see [`HIT_PARTICLES`]).
+/// The damage actions (`DamageHi1` to `DamageFlyRoll`): their value is the hitstun left.
+const DAMAGE: std::ops::RangeInclusive<u16> = 75..=91;
+
+/// Where on `hit` a hit on fighter `k` landed and how (see `svr_render3d::effects::hits`): the
+/// first hitbox of another fighter's script that touches one of its hurtboxes. `None` when no
+/// fighter's hitbox touches it (an item or a projectile hit it).
+fn landing(fighters: &[Fighter], game: &GameFrames, k: usize, hit: Frame) -> Option<(Vec3, Landed)> {
+    let models: Vec<(usize, u8)> = fighters.iter().map(|f| (f.track, f.character)).collect();
+    let state = |j: usize, n: Frame| {
+        let f = fighters.get(j)?;
+        let s = game
+            .players
+            .get(f.track)?
+            .at(usize::try_from(n - game.first).ok()?)?;
+        shown(&models, j, s.character).then_some(*s)
+    };
+    let place = |s: &PlayerState| {
+        Mat4::from_translation(Vec3::new(s.x, s.y, 0.0)) * Mat4::from_rotation_y(s.facing * FRAC_PI_2)
+    };
+    // the victim as the hit found it: its last frame's action one frame on, where it is now
+    let victim = &fighters[k];
+    let (before, now) = (state(k, hit - 1)?, state(k, hit)?);
+    let age = before.state_age + if before.hitlag > 0.0 { 0.0 } else { 1.0 };
+    let at = PlayerState {
+        facing: before.facing,
+        ..now
+    };
+    let (body, _, _) = victim
+        .assets
+        .pose_joints(before.state, age, before.airborne, place(&at));
+    let hurt: Vec<_> = victim
+        .assets
+        .hurtboxes
+        .iter()
+        .filter_map(|h| {
+            let m = *body.get(h.bone)?;
+            Some((m.transform_point3(h.a), m.transform_point3(h.b), h.radius, m))
+        })
+        .collect();
+    let mut best: Option<(f32, Vec3, Landed)> = None;
+    for (j, o) in fighters.iter().enumerate() {
+        if j == k || o.track == victim.track {
+            continue;
+        }
+        let Some(s) = state(j, hit) else { continue };
+        let Some(script) = o.assets.script(s.state) else {
+            continue;
+        };
+        let on = hits::active(script, s.state_age);
+        if on.iter().all(Option::is_none) {
+            continue;
+        }
+        let (joints, _, _) = o.assets.pose_joints(s.state, s.state_age, s.airborne, place(&s));
+        // last frame's hitboxes, where the same action ran on
+        let last = state(j, hit - 1).filter(|p| p.state == s.state && p.state_age <= s.state_age);
+        let last_on = last.map(|p| hits::active(script, p.state_age));
+        let last_joints = last.map(|p| {
+            o.assets
+                .pose_joints(p.state, p.state_age, p.airborne, place(&p))
+                .0
+        });
+        for (id, h) in on.iter().enumerate() {
+            let Some(h) = h else { continue };
+            let scale = if h.ignore_scale { 1.0 } else { o.assets.scale };
+            let offset = if h.ignore_scale {
+                h.offset / o.assets.scale.max(0.01)
+            } else {
+                h.offset
+            };
+            let joint = o.assets.script_bone(h.bone, h.common_bone);
+            let Some(to) = joints.get(joint).map(|m| m.transform_point3(offset)) else {
+                continue;
+            };
+            let from = match (&last_on, &last_joints) {
+                (Some(l), Some(lj)) if l[id] == Some(*h) => {
+                    lj.get(joint).map_or(to, |m| m.transform_point3(offset))
+                }
+                _ => to,
+            };
+            let r = h.size * scale;
+            for &(a, b, hr, m) in &hurt {
+                let (p, overlap) = hits::touch(from, to, r, a, b, hr, m);
+                let landed = Landed {
+                    element: h.element,
+                    damage: f32::from(h.damage),
+                    severity: h.severity,
+                    knockback: if DAMAGE.contains(&now.state) {
+                        now.misc / 0.4
+                    } else {
+                        0.0
+                    },
+                };
+                // the first that touches wins, as in the game
+                if overlap >= 0.0 {
+                    return Some((p, landed));
+                }
+                if best.is_none_or(|(g, _, _)| -overlap < g) {
+                    best = Some((-overlap, p, landed));
+                }
+            }
+        }
+    }
+    // our poses can be a little off the game's: the nearest within reach
+    best.filter(|(gap, _, _)| *gap <= NEAR_MISS)
+        .map(|(_, p, l)| (p, l))
+}
+
+/// How far a hitbox may miss the victim in our poses and still be taken for the one that hit
+/// (world units).
+const NEAR_MISS: f32 = 3.0;
+
+/// The effects of the hits in the last [`HIT_SHOWS`] frames, where each landed and by its
+/// element (see `svr_render3d::effects::hits`).
 fn hits(lib: &EffectLibrary, fighters: &[Fighter], game: &GameFrames, frame: Frame, out: &mut Shown) {
+    let Some(limits) = lib.sparks else { return };
     let models: Vec<(usize, u8)> = fighters.iter().map(|f| (f.track, f.character)).collect();
     for (k, f) in fighters.iter().enumerate() {
         let Some(track) = game.players.get(f.track) else {
             continue;
         };
-        let percent = |n: Frame| {
+        let state = |n: Frame| {
             let s = track.at(usize::try_from(n - game.first).ok()?)?;
-            shown(&models, k, s.character).then_some(s.percent)
+            shown(&models, k, s.character).then_some(*s)
         };
+        let percent = |n: Frame| state(n).map(|s| s.percent);
         for hit in damage_frames(percent, frame - HIT_SHOWS, frame) {
-            let Some(victim) = middle(f, track, game.first, hit) else {
-                continue;
+            let Some(now) = state(hit) else { continue };
+            let (pos, landed) = match landing(fighters, game, k, hit) {
+                Some(l) => l,
+                None => {
+                    // not a fighter's hitbox: a normal hit near the victim
+                    let Some(victim) = middle(f, track, game.first, hit) else {
+                        continue;
+                    };
+                    let others = fighters
+                        .iter()
+                        .enumerate()
+                        .filter(|(j, o)| *j != k && o.track != f.track);
+                    let attackers =
+                        others.filter_map(|(_, o)| middle(o, game.players.get(o.track)?, game.first, hit));
+                    let damage = now.percent - percent(hit - 1).unwrap_or(now.percent);
+                    let knockback = if DAMAGE.contains(&now.state) {
+                        now.misc / 0.4
+                    } else {
+                        0.0
+                    };
+                    let landed = Landed {
+                        element: hits::element::NORMAL,
+                        damage,
+                        severity: 1,
+                        knockback,
+                    };
+                    (hit_point(victim, attackers, HIT_REACH), landed)
+                }
             };
-            let others = fighters
-                .iter()
-                .enumerate()
-                .filter(|(j, o)| *j != k && o.track != f.track);
-            let attackers =
-                others.filter_map(|(_, o)| middle(o, game.players.get(o.track)?, game.first, hit));
-            let pos = hit_point(victim, attackers, HIT_REACH);
+            if std::env::var_os("SVR_FX_DEBUG").is_some() && hit == frame {
+                eprintln!("hit: frame {hit} fighter {k} at {pos} {landed:?}");
+            }
             let seed = (f.track as u64) << 48 ^ (hit as u64) << 8 ^ 0x4849;
+            let mut rng = Rng::new(seed);
+            let mut roll = |n: i32| (rng.unit() * n.max(1) as f32) as i32;
+            let streaks = f.assets.attribute_int(SPARK_KIND).is_some_and(|v| v == 0);
+            let (spawns, size) = hits::effect(landed, limits, streaks, &mut roll);
             let age = frame - hit;
-            for (id, lasts) in HIT_PARTICLES {
-                if lasts.is_none_or(|l| age < l) {
-                    let run = Run::at(id, pos, Mat3::IDENTITY, HIT_SCALE);
-                    particles(lib, &run, seed, age, &mut out.particles);
+            for (i, sp) in spawns.iter().enumerate() {
+                let seed = seed ^ (i as u64) << 4;
+                let way = match sp.facing {
+                    Facing::Reversed => -sign(now.facing),
+                    Facing::None => 0.0,
+                    _ => sign(now.facing),
+                };
+                let z = if sp.random_z {
+                    Rng::new(seed ^ 0x5a).unit() * TAU
+                } else {
+                    0.0
+                };
+                let turn = Mat3::from_rotation_z(z) * Mat3::from_rotation_y(way * FRAC_PI_2);
+                match sp.thing {
+                    Thing::Model { file, index } => {
+                        let Some(key) = lib.key(file, index) else { continue };
+                        let placed = |_: i32| {
+                            Some(
+                                Mat4::from_translation(pos)
+                                    * Mat4::from_mat3(turn)
+                                    * Mat4::from_scale(Vec3::splat(size)),
+                            )
+                        };
+                        show_model(lib, key, &placed, age, Length::Animation(None), seed, out);
+                    }
+                    Thing::Generator(id) => {
+                        let run = Run {
+                            flip: way < 0.0,
+                            ..Run::at(id, pos, turn, size)
+                        };
+                        particles(lib, &run, seed, age, &mut out.particles);
+                    }
                 }
             }
         }
     }
 }
+
+/// The common attribute saying which kind of hit spark a fighter's hits throw
+/// (`ftCo_DatAttrs` +0xA0, `hit_spark_variant`).
+const SPARK_KIND: u16 = 0xa0;
+
+/// How far from the hit fighter's middle a hit that no fighter's hitbox explains shows (world
+/// units).
+const HIT_REACH: f32 = 7.0;
 
 /// How far back launch smoke is looked for (longer than its particles live).
 const SMOKE_FRAMES: i32 = 60;
@@ -555,104 +777,180 @@ fn smoke(lib: &EffectLibrary, fighters: &[Fighter], game: &GameFrames, frame: Fr
     }
 }
 
-/// The hit sparks' size against the generators' own (by eye, against Dolphin; the game sizes
-/// them by the hitbox, which the replay doesn't have).
-const HIT_SCALE: f32 = 0.8;
+/// The longest a move's effect is followed back (longer than any move lasts).
+const MOVE_LOOKBACK: i32 = 600;
 
-/// How far from the hit fighter's middle its spark can be (world units).
-const HIT_REACH: f32 = 7.0;
+/// How a move's code turns fighter `f`'s body on frame `n` (joint, x rotation; see
+/// `svr_render3d::effects::moves::body_turn`).
+pub(super) fn body_turn(f: &Fighter, track: &PlayerTrack, first: Frame, n: Frame) -> Option<(usize, f32)> {
+    let at = |g: Frame| track.at(usize::try_from(g - first).ok()?);
+    let s = at(n)?;
+    moves::body_turn(&f.assets.code, s.state, 0.0)?;
+    // back to where the state started
+    let mut from = n;
+    while from > n - MOVE_LOOKBACK && at(from - 1).is_some_and(|p| p.state == s.state) {
+        from -= 1;
+    }
+    let turn = moves::body_turn(&f.assets.code, s.state, travel_angle(track, first, from, n))?;
+    Some((f.assets.script_bone(moves::BODY_PART, true), turn))
+}
 
-/// How many frames back a particle stream's starts are run (longer than its particles live).
-const STREAM_FRAMES: i32 = 30;
+/// The fighter's travel angle on frame `n` as Firefox's code keeps it: the angle of its path
+/// from level, measured toward the way it faces (from the replay's positions; straight up when
+/// it hasn't moved since `from`).
+fn travel_angle(track: &PlayerTrack, first: Frame, from: Frame, n: Frame) -> f32 {
+    let at = |g: Frame| track.at(usize::try_from(g - first).ok()?).copied();
+    for g in (from + 1..=n).rev() {
+        let (Some(a), Some(b)) = (at(g - 1), at(g)) else {
+            continue;
+        };
+        let d = Vec2::new(b.x - a.x, b.y - a.y);
+        if d.length() > 0.05 {
+            return d.y.atan2(d.x * sign(b.facing));
+        }
+    }
+    FRAC_PI_2
+}
 
-/// The longest an action effect that runs through several actions is followed back.
-const ACTION_LOOKBACK: i32 = 600;
-
-/// The effects of the fighters' actions on `frame` (see `svr_render3d::effects::states`).
-fn actions(lib: &EffectLibrary, fighters: &[Fighter], game: &GameFrames, frame: Frame, out: &mut Shown) {
+/// The effects the fighters' special moves' code starts (see
+/// `svr_render3d::effects::moves`), shown on `frame`.
+fn moves(lib: &EffectLibrary, fighters: &[Fighter], game: &GameFrames, frame: Frame, out: &mut Shown) {
     let models: Vec<(usize, u8)> = fighters.iter().map(|f| (f.track, f.character)).collect();
     for (k, f) in fighters.iter().enumerate() {
         let Some(track) = game.players.get(f.track) else {
             continue;
         };
+        let list: Vec<&MoveEffect> = moves::moves_of(&f.assets.code).collect();
+        if list.is_empty() {
+            continue;
+        }
         let state = |n: Frame| {
             let s = track.at(usize::try_from(n - game.first).ok()?)?;
-            shown(&models, k, s.character).then_some(*s)
+            (s.present && shown(&models, k, s.character)).then_some(*s)
         };
-        let animation = |st: u16| {
-            f.assets
-                .actions
-                .animation(&f.assets.anims, st)
-                .map(|(a, _)| a.name.as_str())
+        // the frames the script raised each flag on
+        let flags: Vec<(i32, u8)> = if list.iter().any(|m| matches!(m.start, Start::Toggle { .. })) {
+            let at = |n: Frame| state_at(fighters, &models, track, game.first, k, n);
+            script_events(at, |st| f.assets.script(st), frame - MOVE_LOOKBACK, frame)
+                .into_iter()
+                .filter_map(|(n, e)| match e {
+                    Event::Flag { bit } => Some((n, bit)),
+                    _ => None,
+                })
+                .collect()
+        } else {
+            Vec::new()
         };
-        let Some(s) = state(frame) else { continue };
-        let Some(anim) = animation(s.state) else {
-            continue;
-        };
-        for e in action_effects(&f.assets.code, anim) {
-            let Some(fi) = lib.files.iter().position(|n| *n == e.file) else {
+        let joints = Joints::new(f, track, game.first);
+        for (mi, m) in list.into_iter().enumerate() {
+            let bit = match m.start {
+                Start::Toggle { bit, .. } => Some(bit),
+                Start::Enter(_) => None,
+            };
+            let st = |n: Frame| {
+                let s = state(n)?;
+                Some((s.state, bit.is_some_and(|b| flags.contains(&(n, b)))))
+            };
+            let Some((f0, end)) = moves::span(m, st, frame, MOVE_LOOKBACK) else {
                 continue;
             };
-            if let Show::Stream { id, every } = e.show {
-                // a stream: a start every `every` frames of the action, over the particles' reach
-                for g in (frame - STREAM_FRAMES..=frame).rev() {
-                    let Some(p) = state(g) else { break };
-                    if !animation(p.state).is_some_and(|a| e.animations.contains(&a)) {
-                        break;
-                    }
-                    if (p.state_age as i32).rem_euclid(i32::from(every.max(1))) != 0 {
-                        continue;
-                    }
-                    let Some(at) = middle(f, track, game.first, g) else {
-                        continue;
-                    };
-                    let seed = (f.track as u64) << 48 ^ (g as u64) << 8 ^ u64::from(id);
-                    let run = Run::at(id, at, Mat3::IDENTITY, 1.0);
-                    particles(lib, &run, seed, frame - g, &mut out.particles);
+            let Some(s0) = state(f0) else { continue };
+            // its frames by age: it stands still while the fighter is in hitlag
+            let mut by_age = vec![f0];
+            for n in f0 + 1..=frame {
+                if state(n).is_some_and(|s| s.hitlag <= 0.0) {
+                    by_age.push(n);
                 }
+            }
+            let age = by_age.len() as i32 - 1;
+            let frame_of = |t: i32| by_age[usize::try_from(t).unwrap_or(0).min(by_age.len() - 1)];
+            // the age it was ended at by the move's code, if it was
+            let ended = end.map(|e| by_age.iter().filter(|&&n| n < e).count() as i32);
+            if std::env::var_os("SVR_FX_DEBUG").is_some() {
+                eprintln!(
+                    "move: frame {frame} fighter {k} id {:#x} from {f0} end {end:?} age {age}",
+                    m.id
+                );
+            }
+            if ended.is_some_and(|e| e <= 0) {
                 continue;
             }
-            let (model, age) = match e.show {
-                Show::Stream { .. } => continue,
-                Show::Model(m) => (m, s.state_age),
-                Show::ModelThrough(m) | Show::ModelTrailing(m) => {
-                    // back to the first frame of the run of this effect's actions
-                    let mut start = frame;
-                    while start > frame - ACTION_LOOKBACK
-                        && state(start - 1)
-                            .and_then(|p| animation(p.state))
-                            .is_some_and(|a| e.animations.contains(&a))
-                    {
-                        start -= 1;
+            let param = match m.param {
+                Param::Zero => 0.0,
+                Param::SpecialAttribute(o) => f.assets.special_attribute(o).unwrap_or(0.0).to_radians(),
+            };
+            let facing0 = sign(s0.facing);
+            let facing_on = |n: Frame| state(n).map_or(facing0, |s| sign(s.facing));
+            let seed = (f.track as u64) << 48 ^ (f0 as u64) << 16 ^ u64::from(m.id) << 4 ^ mi as u64;
+            for (i, p) in moves::pieces(m.id).into_iter().enumerate() {
+                let Some(&at) = m.at.get(p.arg) else { continue };
+                let joint = match at {
+                    At::Raw(j) => Some(usize::from(j)),
+                    At::Part(j) => Some(f.assets.script_bone(j, true)),
+                    At::Position => None,
+                };
+                let origin = Vec3::new(s0.x, s0.y, 0.0);
+                // where it is `t` frames after it started
+                let place = |t: i32| -> Option<Vec3> {
+                    match (p.hold, joint) {
+                        (_, None) => Some(origin),
+                        (Hold::Fixed, Some(j)) => joints.point(f0, j),
+                        (_, Some(j)) => joints.point(frame_of(t), j),
                     }
-                    (m, (frame - start) as f32)
+                };
+                let turn = |t: i32| -> Mat3 {
+                    let n = frame_of(t);
+                    let own = match p.turn {
+                        Turn::None => Mat3::IDENTITY,
+                        Turn::Facing => Mat3::from_rotation_y(facing0 * FRAC_PI_2),
+                        Turn::FacingFollow => Mat3::from_rotation_y(facing_on(n) * FRAC_PI_2),
+                        Turn::Travel => {
+                            let way = facing_on(n);
+                            let tilt = FRAC_PI_2 - travel_angle(track, game.first, f0, n);
+                            Mat3::from_rotation_z(-way * tilt) * Mat3::from_rotation_y(way * FRAC_PI_2)
+                        }
+                        Turn::Tilted => {
+                            let way = facing_on(n);
+                            Mat3::from_rotation_z(-way * param) * Mat3::from_rotation_y(way * FRAC_PI_2)
+                        }
+                    };
+                    match (p.hold, joint) {
+                        (Hold::FollowTurning, Some(j)) => joints.joint(n, j).map_or(own, turn_of) * own,
+                        _ => own,
+                    }
+                };
+                let size = if p.fighter_scale { f.assets.scale } else { 1.0 };
+                let seed = seed ^ (i as u64) << 8;
+                match p.thing {
+                    Thing::Model { file, index } => {
+                        let Some(key) = lib.key(file, index) else { continue };
+                        let placed = |t: i32| {
+                            Some(
+                                Mat4::from_translation(place(t)?)
+                                    * Mat4::from_mat3(turn(t))
+                                    * Mat4::from_scale(Vec3::splat(size)),
+                            )
+                        };
+                        show_model(lib, key, &placed, age, Length::Game(ended), seed, out);
+                    }
+                    Thing::Generator(gid) => {
+                        let Some(pos) = place(0) else { continue };
+                        let follow = |t: i32| place(t);
+                        // a generator made on a joint turns its particles with the joint
+                        let orient = match (p.turn, joint) {
+                            (Turn::None, Some(j)) => joints.joint(f0, j).map_or(Mat3::IDENTITY, turn_of),
+                            _ => turn(0),
+                        };
+                        let run = Run {
+                            follow: (p.hold != Hold::Fixed)
+                                .then_some(&follow as &dyn Fn(i32) -> Option<Vec3>),
+                            flip: p.turn != Turn::None && facing0 < 0.0,
+                            lifetime: ended,
+                            ..Run::at(gid, pos, orient, size)
+                        };
+                        particles(lib, &run, seed, age, &mut out.particles);
+                    }
                 }
-            };
-            let key = model_key(fi, model);
-            let (Some(m), Some(pos)) = (lib.models.get(&key), middle(f, track, game.first, frame)) else {
-                continue;
-            };
-            let facing = if s.facing < 0.0 { -1.0 } else { 1.0 };
-            let turn = match e.show {
-                Show::ModelTrailing(_) => {
-                    let back = state(frame - 1).map_or(Vec2::ZERO, |p| Vec2::new(p.x - s.x, p.y - s.y));
-                    let back = back.try_normalize().unwrap_or(Vec2::NEG_Y);
-                    // the model's up along `back`, its x across it in the stage's plane
-                    Mat4::from_cols(
-                        Vec4::new(back.y, -back.x, 0.0, 0.0),
-                        Vec4::new(back.x, back.y, 0.0, 0.0),
-                        Vec4::Z,
-                        Vec4::W,
-                    )
-                }
-                _ => Mat4::from_scale(Vec3::new(facing, 1.0, 1.0)),
-            };
-            let place = Mat4::from_translation(pos) * turn;
-            // (one shown through its actions lasts as long as they do)
-            // (one shown through its actions lasts as long as they do; its animation loops by
-            // itself: the reflector's pulses every 6 frames though the file says 0.1)
-            if matches!(e.show, Show::ModelThrough(_) | Show::ModelTrailing(_)) || !m.ended(age) {
-                out.models.push((key, m.pose(age, place)));
             }
         }
     }
@@ -720,7 +1018,7 @@ pub fn pose(lib: &EffectLibrary, fighters: &[Fighter], game: &GameFrames, frame:
     script_effects(lib, fighters, game, frame, &mut shown);
     hits(lib, fighters, game, frame, &mut shown);
     smoke(lib, fighters, game, frame, &mut shown);
-    actions(lib, fighters, game, frame, &mut shown);
+    moves(lib, fighters, game, frame, &mut shown);
     trails(fighters, game, frame, &mut shown);
     shown.models.extend(deaths(lib, game, frame));
     shown

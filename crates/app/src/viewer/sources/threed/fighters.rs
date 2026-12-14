@@ -216,7 +216,10 @@ pub fn pose(fighters: &[Fighter], game: &GameFrames, i: usize, frame: Frame) -> 
             // a throw's victim plays the thrower's animation for it (`svr_render3d::thrown`)
             let posed = thrower(fighters, &models, game, i, k)
                 .and_then(|t| a.pose_thrown(s.state, s.state_age, place, &t.assets))
-                .unwrap_or_else(|| a.pose(held.state, held.state_age, held.airborne, place));
+                .unwrap_or_else(|| {
+                    let turn = track.and_then(|t| super::effects::body_turn(f, t, game.first, frame));
+                    a.pose_turned(held.state, held.state_age, held.airborne, place, turn)
+                });
             let [r, g, b] = port_rgb(track.map_or(0, |t| t.port));
             let shield = st.shielding().then(|| {
                 let at = centre(posed.meshes.get(..posed.body).unwrap_or(&posed.meshes))

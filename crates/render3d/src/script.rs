@@ -54,6 +54,38 @@ pub enum Event {
     Color { id: u8, frames: u32 },
     /// The end of a colour animation (code 47).
     ColorEnd { id: u8 },
+    /// A hitbox made or changed (code 11).
+    Hitbox(Hitbox),
+    /// One hitbox taken away (code 15), by its id.
+    HitboxOff { id: u8 },
+    /// Every hitbox taken away (code 16).
+    HitboxesOff,
+    /// One of the flags a fighter's own code watches for (the game's `throw_flags` bits, set by
+    /// codes 20 to 24 and cleared every frame): the bit number.
+    Flag { bit: u8 },
+}
+
+/// A hitbox as the script makes it (code 11, the game's `ftAction_8007121C`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Hitbox {
+    /// Which of the fighter's four hitboxes (a lower one wins when two hit at once).
+    pub id: u8,
+    pub bone: u8,
+    pub common_bone: bool,
+    pub damage: u16,
+    /// Radius (world units, times the fighter's size unless `ignore_scale`).
+    pub size: f32,
+    /// Offset in the joint's space.
+    pub offset: Vec3,
+    pub angle: u16,
+    pub growth: u16,
+    pub set_knockback: u16,
+    pub base_knockback: u16,
+    /// The game's `HitElement` (0 normal, 1 fire, 2 electric, 3 slash, 4 coin, 5 ice, ...).
+    pub element: u8,
+    /// The hit sound's strength (0 to 7).
+    pub severity: u8,
+    pub ignore_scale: bool,
 }
 
 /// A script run out as a timeline.
@@ -233,6 +265,40 @@ impl Run<'_, '_> {
             47 => Event::ColorEnd {
                 id: ((w >> 18) & 0xff) as u8,
             },
+            // the bit fields as the game's `spawn_hitbox_0` to `_4` lay them out
+            11 => {
+                let w3 = a.u32(at + 12).ok()?;
+                let w4 = a.u32(at + 16).ok()?;
+                Event::Hitbox(Hitbox {
+                    id: ((w >> 23) & 7) as u8,
+                    bone: ((w >> 11) & 0xff) as u8,
+                    common_bone: w & (1 << 10) != 0,
+                    damage: (w & 0x3ff) as u16,
+                    size: f32::from(a.u16(at + 4).ok()?) / 256.0,
+                    offset: Vec3::new(f(6).ok()?, f(8).ok()?, f(10).ok()?),
+                    angle: (w3 >> 23) as u16,
+                    growth: ((w3 >> 14) & 0x1ff) as u16,
+                    set_knockback: ((w3 >> 5) & 0x1ff) as u16,
+                    ignore_scale: w3 & (1 << 2) != 0,
+                    base_knockback: (w4 >> 23) as u16,
+                    element: ((w4 >> 18) & 0x1f) as u8,
+                    severity: ((w4 >> 7) & 7) as u8,
+                })
+            }
+            15 => Event::HitboxOff {
+                id: (w & 0x03ff_ffff).min(255) as u8,
+            },
+            16 => Event::HitboxesOff,
+            // `ftAction_800718A4` (index 0: bit 3, 1: bit 4), `_80071908` (bit 1),
+            // `_8007192C` (bit 2), `_80071974` (bit 0)
+            20 => match w & 0x03ff_ffff {
+                0 => Event::Flag { bit: 3 },
+                1 => Event::Flag { bit: 4 },
+                _ => return None,
+            },
+            21 => Event::Flag { bit: 1 },
+            22 => Event::Flag { bit: 2 },
+            24 => Event::Flag { bit: 0 },
             _ => return None,
         })
     }
@@ -315,6 +381,50 @@ mod tests {
         assert_eq!(s.between(None, 4.0).len(), 1);
         assert_eq!(s.between(Some(4.0), 6.0).len(), 1);
         assert_eq!(s.between(Some(6.0), 20.0).len(), 1);
+    }
+
+    #[test]
+    fn hitboxes_and_flags() {
+        let mut b = Builder::default();
+        // hitbox 1 on common bone 4, 18 damage, size 3, offset (1, -2, 0.5), angle 361,
+        // growth 70, base 30, electric, severity 3; flag bit 1; hitbox 1 off; all off
+        let at = script(
+            &mut b,
+            &[
+                cmd(11, 1 << 23 | 4 << 11 | 1 << 10 | 18),
+                (768 << 16) as u32 | 256,
+                ((-512i32 as u32 & 0xffff) << 16) | 128,
+                361 << 23 | 70 << 14,
+                30 << 23 | 2 << 18 | 3 << 7,
+                cmd(21, 0),
+                cmd(15, 1),
+                cmd(16, 0),
+                0,
+            ],
+        );
+        b.public("x", at);
+        let a = Archive::parse(&b.build()).unwrap();
+        let s = parse(&a, at);
+        let events: Vec<Event> = s.events.iter().map(|e| e.1).collect();
+        let Event::Hitbox(h) = events[0] else {
+            panic!("{:?}", events[0]);
+        };
+        assert_eq!((h.id, h.bone, h.common_bone, h.damage), (1, 4, true, 18));
+        assert_eq!(h.size, 3.0);
+        assert_eq!(h.offset, Vec3::new(1.0, -2.0, 0.5));
+        assert_eq!(
+            (h.angle, h.growth, h.set_knockback, h.base_knockback),
+            (361, 70, 0, 30)
+        );
+        assert_eq!((h.element, h.severity, h.ignore_scale), (2, 3, false));
+        assert_eq!(
+            &events[1..],
+            &[
+                Event::Flag { bit: 1 },
+                Event::HitboxOff { id: 1 },
+                Event::HitboxesOff
+            ]
+        );
     }
 
     #[test]
