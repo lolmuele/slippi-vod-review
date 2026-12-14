@@ -226,6 +226,18 @@ impl FighterData {
             .collect()
     }
 
+    /// The fighter's own attributes as numbers, by offset / 4 (`SBM_FighterData` +4, the
+    /// game's `ext_attr`; up to [`SPECIAL_ATTRIBUTES_SIZE`] bytes, fewer where the file ends).
+    pub fn special_attributes(&self) -> Vec<f32> {
+        let a = &self.archive;
+        let Some(attrs) = self.root.checked_add(4).and_then(|p| a.ptr(p).ok().flatten()) else {
+            return Vec::new();
+        };
+        (0..SPECIAL_ATTRIBUTES_SIZE / 4)
+            .map_while(|i| a.f32(attrs.checked_add(i * 4)?).ok())
+            .collect()
+    }
+
     /// The shield size from the common attributes (`SBM_CommonFighterAttributes` +0x90,
     /// HSDLib's `ShieldSize`); `None` when absent or absurd.
     pub fn shield_size(&self) -> Option<f32> {
@@ -428,10 +440,18 @@ pub struct FighterAssets {
     pub camera_box: crate::gamecam::SubjectBox,
     /// [`FighterData::common_attributes`].
     pub attributes: Vec<f32>,
+    /// [`FighterData::special_attributes`].
+    pub special_attributes: Vec<f32>,
+    /// Where the fighter can be hit ([`crate::effects::hits::Hurtbox`]; empty when the file
+    /// has none).
+    pub hurtboxes: Vec<crate::effects::hits::Hurtbox>,
 }
 
 /// The size of the common attribute block (the game's `ftCo_DatAttrs`).
 const COMMON_ATTRIBUTES_SIZE: u32 = 0x184;
+
+/// How much of a fighter's own attribute block is read (more than any fighter's).
+pub const SPECIAL_ATTRIBUTES_SIZE: u32 = 0x200;
 
 /// The shield size used when a data file has none (about the cast's middle; our own number).
 pub const DEFAULT_SHIELD_SIZE: f32 = 14.0;
@@ -560,6 +580,9 @@ impl FighterAssets {
         let trail = crate::trail::TrailDesc::read(&data.archive, data.root(), code);
         let camera_box = data.camera_box().unwrap_or_default();
         let attributes = data.common_attributes();
+        let special_attributes = data.special_attributes();
+        let hurtboxes =
+            crate::effects::hits::Hurtbox::read_all(&data.archive, data.root()).unwrap_or_default();
         let state_entries = motion.map_or_else(Vec::new, |m| {
             let n = usize::from(crate::motion::COMMON_STATES) + m.own_states(code);
             (0..n)
@@ -598,6 +621,8 @@ impl FighterAssets {
             trail,
             camera_box,
             attributes,
+            special_attributes,
+            hurtboxes,
         })
     }
 
@@ -608,6 +633,22 @@ impl FighterAssets {
             .get(usize::from(offset) / 4)
             .copied()
             .filter(|v| v.is_finite())
+    }
+
+    /// The fighter's own attribute at byte `offset` (`None` past the file's block or when not a
+    /// usable number).
+    pub fn special_attribute(&self, offset: u16) -> Option<f32> {
+        self.special_attributes
+            .get(usize::from(offset) / 4)
+            .copied()
+            .filter(|v| v.is_finite())
+    }
+
+    /// The common attribute at byte `offset` read as a whole number (`None` past the block).
+    pub fn attribute_int(&self, offset: u16) -> Option<i32> {
+        self.attributes
+            .get(usize::from(offset) / 4)
+            .map(|v| v.to_bits() as i32)
     }
 
     /// The `TransN` joint (see [`trans_n`]).
@@ -628,7 +669,21 @@ impl FighterAssets {
     /// ([`crate::actions::stand_in`] while thrown or held), else the Fall state's in the air and
     /// the Wait state's on the ground (looping), else the bind pose.
     pub fn pose(&self, state: u16, frame: f32, airborne: bool, place: Mat4) -> Posed {
-        let (joints, animation, matched) = self.pose_joints(state, frame, airborne, place);
+        self.pose_turned(state, frame, airborne, place, None)
+    }
+
+    /// As [`FighterAssets::pose`], with one joint's rotation about its x axis set to `turn`
+    /// (joint, radians) over what the animation gives, as a move's code turns the fighter
+    /// (Firefox's `ftPartSetRotX`).
+    pub fn pose_turned(
+        &self,
+        state: u16,
+        frame: f32,
+        airborne: bool,
+        place: Mat4,
+        turn: Option<(usize, f32)>,
+    ) -> Posed {
+        let (joints, animation, matched) = self.pose_joints_turned(state, frame, airborne, place, turn);
         self.posed(joints, animation, matched)
     }
 
@@ -657,6 +712,19 @@ impl FighterAssets {
         airborne: bool,
         place: Mat4,
     ) -> (Vec<Mat4>, Option<(String, f32)>, bool) {
+        self.pose_joints_turned(state, frame, airborne, place, None)
+    }
+
+    /// As [`FighterAssets::pose_joints`], with one joint turned as
+    /// [`FighterAssets::pose_turned`] says.
+    pub fn pose_joints_turned(
+        &self,
+        state: u16,
+        frame: f32,
+        airborne: bool,
+        place: Mat4,
+        turn: Option<(usize, f32)>,
+    ) -> (Vec<Mat4>, Option<(String, f32)>, bool) {
         let matched = self.actions.animation(&self.anims, state);
         let anim = matched.or_else(|| {
             let held = crate::actions::stand_in(state).and_then(|s| self.actions.animation(&self.anims, s));
@@ -684,6 +752,11 @@ impl FighterAssets {
                     && let Some(j) = srt.get_mut(trans_n(&self.code))
                 {
                     j.trans = [0.0; 3];
+                }
+                if let Some((j, x)) = turn
+                    && let Some(j) = srt.get_mut(j)
+                {
+                    j.rot[0] = x;
                 }
                 let joints = pose(&self.model.tree, &srt, place);
                 (joints, Some((a.name.clone(), f)), matched.is_some())

@@ -159,14 +159,6 @@ pub fn state_left(at: impl Fn(i32) -> Option<StateFrame>, from: i32, to: i32) ->
     (from + 1..=to).find(|&f| at(f).is_none_or(|s| s.state != start))
 }
 
-/// The particle generators in `EfCoData.dat` the game shows where a hit lands (a fighter taking
-/// damage), found by watching it in Dolphin, with how many frames each shows (`None`: until it
-/// ends): a yellow flash (its generator goes on to give off white smoke the game doesn't show
-/// for a hit, so only its first frames), and the spark that turns from a red star to a blue
-/// burst to a green starburst. Hits of other elements (fire, electric, slash) have sparks of
-/// their own that aren't told apart yet.
-pub const HIT_PARTICLES: [(u32, Option<i32>); 2] = [(183, Some(1)), (2, None)];
-
 /// The frames in `from..=to` on which the fighter took damage: its percent (`at(f)`; `None`:
 /// not in the game) went up from the frame before. A respawn sets it back to 0, which isn't one.
 pub fn damage_frames(at: impl Fn(i32) -> Option<f32>, from: i32, to: i32) -> Vec<i32> {

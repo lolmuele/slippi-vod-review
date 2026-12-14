@@ -9,18 +9,20 @@
 //!
 //! Which effect the game plays on which occasion, where and how it is placed is game logic; what
 //! this module knows of it, and where that knowledge comes from, is in [`dispatch`] (the effects
-//! the fighters' scripts start), [`events`] and [`states`].
+//! the fighters' scripts start), [`events`], [`hits`] (where hits land and the sparks they
+//! make), [`launch`] and [`moves`] (the effects the special moves' code starts).
 
 pub mod dispatch;
 pub mod events;
+pub mod hits;
 pub mod launch;
-pub mod states;
+pub mod moves;
 
 use crate::LoadError;
 use crate::anim::{Srt, rest_pose, track};
 use crate::hsd::aobj::{AObj, MatAnim, load_anim_joint, load_mat_anim_joint};
 use crate::hsd::archive::{Archive, HsdError, Result};
-use crate::hsd::scene::{JointTree, PeDesc, load_joint};
+use crate::hsd::scene::{JointTree, PeDesc, jflag, load_joint};
 use crate::iso::GameFiles;
 use crate::material::{TexTable, animate, tex_table, visibility};
 use crate::model::{PreparedModel, Textures, WorldMesh};
@@ -128,6 +130,58 @@ fn emits(anims: &[Option<AObj>]) -> Vec<Emit> {
     out
 }
 
+/// The most particle references a joint's list is read for (more than any effect has).
+const MAX_PARTICLE_REFS: usize = 16;
+
+/// The generators a model's particle joints start (`JOBJ_PTCL`: the joint holds, in place of
+/// its meshes, a list of particle references, bank in the low 6 bits and the generator's id
+/// above). The game starts each once, on the joint, the first time the joint is drawn
+/// (`HSD_JObjDisp`, `efLib_Cb_SPtcl`): when it is first not hidden.
+fn static_emits(a: &Archive, tree: &JointTree, anims: &[Option<AObj>], frames: f32) -> Vec<Emit> {
+    let mut out = Vec::new();
+    // the first frame each joint shows (`None`: never within the effect's length)
+    let last = (frames.ceil() as i32).clamp(1, 600);
+    let mut first: Vec<Option<f32>> = vec![None; tree.joints.len()];
+    for (j, jo) in tree.joints.iter().enumerate() {
+        if jo.flags & jflag::PTCL == 0 {
+            continue;
+        }
+        let mut refs = Vec::new();
+        let mut node = a.ptr(jo.offset + 0x10).ok().flatten();
+        while let Some(n) = node {
+            if refs.len() >= MAX_PARTICLE_REFS {
+                break;
+            }
+            let Ok(data) = a.u32(n + 4) else { break };
+            refs.push(data);
+            node = a.ptr(n).ok().flatten();
+        }
+        if refs.is_empty() {
+            continue;
+        }
+        if first.iter().all(Option::is_none) {
+            for t in 0..=last {
+                let (_, hidden) = joint_values(tree, anims, t as f32);
+                for (k, f) in first.iter_mut().enumerate() {
+                    if f.is_none() && !hidden.get(k).copied().unwrap_or(false) {
+                        *f = Some(t as f32);
+                    }
+                }
+            }
+        }
+        let Some(frame) = first[j] else { continue };
+        for data in refs {
+            out.push(Emit {
+                joint: j,
+                frame,
+                id: (data >> 6) & 0x00FF_FFFF,
+                period: None,
+            });
+        }
+    }
+    out
+}
+
 /// An effect file read from the disc.
 #[derive(Debug)]
 pub struct EffectFile {
@@ -201,11 +255,14 @@ fn read_model(a: &Archive, at: u32, index: usize) -> Result<Option<EffectModel>>
         Some(o) => load_mat_anim_joint(a, o).unwrap_or_default(),
         None => Vec::new(),
     };
+    let frames = if frames.is_finite() { frames.max(0.0) } else { 0.0 };
+    let mut all = emits(&anims);
+    all.extend(static_emits(a, &tree, &anims, frames));
     Ok(Some(EffectModel {
         index,
-        frames: if frames.is_finite() { frames.max(0.0) } else { 0.0 },
+        frames,
         tree,
-        emits: emits(&anims),
+        emits: all,
         anims,
         mat_anims,
     }))
@@ -232,7 +289,8 @@ pub struct PosedEffect {
 impl PreparedEffect {
     /// Decode `model`'s meshes (and its texture animations' images) into `textures`.
     pub fn new(a: &Archive, model: EffectModel, textures: &mut Textures) -> Result<PreparedEffect> {
-        let prepared = PreparedModel::new(a, &model.tree, textures, &|_| true)?;
+        // (meshes of joints drawn hidden are kept: their visibility tracks show them)
+        let prepared = PreparedModel::with_hidden(a, &model.tree, textures, &|_| true)?;
         let mesh_mat = prepared
             .meshes
             .iter()
@@ -262,6 +320,14 @@ impl PreparedEffect {
     /// Whether the effect is over at `age` frames after it started.
     pub fn ended(&self, age: f32) -> bool {
         age >= self.model.frames
+    }
+
+    /// How many frames the game keeps the effect when nothing ends it sooner (`efLib_Create`
+    /// counts down the whole frames of its length); `None`: until the code that started it
+    /// ends it (a length under one frame, as the reflector's).
+    pub fn lifetime(&self) -> Option<i32> {
+        let n = self.model.frames as i32;
+        (n > 0).then_some(n)
     }
 
     /// Its joints in the world `age` frames after it started, placed by `place`.
@@ -297,12 +363,16 @@ impl PreparedEffect {
     }
 }
 
-/// Each joint's values at `t` (rotation, translation, scale) and whether a visibility track hides
-/// it (a hidden branch hides its subtree).
+/// Each joint's values at `t` (rotation, translation, scale) and whether it is hidden. As HSD
+/// does it: a joint starts hidden when drawn so (`JOBJ_HIDDEN`); its branch visibility track
+/// hides or shows it and everything under it, its node track only it, the tracks applied from
+/// the root down (a joint's own tracks after its parents').
 fn joint_values(tree: &JointTree, anims: &[Option<AObj>], t: f32) -> (Vec<Srt>, Vec<bool>) {
     let mut srt = rest_pose(tree);
     let n = tree.joints.len();
-    let (mut node, mut branch) = (vec![false; n], vec![false; n]);
+    // each joint's own visibility values at `t` (shown?): node, branch
+    let mut node: Vec<Option<bool>> = vec![None; n];
+    let mut branch: Vec<Option<bool>> = vec![None; n];
     for (j, a) in anims.iter().enumerate().take(n) {
         let (Some(a), Some(s)) = (a, srt.get_mut(j)) else {
             continue;
@@ -318,22 +388,19 @@ fn joint_values(tree: &JointTree, anims: &[Option<AObj>], t: f32) -> (Vec<Srt>, 
                 _ => {}
             }
         }
-        let (nd, br) = visibility(a, at);
-        node[j] = nd.is_some_and(|v| !v);
-        branch[j] = br.is_some_and(|v| !v);
+        (node[j], branch[j]) = visibility(a, at);
     }
-    let mut hidden = node;
-    for j in 0..n {
-        let parent_hidden = tree.joints[j]
-            .parent
-            .and_then(|p| branch.get(p).copied())
-            .unwrap_or(false);
-        if parent_hidden {
-            branch[j] = true;
-        }
-        if branch[j] {
-            hidden[j] = true;
-        }
+    // what the nearest branch track at or above each joint says (joints are in preorder)
+    let mut inherited: Vec<Option<bool>> = vec![None; n];
+    let mut hidden = vec![false; n];
+    for (j, jo) in tree.joints.iter().enumerate() {
+        let from_parent = jo.parent.and_then(|p| inherited.get(p).copied().flatten());
+        inherited[j] = branch[j].or(from_parent);
+        hidden[j] = match (node[j], inherited[j]) {
+            (Some(shown), _) => !shown,
+            (None, Some(shown)) => !shown,
+            (None, None) => jo.flags & jflag::HIDDEN != 0,
+        };
     }
     (srt, hidden)
 }
@@ -369,6 +436,68 @@ mod tests {
                 let _ = EffectFile::parse(&bytes);
             }
         }
+    }
+
+    #[test]
+    fn visibility_tracks_show_hidden_joints_as_hsd_does() {
+        use crate::anim::{Key, Op, Track};
+        use crate::hsd::aobj::jtrack;
+        use crate::hsd::scene::JObj;
+        let joint = |index: usize, parent: Option<usize>, flags: u32| JObj {
+            offset: 0,
+            index,
+            parent,
+            flags,
+            rot: [0.0; 3],
+            scale: [1.0; 3],
+            trans: [0.0; 3],
+            inv_bind: None,
+            children: Vec::new(),
+            dobjs: Vec::new(),
+            spline: None,
+            instance: None,
+        };
+        let show = |kind: u8, keys: &[(f32, f32)]| AObj {
+            flags: 0,
+            end: 40.0,
+            tracks: vec![Track {
+                kind,
+                start: 0.0,
+                keys: keys
+                    .iter()
+                    .map(|&(frame, value)| Key {
+                        frame,
+                        value,
+                        tan: 0.0,
+                        op: Op::Constant,
+                    })
+                    .collect(),
+            }],
+            object: None,
+        };
+        // root; a hidden joint whose branch track shows it from 10 to 20, with a hidden child;
+        // a hidden joint without tracks; a joint whose node track hides it from 5
+        let tree = JointTree {
+            joints: vec![
+                joint(0, None, 0),
+                joint(1, Some(0), jflag::HIDDEN),
+                joint(2, Some(1), jflag::HIDDEN),
+                joint(3, Some(0), jflag::HIDDEN),
+                joint(4, Some(0), 0),
+            ],
+            dobjs: Vec::new(),
+        };
+        let anims = vec![
+            None,
+            Some(show(jtrack::BRANCH, &[(0.0, 0.0), (10.0, 1.0), (20.0, 0.0)])),
+            None,
+            None,
+            Some(show(jtrack::NODE, &[(0.0, 1.0), (5.0, 0.0)])),
+        ];
+        let hidden = |t: f32| joint_values(&tree, &anims, t).1;
+        assert_eq!(hidden(2.0), vec![false, true, true, true, false]);
+        assert_eq!(hidden(12.0), vec![false, false, false, true, true]);
+        assert_eq!(hidden(25.0), vec![false, true, true, true, true]);
     }
 
     #[test]

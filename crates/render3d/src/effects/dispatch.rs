@@ -79,7 +79,7 @@ pub struct Spawn {
 }
 
 impl Spawn {
-    const fn of(thing: Thing, anchor: Anchor) -> Spawn {
+    pub(crate) const fn of(thing: Thing, anchor: Anchor) -> Spawn {
         Spawn {
             thing,
             anchor,
@@ -90,23 +90,23 @@ impl Spawn {
             lifetime: None,
         }
     }
-    const fn facing(mut self, f: Facing) -> Spawn {
+    pub(crate) const fn facing(mut self, f: Facing) -> Spawn {
         self.facing = f;
         self
     }
-    const fn floor(mut self) -> Spawn {
+    pub(crate) const fn floor(mut self) -> Spawn {
         self.floor = true;
         self
     }
-    const fn random_z(mut self) -> Spawn {
+    pub(crate) const fn random_z(mut self) -> Spawn {
         self.random_z = true;
         self
     }
-    const fn size(mut self, s: Size) -> Spawn {
+    pub(crate) const fn size(mut self, s: Size) -> Spawn {
         self.size = s;
         self
     }
-    const fn lifetime(mut self, frames: u16) -> Spawn {
+    pub(crate) const fn lifetime(mut self, frames: u16) -> Spawn {
         self.lifetime = Some(frames);
         self
     }
