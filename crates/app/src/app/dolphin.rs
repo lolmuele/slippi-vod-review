@@ -19,7 +19,7 @@ use svr_core::settings::Settings;
 pub enum DolphinAction {
     Send(DolphinCommand),
     /// Save these settings (a path was chosen or reset).
-    Save(Settings),
+    Save(Box<Settings>),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -250,7 +250,7 @@ impl DolphinWindow {
             if settings.dolphin_path.is_some() && ui.button("Use Slippi Launcher's").clicked() {
                 let mut s = settings.clone();
                 s.dolphin_path = None;
-                actions.push(DolphinAction::Save(s));
+                actions.push(DolphinAction::Save(Box::new(s)));
             }
         });
         ui.add_space(6.0);
@@ -281,7 +281,7 @@ impl DolphinWindow {
             if settings.iso_path.is_some() && ui.button("Use Slippi Launcher's").clicked() {
                 let mut s = settings.clone();
                 s.iso_path = None;
-                actions.push(DolphinAction::Save(s));
+                actions.push(DolphinAction::Save(Box::new(s)));
             }
         });
     }
@@ -310,7 +310,7 @@ impl DolphinWindow {
         let what = *what;
         self.picker = None;
         if let Some(path) = picked {
-            actions.push(DolphinAction::Save(with_path(settings, what, path)));
+            actions.push(DolphinAction::Save(Box::new(with_path(settings, what, path))));
         }
     }
 

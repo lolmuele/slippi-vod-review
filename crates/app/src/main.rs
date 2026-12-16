@@ -694,7 +694,7 @@ impl eframe::App for SvrApp {
                 let Some(services) = &self.services else { break };
                 match action {
                     DolphinAction::Send(c) => services.send(Command::Dolphin(c)),
-                    DolphinAction::Save(s) => services.send(Command::Settings(SettingsCommand::Update(s))),
+                    DolphinAction::Save(s) => services.send(Command::Settings(SettingsCommand::Update(*s))),
                 }
             }
         }
@@ -786,7 +786,7 @@ impl eframe::App for SvrApp {
                         BrowserAction::Open(path) => self.tabs.open(ui.ctx(), path, None),
                         BrowserAction::SaveSettings(s) => {
                             if let Some(services) = &self.services {
-                                services.send(Command::Settings(SettingsCommand::Update(s)));
+                                services.send(Command::Settings(SettingsCommand::Update(*s)));
                             }
                         }
                         BrowserAction::EditFolders => self.replay_dirs.open = true,

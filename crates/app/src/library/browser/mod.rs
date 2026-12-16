@@ -25,7 +25,7 @@ pub enum BrowserAction {
     /// Open the replay (Enter or double-click) in a viewer tab.
     Open(PathBuf),
     /// Store changed settings (pinned players).
-    SaveSettings(Settings),
+    SaveSettings(Box<Settings>),
     /// Show the replay folders window.
     EditFolders,
 }
@@ -173,7 +173,7 @@ impl Browser {
             {
                 let mut s = s.clone();
                 s.pinned_players.push(player);
-                actions.push(BrowserAction::SaveSettings(s));
+                actions.push(BrowserAction::SaveSettings(Box::new(s)));
             }
 
             let ch_text = self
@@ -258,7 +258,7 @@ impl Browser {
                     {
                         let mut s = s.clone();
                         s.pinned_players.retain(|q| q != p);
-                        actions.push(BrowserAction::SaveSettings(s));
+                        actions.push(BrowserAction::SaveSettings(Box::new(s)));
                         ui.close();
                     }
                 });
