@@ -32,5 +32,6 @@ Open issues
 - Pokemon Stadium Screen Flickers and artifacts in 3d viewer, either fix or disable fully [fixed in #59]
   ! The big screen now shows one layer at a time, as the game does: the coming type's picture during a transformation announcement, black otherwise (the game's other pictures are random and its text isn't drawn).
 
-- Some events like missed tech or ledge option or neutral wins or stuff like that that doesn't need to clutter the timeline and is turned off most times could be shown in the viewer instead,
+- Some events like missed tech or ledge option or neutral wins or stuff like that that doesn't need to clutter the timeline and is turned off most times could be shown in the viewer instead, [fixed in #62]
   same for punished habits, maybe just a little notification for stuff like that. a popup like "habit (tech roll out) punished" or neutral win -> punish could pop up non intrusively. maybe this is also just an option or events could be moved to either the timeline or the viewer or both?
+  ! Events panel: each type now has a "Timeline" and a "Pop-up" checkbox, so it can be on the timeline, pop up in the view, both or neither. A pop-up shows in the view's top-right corner from the event's first frame for 2.5 s and fades out; it also shows when you step, seek or pause there. By default neutral wins, missed techs, ledge options and punished habits pop up; "Save as default" keeps your choice for new tabs, and each tab's choice is saved in sessions. Pop-up-only events are still in the events list and E / Shift+E go to them.

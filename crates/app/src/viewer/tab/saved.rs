@@ -2,7 +2,9 @@
 //! [`ViewerTab::from_state`], and whether the tab has unsaved changes.
 
 use super::ViewerTab;
-use crate::session::state::{Baseline, Camera, TabContent, TabDisplay, unsaved};
+use crate::session::state::{
+    Baseline, Camera, TabContent, TabDisplay, popup_types_in, unsaved, with_popup_types,
+};
 use crate::viewer::events::{EventLayout, TabEvents};
 use crate::viewer::markers::Markers;
 use crate::viewer::sources::twod::camera::CameraMode;
@@ -66,7 +68,8 @@ impl ViewerTab {
         tab.events = TabEvents::new(
             chosen,
             EventLayout::from_flags(display.combined_events, display.events_by_player),
-        );
+        )
+        .with_popups(popup_types_in(&state.view.display));
         tab.session = TabSession {
             uuid: state.id,
             saved: Some(Box::new(Baseline::new(state.clone()))),
@@ -108,7 +111,10 @@ impl ViewerTab {
                 speed,
                 source: SourceKind::TwoD,
                 enabled_event_types: self.events.saved_list(&self.event_prefs),
-                display: self.display().merge_into(&self.session.display_base),
+                display: with_popup_types(
+                    self.display().merge_into(&self.session.display_base),
+                    self.events.saved_popups(&self.event_prefs),
+                ),
             },
         }
     }
@@ -121,6 +127,7 @@ impl ViewerTab {
     /// Whether the tab has changes a save would keep (see [`unsaved`]).
     pub fn is_unsaved(&self) -> bool {
         let event_types = self.events.saved_list(&self.event_prefs);
+        let popup_types = self.events.saved_popups(&self.event_prefs);
         let now = TabContent {
             replay: self.path(),
             custom_title: self.custom_title.as_deref(),
@@ -129,6 +136,7 @@ impl ViewerTab {
             display: self.display(),
             source: SourceKind::TwoD,
             event_types: &event_types,
+            popup_types: popup_types.as_deref(),
         };
         unsaved(&now, self.session.saved.as_deref())
     }

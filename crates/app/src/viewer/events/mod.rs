@@ -6,6 +6,7 @@
 //! without egui); [`service`] runs detection for all tabs on one background thread
 //! (`svr_analysis::events::Worker`, cached by the replay's hash); [`ui`] is the side-panel section.
 
+pub mod popup;
 pub mod service;
 pub mod ui;
 
@@ -30,6 +31,16 @@ pub struct EventPrefs {
     pub thresholds: EventThresholds,
     /// Types a tab shows until its user picks others.
     pub defaults: Vec<String>,
+    /// Types a tab pops up in the view until its user picks others.
+    pub popup_defaults: Vec<String>,
+}
+
+/// Types that pop up in the view by default: frequent ones that would crowd the timeline
+/// (the owner's examples in `issues.txt`).
+pub const DEFAULT_POPUPS: [&str; 4] = ["neutral-win", "missed-tech", "ledge-option", "punished-habit"];
+
+fn default_popups() -> Vec<String> {
+    DEFAULT_POPUPS.iter().map(|s| s.to_string()).collect()
 }
 
 impl Default for EventPrefs {
@@ -37,6 +48,7 @@ impl Default for EventPrefs {
         Self {
             thresholds: EventThresholds::default(),
             defaults: svr_analysis::events::default_enabled(),
+            popup_defaults: default_popups(),
         }
     }
 }
@@ -49,6 +61,7 @@ impl EventPrefs {
                 .default_event_types
                 .clone()
                 .unwrap_or_else(svr_analysis::events::default_enabled),
+            popup_defaults: s.default_popup_event_types.clone().unwrap_or_else(default_popups),
         }
     }
 }
@@ -125,6 +138,8 @@ impl EventLayout {
 pub struct TabEvents {
     /// The types the user picked; `None` = whatever the settings' defaults are.
     chosen: Option<Vec<String>>,
+    /// The types popped up in the view (I.1); `None` = the settings' defaults.
+    popups: Option<Vec<String>>,
     pub layout: EventLayout,
     pub detection: Detection,
     /// The list's filter text (not saved).
@@ -147,7 +162,50 @@ impl TabEvents {
 
     /// The same choices, nothing detected yet (a duplicated tab).
     pub fn duplicate(&self) -> Self {
-        Self::new(self.chosen.clone(), self.layout)
+        Self::new(self.chosen.clone(), self.layout).with_popups(self.popups.clone())
+    }
+
+    /// With these pop-up types (`None`: the defaults), e.g. as a session saved them.
+    pub fn with_popups(mut self, popups: Option<Vec<String>>) -> Self {
+        self.popups = popups;
+        self
+    }
+
+    /// The types popped up in the view, in registry order.
+    pub fn popup_types(&self, prefs: &EventPrefs) -> Vec<String> {
+        in_registry_order(self.popups.as_ref().unwrap_or(&prefs.popup_defaults))
+    }
+
+    /// What a session saves: `None` while the tab follows the defaults, else the picked types
+    /// (ids this version doesn't know kept at the end).
+    pub fn saved_popups(&self, prefs: &EventPrefs) -> Option<Vec<String>> {
+        let picked = self.popups.as_ref()?;
+        let mut out = self.popup_types(prefs);
+        out.extend(picked.iter().filter(|id| event_type(id).is_none()).cloned());
+        Some(out)
+    }
+
+    pub fn set_popup(&mut self, prefs: &EventPrefs, id: &str, on: bool) {
+        let mut list = self.popup_types(prefs);
+        list.retain(|t| t != id);
+        if on {
+            list.push(id.to_string());
+        }
+        self.set_popups(list);
+    }
+
+    /// Pop up exactly these types (unknown ids already picked are kept).
+    pub fn set_popups(&mut self, list: Vec<String>) {
+        let unknown: Vec<String> = self
+            .popups
+            .iter()
+            .flatten()
+            .filter(|id| event_type(id).is_none())
+            .cloned()
+            .collect();
+        let mut list = in_registry_order(&list);
+        list.extend(unknown);
+        self.popups = Some(list);
     }
 
     /// The types shown, in registry order.
@@ -218,9 +276,11 @@ impl TabEvents {
         out
     }
 
-    /// The events of the shown types, by start frame (detection's order is kept for ties).
+    /// The events of the shown types (on the timeline or popped up), by start frame
+    /// (detection's order is kept for ties).
     pub fn shown(&self, prefs: &EventPrefs) -> Vec<&GameEvent> {
-        let enabled = self.enabled(prefs);
+        let mut enabled = self.enabled(prefs);
+        enabled.extend(self.popup_types(prefs));
         let mut out: Vec<&GameEvent> = self
             .events()
             .map(|e| e.as_slice())

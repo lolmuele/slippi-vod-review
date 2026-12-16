@@ -2684,3 +2684,11 @@ _(Append here: gotchas, deviations from the plan, things the next agent must kno
   `--screenshot` reports a failure once (the job ends with it) and, with no tab open, gives the session's error
   (`Sessions::error`) instead of "the replay wasn't shown". Not changed on purpose: event types with no events keep
   their empty timeline row (an earlier step's test says so; the empty row means "none in this game").
+- **2026-12-16 · I.1 event pop-ups** (`step/I.1-event-popups`, the owner's issue): per event type a "Timeline" and a
+  "Pop-up" switch (side panel grid). `viewer::events::popup::active` is a pure function of the frame: events of the
+  pop-up types shown from their first frame for `SHOW_FRAMES` (150), fading over the last `FADE_FRAMES`, newest
+  `MAX_SHOWN` (3) first; painted in the view's top-right corner under the drawings, sized with the view. Defaults:
+  `events::DEFAULT_POPUPS` (neutral win, missed tech, ledge option, punished habit), overridable with the new
+  `Settings::default_popup_event_types` (additive, `crates/core`). A tab's choice is saved under its own key
+  `popup_event_types` in `ViewState.display` (missing = defaults) and counts as unsaved when changed. The events list
+  and E / Shift+E cover timeline and pop-up types.
