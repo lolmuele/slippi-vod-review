@@ -26,6 +26,9 @@ pub struct Settings {
     /// Event type ids (5.1 registry) a new viewer tab shows in its timeline (5.2); `None` = the
     /// registry's defaults.
     pub default_event_types: Option<Vec<String>>,
+    /// Event type ids a new viewer tab pops up in the view as they happen (I.1); `None` = the
+    /// app's defaults.
+    pub default_popup_event_types: Option<Vec<String>>,
     /// Players the browser offers as one-click filters (1.3): connect codes (`ABCD#123`) or names.
     pub pinned_players: Vec<String>,
     /// The first-run setup window (8.2) was finished or closed; it isn't shown again. Missing in
@@ -44,6 +47,7 @@ impl Default for Settings {
             render_cache_dir: None,
             events: EventThresholds::default(),
             default_event_types: None,
+            default_popup_event_types: None,
             pinned_players: Vec::new(),
             setup_done: false,
         }

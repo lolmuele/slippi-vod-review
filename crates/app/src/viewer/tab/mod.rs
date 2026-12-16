@@ -89,7 +89,8 @@ pub struct ViewerTab {
     /// What the event tracks were last built from, so they're only rebuilt when it changes.
     event_tracks_key: Option<EventTracksKey>,
     /// "Save as default" was pressed: the types for the app to store in the settings.
-    default_events_request: Option<Vec<String>>,
+    /// "Save as default": the timeline types and the pop-up types.
+    default_events_request: Option<(Vec<String>, Vec<String>)>,
 }
 
 /// What the event tracks depend on: the shown types, the layout, the events, the lead-in.
@@ -285,7 +286,7 @@ impl ViewerTab {
     }
 
     /// The types to store as the default for new tabs, once per press of "Save as default".
-    pub fn take_default_events_request(&mut self) -> Option<Vec<String>> {
+    pub fn take_default_events_request(&mut self) -> Option<(Vec<String>, Vec<String>)> {
         self.default_events_request.take()
     }
 
@@ -867,7 +868,9 @@ impl ViewerTab {
     fn event_action(&mut self, action: EventsAction, actions: &mut Vec<TransportAction>) {
         let pause = self.events.pause_markers;
         match action {
-            EventsAction::SaveAsDefault(list) => self.default_events_request = Some(list),
+            EventsAction::SaveAsDefault { timeline, popups } => {
+                self.default_events_request = Some((timeline, popups));
+            }
             EventsAction::Watch(f) => actions.push(TransportAction::Seek(f)),
             EventsAction::CreateMarker(e) => {
                 self.events.note = None;
@@ -1716,10 +1719,10 @@ mod tests {
 
         // "Save as default" hands the choice to the app once.
         h.tab.events.set_all(vec!["punish".into()]);
-        h.tab.default_events_request = Some(h.tab.events.enabled(&h.tab.event_prefs));
+        h.tab.default_events_request = Some((h.tab.events.enabled(&h.tab.event_prefs), Vec::new()));
         assert_eq!(
             h.tab.take_default_events_request(),
-            Some(vec!["punish".to_string()])
+            Some((vec!["punish".to_string()], Vec::new()))
         );
         assert_eq!(h.tab.take_default_events_request(), None);
     }

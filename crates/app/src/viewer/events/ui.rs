@@ -1,5 +1,6 @@
-//! The side panel's "Events" section: a checkbox per event type with its count and colour,
-//! a row per type, one combined row or a row per player, buttons for all / none / the defaults, and the
+//! The side panel's "Events" section: per event type, with its count and colour, whether it's on
+//! the timeline and whether it pops up in the view (I.1); a row per type, one combined row or a
+//! row per player, buttons for all / none / the defaults, and the
 //! list of the shown events (filterable; click to watch, right-click to make a marker, or make
 //! markers for every listed event at once).
 
@@ -14,7 +15,10 @@ use svr_core::types::GameEvent;
 #[derive(Clone, Debug, PartialEq)]
 pub enum EventsAction {
     /// Make the types shown now the default for new tabs (saved in the settings).
-    SaveAsDefault(Vec<String>),
+    SaveAsDefault {
+        timeline: Vec<String>,
+        popups: Vec<String>,
+    },
     /// Seek here (an event, from a little before).
     Watch(Frame),
     /// A marker on this event, opened in the editor to name it.
@@ -63,42 +67,74 @@ pub fn section(
     }
     let counts = events.counts();
     let enabled = events.enabled(prefs);
+    let popups = events.popup_types(prefs);
     let ready = matches!(events.detection, Detection::Ready(..));
-    for ty in &EVENT_TYPES {
-        let mut on = enabled.iter().any(|id| id == ty.id);
-        let n = counts.get(ty.id).copied().unwrap_or(0);
-        let changed = ui
-            .horizontal(|ui| {
-                let (rect, _) = ui.allocate_exact_size(egui::vec2(8.0, 14.0), egui::Sense::hover());
-                ui.painter().rect_filled(rect, 2.0, color32(ty.color));
-                let text = if ready {
-                    format!("{} ({n})", ty.name)
-                } else {
-                    ty.name.to_string()
-                };
-                let text = if ready && n == 0 {
-                    RichText::new(text).color(Color32::GRAY)
-                } else {
-                    RichText::new(text)
-                };
-                let r = ui.checkbox(&mut on, text).on_hover_text(ty.description);
-                if ready && n > 0 {
-                    r.context_menu(|ui| {
-                        if ui
-                            .button(format!("Create markers for all {n} ({})", ty.name))
-                            .clicked()
-                        {
-                            let all = events.events().map(|e| e.as_slice()).unwrap_or_default();
-                            let of_type = all.iter().filter(|e| e.kind == ty.id).cloned().collect();
-                            out.push(EventsAction::CreateMarkers(of_type));
-                        }
-                    });
+    let mut changes = Vec::new();
+    egui::Grid::new(id.with("types"))
+        .num_columns(3)
+        .spacing([10.0, 2.0])
+        .show(ui, |ui| {
+            ui.label("");
+            ui.label(RichText::new("Timeline").small().weak())
+                .on_hover_text("Shown as a row (or in a row) under the view");
+            ui.label(RichText::new("Pop-up").small().weak())
+                .on_hover_text("Pops up in the corner of the view as it happens, for a moment");
+            ui.end_row();
+            for ty in &EVENT_TYPES {
+                let n = counts.get(ty.id).copied().unwrap_or(0);
+                ui.horizontal(|ui| {
+                    let (rect, _) = ui.allocate_exact_size(egui::vec2(8.0, 14.0), egui::Sense::hover());
+                    ui.painter().rect_filled(rect, 2.0, color32(ty.color));
+                    let text = if ready {
+                        format!("{} ({n})", ty.name)
+                    } else {
+                        ty.name.to_string()
+                    };
+                    let text = if ready && n == 0 {
+                        RichText::new(text).color(Color32::GRAY)
+                    } else {
+                        RichText::new(text)
+                    };
+                    let r = ui
+                        .add(egui::Label::new(text).sense(egui::Sense::click()))
+                        .on_hover_text(ty.description);
+                    if ready && n > 0 {
+                        r.context_menu(|ui| {
+                            if ui
+                                .button(format!("Create markers for all {n} ({})", ty.name))
+                                .clicked()
+                            {
+                                let all = events.events().map(|e| e.as_slice()).unwrap_or_default();
+                                let of_type = all.iter().filter(|e| e.kind == ty.id).cloned().collect();
+                                out.push(EventsAction::CreateMarkers(of_type));
+                            }
+                        });
+                    }
+                });
+                let mut on = enabled.iter().any(|id| id == ty.id);
+                if ui
+                    .checkbox(&mut on, "")
+                    .on_hover_text(format!("{} on the timeline", ty.name))
+                    .changed()
+                {
+                    changes.push((ty.id, false, on));
                 }
-                r.changed()
-            })
-            .inner;
-        if changed {
-            events.set_enabled(prefs, ty.id, on);
+                let mut pop = popups.iter().any(|id| id == ty.id);
+                if ui
+                    .checkbox(&mut pop, "")
+                    .on_hover_text(format!("{} pops up in the view", ty.name))
+                    .changed()
+                {
+                    changes.push((ty.id, true, pop));
+                }
+                ui.end_row();
+            }
+        });
+    for (id, popup, on) in changes {
+        if popup {
+            events.set_popup(prefs, id, on);
+        } else {
+            events.set_enabled(prefs, id, on);
         }
     }
     ui.horizontal(|ui| {
@@ -109,27 +145,38 @@ pub fn section(
         }
     });
     ui.horizontal_wrapped(|ui| {
-        if ui.small_button("All").clicked() {
+        if ui
+            .small_button("All")
+            .on_hover_text("Every type on the timeline")
+            .clicked()
+        {
             events.set_all(EVENT_TYPES.iter().map(|t| t.id.to_string()).collect());
         }
-        if ui.small_button("None").clicked() {
+        if ui
+            .small_button("None")
+            .on_hover_text("No type on the timeline")
+            .clicked()
+        {
             events.set_all(Vec::new());
         }
         if ui
             .small_button("Defaults")
-            .on_hover_text("The types new tabs show")
+            .on_hover_text("The types new tabs show, on the timeline and as pop-ups")
             .clicked()
         {
             events.set_all(prefs.defaults.clone());
+            events.set_popups(prefs.popup_defaults.clone());
         }
-        let current = events.enabled(prefs);
-        let differs = current != in_registry_order(&prefs.defaults);
+        let timeline = events.enabled(prefs);
+        let popups = events.popup_types(prefs);
+        let differs = timeline != in_registry_order(&prefs.defaults)
+            || popups != in_registry_order(&prefs.popup_defaults);
         if ui
             .add_enabled(differs, egui::Button::new("Save as default").small())
-            .on_hover_text("New tabs will show these types")
+            .on_hover_text("New tabs will show these types, on the timeline and as pop-ups")
             .clicked()
         {
-            out.push(EventsAction::SaveAsDefault(current));
+            out.push(EventsAction::SaveAsDefault { timeline, popups });
         }
     });
     if ready {
