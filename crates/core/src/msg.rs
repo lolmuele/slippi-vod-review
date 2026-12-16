@@ -40,6 +40,8 @@ pub enum SettingsCommand {
     CheckReplayDirs,
 }
 
+// Like `SettingsCommand`: sent once per settings change, and boxing would change the API.
+#[allow(clippy::large_enum_variant)]
 #[derive(Clone, Debug, PartialEq)]
 pub enum SettingsEvent {
     Loaded {
