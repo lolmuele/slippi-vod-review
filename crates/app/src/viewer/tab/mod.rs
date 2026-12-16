@@ -178,6 +178,14 @@ impl ViewerTab {
         self.id
     }
 
+    /// The events popped up in the view at the shown frame (I.1).
+    pub fn popups_now(&self) -> Vec<events::popup::Popup> {
+        let (Some(pb), Some(all)) = (&self.playback, self.events.events()) else {
+            return Vec::new();
+        };
+        events::popup::active(all, &self.events.popup_types(&self.event_prefs), pb.frame())
+    }
+
     /// What's wrong with the replay, once it's loaded and turned out damaged.
     pub fn damage(&self) -> Option<&str> {
         self.source.loaded().and_then(|l| l.damage.as_deref())
@@ -672,6 +680,8 @@ impl ViewerTab {
                         }
                     }
                 }
+                // Under the drawings: those are the coach's own.
+                events::popup::paint(ui.painter(), view, &self.popups_now());
                 let scene = scene(
                     self.playback.as_ref(),
                     &self.markers,
@@ -1727,11 +1737,55 @@ mod tests {
         assert_eq!(h.tab.take_default_events_request(), None);
     }
 
+    /// Events of the pop-up types show in the view as they happen, and the choice is saved.
+    #[test]
+    fn events_pop_up_in_the_view_and_the_choice_is_saved() {
+        let mut h = Harness::new(fixture("ko-ps-roy-puff-v3.19.1.slp"));
+        h.tab.events.set_popups(vec!["stock-taken".into()]);
+        let seek = |h: &mut Harness, f| {
+            h.tab.run(&h.ctx.clone(), vec![TransportAction::Seek(f)]);
+            h.frame(Vec::new());
+        };
+        seek(&mut h, 833 - 1);
+        assert!(h.tab.popups_now().is_empty(), "not before the kill");
+        seek(&mut h, 833);
+        let now = h.tab.popups_now();
+        assert_eq!(now.len(), 1);
+        assert_eq!(now[0].text, "Roy takes a stock from Puff (Up B, 5%)");
+        seek(&mut h, 833 + events::popup::SHOW_FRAMES);
+        assert!(h.tab.popups_now().is_empty(), "gone after its time");
+
+        // Saved with the tab; a tab following the defaults saves no list.
+        let state = h.tab.state();
+        assert_eq!(
+            state.view.display.get(crate::session::state::POPUP_KEY),
+            Some(&serde_json::json!(["stock-taken"]))
+        );
+        let reopened = ViewerTab::from_state(&state, &h.ctx);
+        assert_eq!(
+            reopened.events.popup_types(&reopened.event_prefs),
+            ["stock-taken"]
+        );
+        assert!(!reopened.is_unsaved());
+        let mut other = ViewerTab::from_state(&state, &h.ctx);
+        other.events.set_popup(&other.event_prefs, "edgeguard", true);
+        assert!(other.is_unsaved(), "a changed choice is a change to save");
+
+        let fresh = Harness::new(fixture("ko-ps-roy-puff-v3.19.1.slp"));
+        let state = fresh.tab.state();
+        assert_eq!(state.view.display.get(crate::session::state::POPUP_KEY), None);
+        assert_eq!(
+            fresh.tab.events.popup_types(&fresh.tab.event_prefs),
+            events::in_registry_order(&events::DEFAULT_POPUPS.map(String::from))
+        );
+    }
+
     /// `E` / `Shift+E` go between the shown events, a second before each.
     #[test]
     fn e_keys_go_from_event_to_event() {
         let mut h = Harness::new(fixture("ko-ps-roy-puff-v3.19.1.slp"));
         h.tab.events.set_all(vec!["stock-taken".into()]);
+        h.tab.events.set_popups(Vec::new());
         let none = Modifiers::NONE;
         h.frame(vec![key(egui::Key::E, none)]);
         assert_eq!(h.frame_no(), 134 - 60);
@@ -1744,6 +1798,10 @@ mod tests {
         h.tab.events.set_all(Vec::new());
         h.frame(vec![key(egui::Key::E, none)]);
         assert_eq!(h.frame_no(), 134 - 60, "no types shown: E does nothing");
+        // A type that only pops up is shown too: E goes to it.
+        h.tab.events.set_popups(vec!["stock-taken".into()]);
+        h.frame(vec![key(egui::Key::E, none)]);
+        assert_eq!(h.frame_no(), 833 - 60);
     }
 
     /// The Events section's list makes markers: one (opened in the editor), or all at once.
@@ -1751,6 +1809,7 @@ mod tests {
     fn markers_from_events() {
         let mut h = Harness::new(fixture("ko-ps-roy-puff-v3.19.1.slp"));
         h.tab.events.set_all(vec!["stock-taken".into()]);
+        h.tab.events.set_popups(Vec::new());
         let kills: Vec<svr_core::types::GameEvent> = h
             .tab
             .events

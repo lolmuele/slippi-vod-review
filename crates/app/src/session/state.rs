@@ -94,6 +94,28 @@ impl TabDisplay {
     }
 }
 
+/// Key in a tab's `display` map for the event types it pops up in the view (I.1): a list of
+/// ids; missing = the settings' defaults. Kept out of [`TabDisplay`], which holds flags.
+pub const POPUP_KEY: &str = "popup_event_types";
+
+/// The pop-up types a tab's `display` map holds (`None`: missing or unreadable → the defaults).
+pub fn popup_types_in(display: &Map<String, Value>) -> Option<Vec<String>> {
+    serde_json::from_value(display.get(POPUP_KEY)?.clone()).ok()
+}
+
+/// `display` with the pop-up types written in (or removed, for the defaults).
+pub fn with_popup_types(mut display: Map<String, Value>, types: Option<Vec<String>>) -> Map<String, Value> {
+    match types {
+        Some(t) => {
+            display.insert(POPUP_KEY.to_string(), Value::from(t));
+        }
+        None => {
+            display.remove(POPUP_KEY);
+        }
+    }
+    display
+}
+
 /// A tab as it was last saved (or opened from a session).
 #[derive(Clone, Debug, PartialEq)]
 pub struct Baseline {
@@ -119,6 +141,8 @@ pub struct TabContent<'a> {
     pub display: TabDisplay,
     pub source: SourceKind,
     pub event_types: &'a [String],
+    /// The event types popped up, `None` while following the defaults.
+    pub popup_types: Option<&'a [String]>,
 }
 
 /// Whether a tab has changes that saving would keep.
@@ -142,6 +166,7 @@ pub fn unsaved(now: &TabContent, saved: Option<&Baseline>) -> bool {
         || now.display != b.display
         || now.source != b.state.view.source
         || now.event_types != b.state.view.enabled_event_types.as_slice()
+        || now.popup_types != popup_types_in(&b.state.view.display).as_deref()
 }
 
 /// Whether a tab of the saved session was closed since (`saved` are the session's tab ids).
@@ -187,6 +212,7 @@ mod tests {
             display: TabDisplay::from_map(&s.view.display),
             source: s.view.source,
             event_types: &s.view.enabled_event_types,
+            popup_types: None,
         }
     }
 
