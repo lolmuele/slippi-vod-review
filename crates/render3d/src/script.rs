@@ -66,6 +66,9 @@ pub enum Event {
     /// One of the flags a fighter's own code watches for (the game's `throw_flags` bits, set by
     /// codes 20 to 24 and cleared every frame): the bit number.
     Flag { bit: u8 },
+    /// One of the four values a fighter's own code reads (the game's `cmd_vars`, code 19): its
+    /// index and the value set.
+    Var { idx: u8, value: u32 },
 }
 
 /// A hitbox as the script makes it (code 11, the game's `ftAction_8007121C`).
@@ -307,6 +310,11 @@ impl Run<'_, '_> {
                 id: (w & 0x03ff_ffff).min(255) as u8,
             },
             16 => Event::HitboxesOff,
+            // `ftAction_80071820`: two bits of index, 24 of value
+            19 => Event::Var {
+                idx: ((w >> 24) & 3) as u8,
+                value: w & 0x00ff_ffff,
+            },
             // `ftAction_800718A4` (index 0: bit 3, 1: bit 4), `_80071908` (bit 1),
             // `_8007192C` (bit 2), `_80071974` (bit 0)
             20 => match w & 0x03ff_ffff {
@@ -415,6 +423,7 @@ mod tests {
                 361 << 23 | 70 << 14,
                 30 << 23 | 2 << 18 | 3 << 7,
                 cmd(21, 0),
+                cmd(19, 1 << 24 | 5),
                 cmd(15, 1),
                 cmd(16, 0),
                 0,
@@ -439,6 +448,7 @@ mod tests {
             &events[1..],
             &[
                 Event::Flag { bit: 1 },
+                Event::Var { idx: 1, value: 5 },
                 Event::HitboxOff { id: 1 },
                 Event::HitboxesOff
             ]

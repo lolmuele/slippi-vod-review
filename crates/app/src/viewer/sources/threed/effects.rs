@@ -384,7 +384,7 @@ fn script_effects(
                     }
                     Thing::Generator(gid) => {
                         let Some(pos) = place(0) else { continue };
-                        let follow = |t: i32| place(t);
+                        let follow = |t: i32| place(t - EFFECT_FIRST_AGE);
                         // a generator put on a joint turns its particles with the joint
                         let orient = match sp.anchor {
                             Anchor::Joint | Anchor::TransN => {
@@ -1081,12 +1081,13 @@ fn moves(lib: &EffectLibrary, fighters: &[Fighter], game: &GameFrames, frame: Fr
             (s.present && shown(&models, k, s.character)).then_some(*s)
         };
         // the frames the script raised each flag on
-        let flags: Vec<(i32, u8)> = if list.iter().any(|m| matches!(m.start, Start::Toggle { .. })) {
+        let flags: Vec<(i32, u8)> = if list.iter().any(|m| !matches!(m.start, Start::Enter(_))) {
             let at = |n: Frame| state_at(fighters, &models, track, game.first, k, n);
             script_events(at, |st| f.assets.script(st), frame - MOVE_LOOKBACK, frame)
                 .into_iter()
                 .filter_map(|(n, e)| match e {
                     Event::Flag { bit } => Some((n, bit)),
+                    Event::Var { idx, value } if value != 0 => Some((n, moves::VAR + idx)),
                     _ => None,
                 })
                 .collect()
@@ -1096,7 +1097,7 @@ fn moves(lib: &EffectLibrary, fighters: &[Fighter], game: &GameFrames, frame: Fr
         let joints = Joints::new(f, track, game.first);
         for (mi, m) in list.into_iter().enumerate() {
             let bit = match m.start {
-                Start::Toggle { bit, .. } => Some(bit),
+                Start::Toggle { bit, .. } | Start::Raised { bit, .. } => Some(bit),
                 Start::Enter(_) => None,
             };
             let st = |n: Frame| {
@@ -1183,7 +1184,10 @@ fn moves(lib: &EffectLibrary, fighters: &[Fighter], game: &GameFrames, frame: Fr
                                     * Mat4::from_scale(Vec3::splat(size)),
                             )
                         };
-                        show_model(lib, key, &placed, age, Length::Game(ended), seed, out);
+                        let ahead = p.ahead + EFFECT_FIRST_AGE;
+                        let ended = ended.map(|e| e + ahead);
+                        let placed = |t: i32| placed(t - ahead);
+                        show_model(lib, key, &placed, age + ahead, Length::Game(ended), seed, out);
                     }
                     Thing::Generator(gid) => {
                         let Some(pos) = place(0) else { continue };
@@ -1197,10 +1201,10 @@ fn moves(lib: &EffectLibrary, fighters: &[Fighter], game: &GameFrames, frame: Fr
                             follow: (p.hold != Hold::Fixed)
                                 .then_some(&follow as &dyn Fn(i32) -> Option<Vec3>),
                             flip: p.turn != Turn::None && facing0 < 0.0,
-                            lifetime: ended,
+                            lifetime: ended.map(|e| e + EFFECT_FIRST_AGE),
                             ..Run::at(gid, pos, orient, size)
                         };
-                        particles(lib, &run, seed, age, &mut out.particles);
+                        particles(lib, &run, seed, age + EFFECT_FIRST_AGE, &mut out.particles);
                     }
                 }
             }

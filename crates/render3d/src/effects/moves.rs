@@ -68,6 +68,9 @@ pub struct Piece {
     pub turn: Turn,
     /// Sized as the fighter (`_Scale`).
     pub fighter_scale: bool,
+    /// Animation frames it has run already when it first shows, beyond other effects (its
+    /// code animates it once more as it makes it: `HSD_JObjAnimAll`).
+    pub ahead: i32,
 }
 
 const fn model(id: u32) -> Thing {
@@ -84,6 +87,7 @@ const fn piece(thing: Thing, hold: Hold) -> Piece {
         hold,
         turn: Turn::None,
         fighter_scale: false,
+        ahead: 0,
     }
 }
 
@@ -98,6 +102,10 @@ impl Piece {
     }
     const fn arg(mut self, a: usize) -> Piece {
         self.arg = a;
+        self
+    }
+    const fn animated_once(mut self) -> Piece {
+        self.ahead = 1;
         self
     }
 }
@@ -172,6 +180,36 @@ pub fn pieces(id: u32) -> Vec<Piece> {
         // Sheik's and Zelda's change (the sparkles on the hand, then about the hips)
         0x4FC => vec![g(0x426D)],
         0x4FD => vec![g(0x4271)],
+        // Sheik reappearing from Vanish (where she shows, sized as her)
+        0x505 => vec![piece(Thing::Generator(0x79), Fixed).scaled()],
+        // Pikachu: Skull Bash charging and launched at full charge, Thunder striking him
+        0x4BE => vec![g(0x1B5C)],
+        0x4BF => vec![g(0x1B5D), g(0x5F)],
+        0x4C0 => vec![m(0x1B58)],
+        // the puff a dash leaves (Pikachu's Quick Attack ending)
+        0x3F4 => vec![piece(Thing::Generator(0x48), Fixed)],
+        // Luigi: Green Missile (and its misfire), Luigi Cyclone
+        0x50A => vec![g(0x5F)],
+        0x509 => vec![m(0x4651).scaled()],
+        // Ness: PK Thunder steered, PK Thunder 2 (the body), PSI Magnet
+        0x4EE => vec![m(0x2710)],
+        0x4EF => vec![m(0x2711)],
+        0x4F0 => vec![m(0x2712).scaled()],
+        // Donkey Kong: Headbutt (ground, air), Giant Punch's swing (ground, air), Hand Slap
+        0x4C6 => vec![m(0x1F40).scaled().turn(FacingFollow)],
+        0x4C7 => vec![m(0x1F41).scaled().turn(FacingFollow)],
+        0x4C8 => vec![m(0x1F42).scaled().turn(Facing).animated_once()],
+        0x4C9 => vec![m(0x1F43).scaled().turn(Facing).animated_once()],
+        0x4CC => vec![piece(model(0x1F46), Fixed).scaled().turn(FacingFollow)],
+        // Mewtwo's Teleport starting (where his waist is)
+        0x4E8 => vec![piece(model(0x32CB), Fixed)],
+        // Peach pulling a turnip (at her feet)
+        0x4D2 => vec![piece(model(0x3A98), Fixed)],
+        // the Ice Climbers' Blizzard (the breath from the hand)
+        0x4EC => vec![g(0x36B7)],
+        // Bowser Bomb: the trail as he drops, the dust as he lands
+        0x4DF => vec![g(0x143).scaled()],
+        0x4D8 => vec![piece(Thing::Generator(0x61), Fixed).scaled()],
         _ => Vec::new(),
     }
 }
@@ -185,7 +223,13 @@ pub enum Start {
     /// A flag command of the state's script in one of these states (`throw_flags` bit `bit`),
     /// which starts it the first time and ends it the next.
     Toggle { states: &'static [u16], bit: u8 },
+    /// Each raise of a flag in one of these states starts it: a flag command (`throw_flags`
+    /// bit `bit`) or, for `bit` [`VAR`] + n, the script setting value n to other than zero.
+    Raised { states: &'static [u16], bit: u8 },
 }
+
+/// The flag number [`Start::Raised`] gives the script's values (`cmd_vars`): `VAR` + index.
+pub const VAR: u8 = 8;
 
 /// The angle a [`Turn::Tilted`] effect is tilted by.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -229,6 +273,8 @@ const L_3RD_NA: u8 = 26;
 const HEAD_N: u8 = 34;
 const R_SHOULDER_N: u8 = 38;
 const R_2ND_NB: u8 = 43;
+const L_1ST_NB: u8 = 23;
+const L_4TH_NB: u8 = 29;
 
 const fn on(
     fighters: &'static [&'static str],
@@ -240,6 +286,24 @@ const fn on(
     MoveEffect {
         fighters,
         start: Start::Enter(states),
+        id,
+        at,
+        keep,
+        param: Param::Zero,
+    }
+}
+
+const fn raised(
+    fighters: &'static [&'static str],
+    states: &'static [u16],
+    bit: u8,
+    id: u32,
+    at: &'static [At],
+    keep: Option<&'static [u16]>,
+) -> MoveEffect {
+    MoveEffect {
+        fighters,
+        start: Start::Raised { states, bit },
         id,
         at,
         keep,
@@ -399,6 +463,72 @@ pub const MOVES: &[MoveEffect] = &[
         Some(&[361, 363]),
     ),
     on(&["Sk"], &[362, 364], 0x4FD, &[At::Raw(HIP_N)], Some(&[362, 364])),
+    // Sheik reappearing from Vanish (ground, air: `fn_80113038`)
+    on(&["Sk"], &[357, 360], 0x505, &[At::Raw(HIP_N)], None),
+    // Pikachu. Skull Bash: the charge (its hold states, ground and air), the launch at full
+    // charge (`ftPk_SpecialN_SpawnEffect0/1`)
+    on(&["Pk"], &[344, 349], 0x4BE, &[At::Part(HIP_N)], Some(&[344, 349])),
+    on(&["Pk"], &[347, 352], 0x4BF, &[At::Part(HIP_N)], Some(&[347, 352])),
+    // Thunder striking him (`ftPk_SpecialLwLoop0_Anim`), Quick Attack's last zip ending
+    on(&["Pk"], &[361, 365], 0x4C0, &[At::Raw(0)], Some(&[361, 365])),
+    on(&["Pk"], &[355, 358], 0x3F4, &[At::Part(X_ROT_N)], None),
+    // Luigi: Green Missile launched or misfired (ground, air), Luigi Cyclone (ground, air)
+    on(
+        &["Lg"],
+        &[347, 348, 353, 354],
+        0x50A,
+        &[At::Raw(HIP_N)],
+        Some(&[347, 348, 353, 354]),
+    ),
+    on(&["Lg"], &[357, 358], 0x509, &[At::Raw(0)], Some(&[357, 358])),
+    // Ness: PK Thunder's glow while he steers it, PK Thunder 2, PSI Magnet held (it lasts
+    // through its hold, absorb and turn states)
+    on(
+        &["Ns"],
+        &[359, 363],
+        0x4EE,
+        &[At::Raw(HIP_N)],
+        Some(&[359, 360, 363, 364]),
+    ),
+    on(&["Ns"], &[361, 365], 0x4EF, &[At::Raw(HIP_N)], Some(&[361, 365])),
+    on(
+        &["Ns"],
+        &[368, 373],
+        0x4F0,
+        &[At::Raw(L_1ST_NB)],
+        Some(&[368, 369, 371, 373, 374, 376]),
+    ),
+    // Donkey Kong. Headbutt (`ftDk_SpecialS_Enter`, kept through its ground/air switch)
+    on(&["Dk"], &[379], 0x4C6, &[At::Raw(TRANS_N)], Some(&[379, 380])),
+    on(&["Dk"], &[380], 0x4C7, &[At::Raw(TRANS_N)], Some(&[379, 380])),
+    // Giant Punch: when the swing's script sets its value 0 (`ftDk_SpecialN_Anim`), the
+    // ground or the air one by where he is then
+    raised(&["Dk"], &[372, 373], VAR, 0x4C8, &[At::Raw(0)], None),
+    raised(&["Dk"], &[377, 378], VAR, 0x4C9, &[At::Raw(0)], None),
+    // Hand Slap: each slap (`ftDonkey_8010DE88_inner`, where his root is)
+    on(&["Dk"], &[384], 0x4CC, &[At::Raw(0)], Some(&[384])),
+    // Mewtwo's Teleport start (ground, air: `ftMt_SpecialHi_SetStartGFX`)
+    on(
+        &["Mt"],
+        &[353, 356],
+        0x4E8,
+        &[At::Raw(WAIST_N)],
+        Some(&[353, 356]),
+    ),
+    // Peach pulling a turnip, on the script's flag 0 (`spawnVeg`)
+    raised(&["Pe"], &[352, 353], 0, 0x4D2, &[At::Position], None),
+    // the Ice Climbers' Blizzard, when the script sets value 0 (`fn_80122D2C`)
+    raised(&["Pp", "Nn"], &[357, 358], VAR, 0x4EC, &[At::Raw(L_4TH_NB)], None),
+    // Bowser Bomb: dropping, when the script sets value 1 (`ftKp_SpecialAirLw_Phys`), and landing
+    raised(
+        &["Kp"],
+        &[361, 362],
+        VAR + 1,
+        0x4DF,
+        &[At::Raw(0)],
+        Some(&[361, 362]),
+    ),
+    on(&["Kp"], &[363], 0x4D8, &[At::Position], Some(&[363])),
 ];
 
 /// The common part Firefox's code turns ([`body_turn`]).
@@ -449,7 +579,7 @@ pub fn span(
     lookback: i32,
 ) -> Option<(i32, Option<i32>)> {
     let on = match m.start {
-        Start::Enter(on) | Start::Toggle { states: on, .. } => on,
+        Start::Enter(on) | Start::Toggle { states: on, .. } | Start::Raised { states: on, .. } => on,
     };
     let keep = |s: u16| m.keep.unwrap_or(on).contains(&s);
     let from = frame - lookback;
@@ -474,6 +604,9 @@ pub fn span(
             }
             last
         }
+        Start::Raised { states, .. } => (from..=frame)
+            .rev()
+            .find(|&n| state(n).is_some_and(|(s, f)| f && states.contains(&s)))?,
     };
     let end = (start + 1..=frame).find(|&n| match state(n) {
         None => true,
@@ -566,5 +699,33 @@ mod tests {
         let cut =
             |n: i32| -> Option<(u16, bool)> { Some(if n <= 130 { (347, n == 115) } else { (14, false) }) };
         assert_eq!(span(&punch, cut, 160, 100), Some((115, Some(131))));
+    }
+
+    #[test]
+    fn a_raised_effect_starts_at_each_raise() {
+        // Giant Punch: the swing's script sets value 0 on frame 208 of a punch from 200 to 240;
+        // the effect lasts its own length (no end), in the air the other effect id
+        let ground = MOVES.iter().find(|m| m.id == 0x4C8).unwrap();
+        let air = MOVES.iter().find(|m| m.id == 0x4C9).unwrap();
+        assert_eq!(
+            ground.start,
+            Start::Raised {
+                states: &[372, 373],
+                bit: VAR
+            }
+        );
+        let st = |n: i32| -> Option<(u16, bool)> {
+            Some(match n {
+                200..=240 => (372, n == 208),
+                _ => (14, false),
+            })
+        };
+        assert_eq!(span(ground, st, 207, 100), None);
+        assert_eq!(span(ground, st, 208, 100), Some((208, None)));
+        assert_eq!(span(ground, st, 260, 100), Some((208, None)));
+        assert_eq!(span(air, st, 260, 100), None);
+        // a raise in other states starts nothing
+        let other = |n: i32| -> Option<(u16, bool)> { Some((370, n == 208)) };
+        assert_eq!(span(ground, other, 260, 100), None);
     }
 }
