@@ -166,6 +166,8 @@ pub fn source(kind: u16) -> Option<Source> {
         0x33 => art("Kb", 1), // Kirby's hammer
         0x36 => art("Fx", 0), // Fox's laser
         0x37 => art("Fc", 0), // Falco's laser
+        0x38 => art("Fx", 2), // Fox's Illusion and Falco's Phantasm: the afterimage
+        0x39 => art("Fc", 3),
         0x3a => art("Lk", 0), // Link's bomb
         0x3b => art("Cl", 0), // Young Link's bomb
         0x3c => art("Lk", 1), // boomerangs
