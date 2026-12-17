@@ -9,6 +9,8 @@
 //! player's colour as `tev0`, white (grey for the computer's grey) as the constant, whose alpha the
 //! shield's own alpha sets. The numbers it is sized and faded by, and the colours, are read from
 //! `PlCo.dat` at run time.
+//!
+//! The same player colours tint the blast of a KO (effect 0x42B, model 25: [`Look::ko_tint`]).
 
 use crate::hsd::archive::{Archive, Result};
 use crate::hsd::scene::JointTree;
@@ -112,10 +114,16 @@ pub struct Look {
     pub light_alpha: f32,
     /// The colours by [`color_index`] (RGB).
     pub colors: Vec<[u8; 3]>,
+    /// The second colours of a KO's blast, by [`color_index`] (RGB).
+    pub ko_colors: Vec<[u8; 3]>,
+    /// The KO blast model's scale.
+    pub ko_size: f32,
 }
 
 /// Where the common data is in `ftLoadCommonData` and the colours.
 const COLORS_AT: u32 = 0x48;
+const KO_COLORS_AT: u32 = 0x4C;
+const KO_SIZE_AT: u32 = 0x4F4;
 /// The common data's numbers.
 const FULL_HEALTH_AT: u32 = 0x260;
 const SMALLEST_AT: u32 = 0x264;
@@ -132,7 +140,11 @@ impl Look {
         let Some(root) = a.public("ftLoadCommonData") else {
             return Ok(None);
         };
-        let (Some(data), Some(colors)) = (a.ptr(root)?, a.ptr(root + COLORS_AT)?) else {
+        let (Some(data), Some(colors), Some(ko_colors)) = (
+            a.ptr(root)?,
+            a.ptr(root + COLORS_AT)?,
+            a.ptr(root + KO_COLORS_AT)?,
+        ) else {
             return Ok(None);
         };
         let f = |o: u32| a.f32(data + o).ok().filter(|v| v.is_finite());
@@ -143,11 +155,17 @@ impl Look {
                 pressure_size: [f(PRESSURE_SIZE_AT)?, f(PRESSURE_SIZE_AT + 4)?],
                 light_alpha: f(LIGHT_ALPHA_AT)?,
                 colors: Vec::new(),
+                ko_colors: Vec::new(),
+                ko_size: f(KO_SIZE_AT).filter(|s| *s > 0.0)?,
             })
         })();
         let Some(mut look) = look else { return Ok(None) };
-        let b = a.bytes(colors, COLORS * 4)?;
-        look.colors = b.as_chunks::<4>().0.iter().map(|c| [c[0], c[1], c[2]]).collect();
+        let rgb = |at: u32| -> Result<Vec<[u8; 3]>> {
+            let b = a.bytes(at, COLORS * 4)?;
+            Ok(b.as_chunks::<4>().0.iter().map(|c| [c[0], c[1], c[2]]).collect())
+        };
+        look.colors = rgb(colors)?;
+        look.ko_colors = rgb(ko_colors)?;
         Ok(Some(look))
     }
 
@@ -171,6 +189,13 @@ impl Look {
         let k = if c == GREY { 0x80 } else { 0xFF };
         Some((c.map(unit), [unit(k); 3]))
     }
+
+    /// A KO blast's constant colour and `tev0` colour (RGB, 0 to 1) for colour `index`
+    /// (`ftCo_800D3680` and the other `Dead` entries).
+    pub fn ko_tint(&self, index: u8) -> Option<([f32; 3], [f32; 3])> {
+        let i = usize::from(index);
+        Some((self.colors.get(i)?.map(unit), self.ko_colors.get(i)?.map(unit)))
+    }
 }
 
 /// Tint the meshes of shield model `m` (`tree` its joints) posed as `meshes`: the player's
@@ -184,17 +209,32 @@ pub fn tint(
     konst: [f32; 3],
     alpha: f32,
 ) {
+    set_tev(meshes, tree, m.joints(), m.texture(), konst, tev0, Some(alpha));
+}
+
+/// Set the TEV colours of texture `texture` of the meshes on the first `joints` children of the
+/// model's root (as `efLib_SetTevKonstColor` does): `konst` and `tev0` (RGB), and the constant's
+/// alpha when given.
+pub fn set_tev(
+    meshes: &mut [WorldMesh],
+    tree: &JointTree,
+    joints: usize,
+    texture: usize,
+    konst: [f32; 3],
+    tev0: [f32; 3],
+    alpha: Option<f32>,
+) {
     let Some(root) = tree.joints.first() else { return };
-    let joints: Vec<usize> = root.children.iter().take(m.joints()).copied().collect();
-    for mesh in meshes.iter_mut().filter(|mesh| joints.contains(&mesh.joint)) {
-        let Some(Some(t)) = mesh.material.textures.get_mut(m.texture()) else {
+    let on: Vec<usize> = root.children.iter().take(joints).copied().collect();
+    for mesh in meshes.iter_mut().filter(|mesh| on.contains(&mesh.joint)) {
+        let Some(Some(t)) = mesh.material.textures.get_mut(texture) else {
             continue;
         };
         if let Some(tev) = t.tev.as_mut() {
             let [r, g, b] = tev0;
             tev.tev0 = [r, g, b, tev.tev0[3]];
             let [r, g, b] = konst;
-            tev.konst = [r, g, b, alpha];
+            tev.konst = [r, g, b, alpha.unwrap_or(tev.konst[3])];
         }
     }
 }
@@ -326,7 +366,7 @@ mod tests {
     fn archive() -> Builder {
         let mut b = Builder::default();
         let root = b.alloc(0x60);
-        let data = b.alloc(0x300);
+        let data = b.alloc(0x500);
         b.put_ptr(root, data);
         b.put_f32(data + FULL_HEALTH_AT, 60.0);
         b.put_f32(data + SMALLEST_AT, 0.25);
@@ -341,6 +381,10 @@ mod tests {
             ],
         );
         b.put_ptr(root + COLORS_AT, colors);
+        let ko = b.alloc(COLORS * 4);
+        b.put_bytes(ko, &[1, 2, 3, 0, 4, 5, 6, 0]);
+        b.put_ptr(root + KO_COLORS_AT, ko);
+        b.put_f32(data + KO_SIZE_AT, 1.25);
         b.public("ftLoadCommonData", root);
         b
     }
@@ -362,6 +406,8 @@ mod tests {
             Some(([0x60 as f32 / 255.0; 3], [0x80 as f32 / 255.0; 3]))
         );
         assert_eq!(look.tint(5), None);
+        assert_eq!(look.ko_size, 1.25);
+        assert_eq!(look.ko_tint(1), Some(([0.0, 0.0, 1.0], [4, 5, 6].map(unit))));
     }
 
     #[test]

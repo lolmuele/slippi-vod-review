@@ -854,7 +854,7 @@ fn shields(lib: &EffectLibrary, fighters: &[Fighter], game: &GameFrames, frame: 
                 let size = radius(before.shield) / f.assets.scale.max(0.01);
                 let run = Run::at(SHIELD_BREAK_BURST, at, Mat3::IDENTITY, size);
                 // started by the fighter's code: one step along on its first frame
-                particles(lib, &run, seed, frame - n + 1, &mut out.particles);
+                particles(lib, &run, seed, frame - n + EFFECT_FIRST_AGE, &mut out.particles);
                 continue;
             }
             let Some(power) = shield_hit(&before, &now) else {
@@ -897,7 +897,7 @@ const SHIELD_LOOKBACK: i32 = 600;
 
 /// How far along an effect model the fighters' code starts is on its first frame: animated once
 /// when it is spawned (`efLib_AnimQueue`) and once by its update later that frame (`efLib_Update`).
-const SHIELD_FIRST_AGE: i32 = 1;
+const EFFECT_FIRST_AGE: i32 = 1;
 
 /// The trigger pressure shields are drawn at: the replay view doesn't read the triggers, and a
 /// full press is the common case.
@@ -937,7 +937,7 @@ fn shield_model(
     let size = look.scale(s.shield, f.assets.shield_size, SHIELD_PRESSURE) * f.assets.scale;
     let place = Mat4::from_translation(pos) * Mat4::from_scale(Vec3::splat(size));
     // the held shield's model loops for as long as it is held
-    let mut age = (frame - start + SHIELD_FIRST_AGE) as f32;
+    let mut age = (frame - start + EFFECT_FIRST_AGE) as f32;
     if m == shield::Model::Held && model.model.frames >= 1.0 {
         age %= model.model.frames;
     }
@@ -1279,39 +1279,56 @@ pub fn pose(
     smoke(lib, fighters, game, frame, &mut shown);
     moves(lib, fighters, game, frame, &mut shown);
     trails(fighters, game, frame, &mut shown);
-    shown.models.extend(deaths(lib, game, frame));
+    deaths(lib, game, frame, &mut shown);
     shown
 }
 
-/// The blast-zone explosions shown on `frame`.
-fn deaths(lib: &EffectLibrary, game: &GameFrames, frame: Frame) -> Vec<(usize, PosedEffect)> {
-    let mut out = Vec::new();
-    if let Some(blast) = lib.models.get(&DEATH_BLAST_MODEL) {
-        let within = blast.model.frames.ceil() as i32;
-        for track in &game.players {
-            let at = |f: Frame| {
-                let i = usize::try_from(f - game.first).ok()?;
-                let s = track.at(i)?;
-                Some(FighterFrame {
-                    present: true,
-                    state: s.state,
-                    x: s.x,
-                    y: s.y,
-                })
-            };
-            let Some(death) = last_death(at, frame, within) else {
-                continue;
-            };
-            let age = (frame - death.frame) as f32;
-            if blast.ended(age) {
-                continue;
-            }
-            if let Some(place) = death.kind.blast_place(death.x, death.y) {
-                out.push((DEATH_BLAST_MODEL, blast.pose(age, place)));
-            }
+/// The blast-zone explosions shown on `frame` (effect 0x42B, `ftCo_800D3680` and the other
+/// `Dead` entries): the model and the particles its animation starts, sized and tinted with the
+/// player's colours.
+fn deaths(lib: &EffectLibrary, game: &GameFrames, frame: Frame, out: &mut Shown) {
+    let Some(blast) = lib.models.get(&DEATH_BLAST_MODEL) else {
+        return;
+    };
+    let within = blast.model.frames.ceil() as i32 + EFFECT_FIRST_AGE;
+    for track in &game.players {
+        let at = |f: Frame| {
+            let i = usize::try_from(f - game.first).ok()?;
+            let s = track.at(i)?;
+            Some(FighterFrame {
+                present: true,
+                state: s.state,
+                x: s.x,
+                y: s.y,
+            })
+        };
+        let Some(death) = last_death(at, frame, within) else {
+            continue;
+        };
+        let Some(place) = death.kind.blast_place(death.x, death.y) else {
+            continue;
+        };
+        let size = lib.shield.as_ref().map_or(1.0, |l| l.ko_size);
+        let place = place * Mat4::from_scale(Vec3::splat(size));
+        let age = frame - death.frame + EFFECT_FIRST_AGE;
+        let seed = (track.port as u64) << 48 ^ (death.frame as u64) << 8 ^ 0x4b4f;
+        let before = out.models.len();
+        show_model(
+            lib,
+            DEATH_BLAST_MODEL,
+            &|_| Some(place),
+            age,
+            Length::Animation(None),
+            seed,
+            out,
+        );
+        let color = shield::color_index(track.port, track.team, !track.cpu);
+        if let (Some(look), Some((_, posed))) = (&lib.shield, out.models.get_mut(before))
+            && let Some((konst, tev0)) = look.ko_tint(color)
+        {
+            shield::set_tev(&mut posed.meshes, &blast.model.tree, 1, 0, konst, tev0, None);
         }
     }
-    out
 }
 
 /// The posed effects for the next paint (`None`: unchanged since the last one).
@@ -1400,10 +1417,15 @@ mod tests {
         let game = super::super::super::twod::load(&path)
             .expect("fixture reads")
             .game;
+        let blasts = |frame| {
+            let mut out = Shown::default();
+            deaths(&lib, &game, frame, &mut out);
+            out.models.iter().filter(|(k, _)| *k == DEATH_BLAST_MODEL).count()
+        };
         // P1 enters DeadRight on 2055
-        assert!(deaths(&lib, &game, 2054).is_empty());
-        assert_eq!(deaths(&lib, &game, 2055).len(), 1);
-        assert_eq!(deaths(&lib, &game, 2100).len(), 1);
-        assert!(deaths(&lib, &game, 2200).is_empty());
+        assert_eq!(blasts(2054), 0);
+        assert_eq!(blasts(2055), 1);
+        assert_eq!(blasts(2100), 1);
+        assert_eq!(blasts(2200), 0);
     }
 }
