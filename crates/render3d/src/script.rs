@@ -54,6 +54,9 @@ pub enum Event {
     Color { id: u8, frames: u32 },
     /// The end of a colour animation (code 47).
     ColorEnd { id: u8 },
+    /// The fighter's body state (code 26, `ftColl_8007B62C`): 0 normal, 1 invincible, 2
+    /// intangible. It also starts the state's colour animation (1, 3 or 2).
+    BodyState { state: u8 },
     /// A hitbox made or changed (code 11).
     Hitbox(Hitbox),
     /// One hitbox taken away (code 15), by its id.
@@ -63,6 +66,9 @@ pub enum Event {
     /// One of the flags a fighter's own code watches for (the game's `throw_flags` bits, set by
     /// codes 20 to 24 and cleared every frame): the bit number.
     Flag { bit: u8 },
+    /// One of the four values a fighter's own code reads (the game's `cmd_vars`, code 19): its
+    /// index and the value set.
+    Var { idx: u8, value: u32 },
 }
 
 /// A hitbox as the script makes it (code 11, the game's `ftAction_8007121C`).
@@ -137,6 +143,25 @@ pub fn action_scripts(a: &Archive, root: u32) -> Vec<Script> {
             _ => Script::default(),
         })
         .collect()
+}
+
+/// Command `code`'s size in bytes (4 for an unknown one).
+pub fn size(code: usize) -> u32 {
+    SIZES.get(code).copied().unwrap_or(4)
+}
+
+/// A graphic effect command (code 10's layout, five words) at `at` whose first word is `w`;
+/// colour animations use the same layout for theirs.
+pub fn gfx(a: &Archive, w: u32, at: u32) -> Option<Event> {
+    let f = |o: u32| a.i16(at + o).map(|v| f32::from(v) / 256.0);
+    Some(Event::Gfx {
+        bone: ((w >> 18) & 0xff) as u8,
+        common_bone: w & (1 << 17) != 0,
+        ends_with_action: w & (1 << 16) != 0,
+        id: a.u16(at + 4).ok()?,
+        offset: Vec3::new(f(8).ok()?, f(10).ok()?, f(12).ok()?),
+        range: Vec3::new(f(14).ok()?, f(16).ok()?, f(18).ok()?),
+    })
 }
 
 /// Read the script at `at`.
@@ -240,14 +265,7 @@ impl Run<'_, '_> {
         let a = self.a;
         let f = |o: u32| a.i16(at + o).map(|v| f32::from(v) / 256.0);
         Some(match code {
-            10 => Event::Gfx {
-                bone: ((w >> 18) & 0xff) as u8,
-                common_bone: w & (1 << 17) != 0,
-                ends_with_action: w & (1 << 16) != 0,
-                id: a.u16(at + 4).ok()?,
-                offset: Vec3::new(f(8).ok()?, f(10).ok()?, f(12).ok()?),
-                range: Vec3::new(f(14).ok()?, f(16).ok()?, f(18).ok()?),
-            },
+            10 => gfx(a, w, at)?,
             // the id is the word's low 16 bits (the game's `unk_fx_0.gfx_id`)
             55 => Event::SoundGfx { id: w & 0xffff },
             54 => Event::Footstep {
@@ -261,6 +279,9 @@ impl Run<'_, '_> {
             46 => Event::Color {
                 id: ((w >> 18) & 0xff) as u8,
                 frames: w & 0x3ffff,
+            },
+            26 => Event::BodyState {
+                state: (w & 0x03ff_ffff).min(255) as u8,
             },
             47 => Event::ColorEnd {
                 id: ((w >> 18) & 0xff) as u8,
@@ -289,6 +310,11 @@ impl Run<'_, '_> {
                 id: (w & 0x03ff_ffff).min(255) as u8,
             },
             16 => Event::HitboxesOff,
+            // `ftAction_80071820`: two bits of index, 24 of value
+            19 => Event::Var {
+                idx: ((w >> 24) & 3) as u8,
+                value: w & 0x00ff_ffff,
+            },
             // `ftAction_800718A4` (index 0: bit 3, 1: bit 4), `_80071908` (bit 1),
             // `_8007192C` (bit 2), `_80071974` (bit 0)
             20 => match w & 0x03ff_ffff {
@@ -397,6 +423,7 @@ mod tests {
                 361 << 23 | 70 << 14,
                 30 << 23 | 2 << 18 | 3 << 7,
                 cmd(21, 0),
+                cmd(19, 1 << 24 | 5),
                 cmd(15, 1),
                 cmd(16, 0),
                 0,
@@ -421,6 +448,7 @@ mod tests {
             &events[1..],
             &[
                 Event::Flag { bit: 1 },
+                Event::Var { idx: 1, value: 5 },
                 Event::HitboxOff { id: 1 },
                 Event::HitboxesOff
             ]

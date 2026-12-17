@@ -65,16 +65,45 @@ fn place(it: &ItemState, turns: bool) -> Mat4 {
     }
 }
 
-/// The meshes of every drawn item on `frame`, by item type, in the replay's order.
+/// The meshes of every drawn item on `frame`, by item type, in the replay's order (an
+/// afterimage's second copy right after it).
 pub fn pose(lib: &ItemLibrary, game: &GameFrames, frame: Frame) -> Vec<(u16, Vec<WorldMesh>)> {
-    game.items(frame)
+    let mut out = Vec::new();
+    for it in game.items(frame) {
+        let Some(m) = lib.models.get(&it.kind) else {
+            continue;
+        };
+        let posed = m.pose(it.state, it.state_age as f32, place(it, m.article.turns));
+        out.push((it.kind, posed.meshes));
+        if let Some(back) = afterimage_copy(game, it, frame) {
+            let posed = m.pose(it.state, it.state_age as f32, place(&back, m.article.turns));
+            out.push((it.kind, posed.meshes));
+        }
+    }
+    out
+}
+
+/// Fox's Illusion and Falco's Phantasm: their afterimage item.
+const AFTERIMAGES: [u16; 2] = [0x38, 0x39];
+
+/// The afterimage's second copy (`itfoxillusion.c`): the fighter keeps its last positions;
+/// the item stands where the fighter was two frames before (and stops when its last state, 2,
+/// starts), the copy where it was four frames before, in every state. `None` for other items,
+/// while the item is younger than two frames, or without its fighter.
+fn afterimage_copy(game: &GameFrames, it: &ItemState, frame: Frame) -> Option<ItemState> {
+    if !AFTERIMAGES.contains(&it.kind) || (it.state < 2 && it.state_age < 2) {
+        return None;
+    }
+    let owner = game
+        .players
         .iter()
-        .filter_map(|it| {
-            let m = lib.models.get(&it.kind)?;
-            let posed = m.pose(it.state, it.state_age as f32, place(it, m.article.turns));
-            Some((it.kind, posed.meshes))
-        })
-        .collect()
+        .find(|t| Some(t.port) == it.owner && !t.follower)?;
+    let back = owner.at(usize::try_from(frame - 4 - game.first).ok()?)?;
+    Some(ItemState {
+        x: back.x,
+        y: back.y,
+        ..*it
+    })
 }
 
 /// The posed items for the next paint (`None`: unchanged since the last one).
@@ -148,6 +177,25 @@ mod tests {
             .join("../../test/fixtures")
             .join(name);
         super::super::super::twod::load(&p).unwrap().game
+    }
+
+    #[test]
+    fn the_illusion_leaves_a_second_copy_two_frames_back() {
+        // Fox's Illusion under Fountain of Dreams' stage: the item from 1092 (where Fox was
+        // two frames before), its last state from 1096
+        let g = game("lras-fod-fox-puff-v3.19.0.slp");
+        let item = |n: Frame| *g.items(n).iter().find(|i| i.kind == 0x38).unwrap();
+        let copy = |n: Frame| afterimage_copy(&g, &item(n), n).map(|c| c.x);
+        assert_eq!(copy(1092), None);
+        assert_eq!(copy(1093), None);
+        // where the item was two frames before
+        assert_eq!(copy(1094), Some(item(1092).x));
+        assert_eq!(copy(1095), Some(item(1093).x));
+        // the item stops, the copy goes on following Fox
+        assert_eq!(item(1096).x, item(1095).x);
+        let fox = |n: Frame| g.players[0].at(usize::try_from(n - g.first).unwrap()).unwrap().x;
+        assert_eq!(copy(1096), Some(fox(1092)));
+        assert_eq!(copy(1097), Some(fox(1093)));
     }
 
     #[test]

@@ -265,9 +265,9 @@ impl FighterData {
     }
 
     /// The joint the shield sits on (`SBM_PlayerModelLookupTables` +0x11, HSDLib's `ShieldBone`);
-    /// `None` when the file has no tables. Not used: it doesn't index our preorder joint list
-    /// (Captain Falcon's lands at his feet, Kirby's is past his model's last joint), so the 3D
-    /// view centres the shield on the posed body instead.
+    /// `None` when the file has no tables. It is a part number: the joint's index in the model's
+    /// preorder list once the parts the model leaves out are taken out
+    /// ([`crate::thrown::PartMap::joint_of_part`]).
     pub fn shield_joint(&self) -> Option<usize> {
         let a = &self.archive;
         let tables = a.ptr(self.root + 0x08).ok()??;
@@ -427,6 +427,8 @@ pub struct FighterAssets {
     /// The full-health shield size ([`FighterData::shield_size`]; [`DEFAULT_SHIELD_SIZE`] when
     /// the file doesn't say).
     pub shield_size: f32,
+    /// [`FighterData::shield_joint`], `None` when it isn't one of the model's joints.
+    pub shield_joint: Option<usize>,
     /// Throwing and being thrown ([`crate::thrown`]); empty without `PlCo.dat` or the tables.
     pub throws: crate::thrown::Throws,
     /// Each action-table entry's script ([`crate::script`]).
@@ -563,6 +565,12 @@ impl FighterAssets {
             ActionMap::build(code, m, &anims.animations, &sources)
         });
         let parts = crate::thrown::PartMap::load(files, code).ok().flatten();
+        // the data file gives the shield's part number: our joint leaves out the parts the
+        // model leaves out
+        let shield_joint = data
+            .shield_joint()
+            .and_then(|p| parts.as_ref().map_or(Some(p), |m| m.joint_of_part(p)))
+            .filter(|j| *j < model.tree.joints.len());
         let throws = match motion {
             Some(m) => crate::thrown::Throws::build(code, parts, m, &anims.animations, &sources),
             None => crate::thrown::Throws {
@@ -581,8 +589,14 @@ impl FighterAssets {
         let camera_box = data.camera_box().unwrap_or_default();
         let attributes = data.common_attributes();
         let special_attributes = data.special_attributes();
-        let hurtboxes =
+        // their bones are part numbers (`fp->parts[bone_idx]`)
+        let mut hurtboxes =
             crate::effects::hits::Hurtbox::read_all(&data.archive, data.root()).unwrap_or_default();
+        if let Some(p) = &throws.parts {
+            for h in &mut hurtboxes {
+                h.bone = p.joint_of_part(h.bone).unwrap_or(h.bone);
+            }
+        }
         let state_entries = motion.map_or_else(Vec::new, |m| {
             let n = usize::from(crate::motion::COMMON_STATES) + m.own_states(code);
             (0..n)
@@ -615,6 +629,7 @@ impl FighterAssets {
             scale,
             costume,
             shield_size,
+            shield_joint,
             throws,
             scripts,
             state_entries,
@@ -765,20 +780,20 @@ impl FighterAssets {
         }
     }
 
-    /// The joint an action script's bone id names: the fighter's joints in order (bone 0 is
+    /// The joint an action script's bone id names: the fighter's parts in order (bone 0 is
     /// the root, `TopN`), or, when the script says it is a common part id, the joint the fighter's
     /// part table gives it (the game's `ftParts_GetBoneIndex`).
     pub fn script_bone(&self, bone: u8, common: bool) -> usize {
-        if common
-            && let Some(Some(j)) = self
-                .throws
-                .parts
-                .as_ref()
-                .and_then(|p| p.joints.get(usize::from(bone)))
-        {
+        let Some(parts) = self.throws.parts.as_ref() else {
+            return usize::from(bone);
+        };
+        if common && let Some(Some(j)) = parts.joints.get(usize::from(bone)) {
             return usize::from(*j);
         }
-        usize::from(bone)
+        // a part number (`fp->parts[n]`): the parts the model leaves out (some of Kirby's and
+        // Link's) have no joint, so later joints are that many earlier
+        let part = usize::from(bone);
+        parts.joint_of_part(part).unwrap_or(part)
     }
 }
 

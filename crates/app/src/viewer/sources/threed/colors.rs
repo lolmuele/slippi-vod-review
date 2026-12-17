@@ -1,0 +1,245 @@
+//! The fighters' colour animations in the 3D view (see `svr_render3d::colanim`): each frame,
+//! every fighter's two slots are run from a while back to the frame shown. They are started by
+//! the fighters' scripts, by changes of action state and body state, by hits (by their element
+//! and strength), by powershields and by the invincibility the replay records.
+
+use super::super::twod::frames::{GameFrames, Hurtbox, PlayerState};
+use super::effects::{landing, shield_hit, state_at};
+use super::fighters::{Fighter, shown};
+use glam::Vec3;
+use svr_core::Frame;
+use svr_render3d::colanim::{self, Lasting, Look, Table, id};
+use svr_render3d::effects::events::{damage_frames, script_events};
+use svr_render3d::effects::hits::element;
+use svr_render3d::script::Event;
+use svr_render3d_gl::Glow;
+
+/// How far back the animations are run: longer than the ones that end by themselves last.
+const LOOKBACK: i32 = 240;
+
+/// The damage actions (`DamageHi1` to `DamageFlyRoll`): their value is the hitstun left.
+const DAMAGE: std::ops::RangeInclusive<u16> = 75..=91;
+
+/// One fighter's colour animations on a frame.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Colors {
+    /// What it looks like now.
+    pub look: Look,
+    /// The effects its animations started since `from` (frame, the script's effect).
+    pub effects: Vec<(Frame, Event)>,
+}
+
+/// The colour animations of every fighter (as `fighters`) on `frame`, with the effects they
+/// started from `effects_from` on.
+pub fn run(
+    table: Option<&Table>,
+    fighters: &[Fighter],
+    game: &GameFrames,
+    frame: Frame,
+    effects_from: Frame,
+) -> Vec<Colors> {
+    let Some(table) = table else {
+        return vec![Colors::default(); fighters.len()];
+    };
+    (0..fighters.len())
+        .map(|k| one(table, fighters, game, k, frame, effects_from))
+        .collect()
+}
+
+fn one(
+    table: &Table,
+    fighters: &[Fighter],
+    game: &GameFrames,
+    k: usize,
+    frame: Frame,
+    effects_from: Frame,
+) -> Colors {
+    let f = &fighters[k];
+    let Some(track) = game.players.get(f.track) else {
+        return Colors::default();
+    };
+    let models: Vec<(usize, u8)> = fighters.iter().map(|f| (f.track, f.character)).collect();
+    let state = |n: Frame| -> Option<PlayerState> {
+        let s = track.at(usize::try_from(n - game.first).ok()?)?;
+        shown(&models, k, s.character).then_some(*s)
+    };
+    let from = (frame - LOOKBACK).max(game.first);
+    let at = |n: Frame| state_at(fighters, &models, track, game.first, k, n);
+    let mut events = script_events(at, |st| f.assets.script(st), from, frame)
+        .into_iter()
+        .peekable();
+    let hits = damage_frames(|n| state(n).map(|s| s.percent), from, frame);
+    let mut anim = colanim::Fighter::default();
+    let mut body = 0u8;
+    let mut out = Colors::default();
+    let mut spawned = Vec::new();
+    for n in from..=frame {
+        let Some(now) = state(n) else {
+            // not in the game (dead, or the other of Zelda and Sheik): starts afresh
+            anim = colanim::Fighter::default();
+            body = 0;
+            while events.next_if(|(e, _)| *e <= n).is_some() {}
+            continue;
+        };
+        let before = state(n - 1);
+        let lasting = |body: u8| Lasting {
+            invincible: now.hurtbox == Hurtbox::Invulnerable && body != 1,
+        };
+        spawned.clear();
+        // The game runs the animations once a frame in its animation phase (`Fighter_procAnim`),
+        // before input, physics and hits. A change of action state steps them once more
+        // (`Fighter_ChangeMotionState`), then runs the new state's first script commands. So a
+        // state entered when its animation ended (in that phase: its first frame shows age 0)
+        // gets the frame's step after its commands; one entered later in the frame (age 1 on
+        // its first frame: by input, landing, a hit) gets none until the next frame.
+        let changed = before.is_some_and(|b| b.state != now.state || now.state_age < b.state_age);
+        let late = changed && now.state_age > 0.0;
+        // the invincibility ran out: its pulse ends (`Fighter_procAnim`)
+        if before.is_some_and(|b| b.hurtbox == Hurtbox::Invulnerable)
+            && now.hurtbox != Hurtbox::Invulnerable
+            && anim.slots[0].id == id::INVINCIBLE
+        {
+            anim.end(table, id::INVINCIBLE, Lasting { invincible: false });
+        }
+        if late {
+            anim.step(table, lasting(body), &mut spawned);
+        }
+        if changed {
+            anim.state_changed();
+            if body != 0 {
+                body = 0;
+                anim.start(table, id::BODY_NORMAL, 0);
+            }
+            anim.step(table, lasting(body), &mut spawned);
+        }
+        let set_body = |anim: &mut colanim::Fighter, state: u8| {
+            let id = match state {
+                1 => id::BODY_INVINCIBLE,
+                2 => id::BODY_INTANGIBLE,
+                _ => id::BODY_NORMAL,
+            };
+            anim.start(table, id, 0);
+        };
+        while let Some((_, e)) = events.next_if(|(e, _)| *e <= n) {
+            match e {
+                Event::Color { id, frames } => {
+                    anim.start(table, id, frames);
+                }
+                Event::ColorEnd { id } => anim.end(table, id, lasting(body)),
+                Event::BodyState { state } => {
+                    body = state;
+                    set_body(&mut anim, state);
+                }
+                _ => {}
+            }
+        }
+        // the body state the action's code sets once its first commands ran
+        if changed && let Some(state) = colanim::body_on_entry(now.state) {
+            body = state;
+            set_body(&mut anim, state);
+        }
+        // invincible by a timer (respawn, ledge, getting up from a wall, ...): the game starts
+        // the pulse when it sets the timer
+        if now.hurtbox == Hurtbox::Invulnerable
+            && body != 1
+            && before.is_some_and(|b| b.hurtbox != Hurtbox::Invulnerable)
+        {
+            anim.start(table, id::INVINCIBLE, 0);
+        }
+        if !late {
+            anim.step(table, lasting(body), &mut spawned);
+        }
+        // a powershield's flash, started by the hit, then stepped by the push-back's change of
+        // action state
+        if before.and_then(|b| shield_hit(&b, &now)) == Some(true) && anim.start(table, id::POWERSHIELD, 0) {
+            anim.step(table, lasting(body), &mut spawned);
+        }
+        if hits.contains(&n) {
+            // the hit's flash, by its element and strength, run once at once (`ftCo_8008DA4C`)
+            let (elem, knockback) = match landing(fighters, game, k, n) {
+                Some((_, l)) => (l.element, l.knockback),
+                None => (
+                    element::NORMAL,
+                    if DAMAGE.contains(&now.state) {
+                        now.misc / 0.4
+                    } else {
+                        0.0
+                    },
+                ),
+            };
+            let level = table.levels.map_or(0, |l| l.level(knockback));
+            if anim.start(table, colanim::for_hit(elem, level), 0) {
+                anim.step(table, lasting(body), &mut spawned);
+            }
+        }
+        if n >= effects_from {
+            out.effects.extend(spawned.drain(..).map(|e| (n, e)));
+        }
+    }
+    out.look = anim.look();
+    // dev aid for checking colour animations against the game
+    if std::env::var_os("SVR_FX_DEBUG").is_some() {
+        let ids = anim.slots.each_ref().map(|s| s.id);
+        let st = state(frame).map(|s| (s.state, s.state_age));
+        eprintln!(
+            "colours: frame {frame} fighter {k} {st:?} ids {ids:?} {:?}",
+            out.look
+        );
+    }
+    out
+}
+
+/// The colour a fighter is mixed toward: its team shade (`1` light, `2` dark) with its colour
+/// animation's colour, as the game mixes them (`[r, g, b, amount]`, amount 0 none).
+pub fn tint(table: Option<&Table>, shade: u8, look: &Look) -> [f32; 4] {
+    let shade = usize::from(shade)
+        .checked_sub(1)
+        .and_then(|i| table?.shades.get(i).copied());
+    colanim::mixed(shade, look.color).unwrap_or([0.0; 4])
+}
+
+/// The light a colour animation shines on a fighter facing `facing` (+1 right), as the game
+/// places it (`ftCo_8009F5AC`): turned by the fighter's facing around the vertical.
+pub fn glow(look: &Look, facing: f32) -> Option<Glow> {
+    let l = look.light?;
+    let [x, yz] = l.rot.map(f32::to_radians);
+    let x = x * if facing < 0.0 { -1.0 } else { 1.0 };
+    let dir = Vec3::new(yz.cos() * x.sin(), yz.sin(), yz.cos() * x.cos());
+    Some(Glow {
+        rgba: l.rgba,
+        dir,
+        on_top: l.on_top,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_light_turns_with_the_fighter() {
+        let look = Look {
+            color: None,
+            light: Some(colanim::Light {
+                rgba: [1.0; 4],
+                rot: [90.0, 0.0],
+                on_top: true,
+            }),
+        };
+        let right = glow(&look, 1.0).map(|g| g.dir);
+        let left = glow(&look, -1.0).map(|g| g.dir);
+        assert!(right.is_some_and(|d| (d - Vec3::X).length() < 1e-5), "{right:?}");
+        assert!(left.is_some_and(|d| (d + Vec3::X).length() < 1e-5), "{left:?}");
+        assert_eq!(glow(&Look::default(), 1.0), None);
+    }
+
+    #[test]
+    fn no_table_no_tint_but_the_animation_colour() {
+        let look = Look {
+            color: Some([1.0, 1.0, 0.0, 0.5]),
+            light: None,
+        };
+        assert_eq!(tint(None, 1, &look), [1.0, 1.0, 0.0, 0.5]);
+        assert_eq!(tint(None, 0, &Look::default()), [0.0; 4]);
+    }
+}

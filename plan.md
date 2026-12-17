@@ -82,7 +82,7 @@ It is written so that independent agents can each pick up one step, finish it, a
 | 6.4 | Source switching (2D ⇄ video) | 6.3 | done |
 | 6.5 | HQ 3D render backend (melee-3d-viewer in a headless browser → video) | R2, 6.2 | todo |
 | 6.6 | Live 3D view (Rust port of melee-3d-viewer's renderer) | R2, 2.3 | done (first version; open work in 6.7) |
-| 6.7 | 3D view polish and missing pieces (follow-ups to 6.6) | 6.6 | in progress (parts 1–2 merged: replay reading, shield draw order, status tints, stage backgrounds; part 3: particles, hit sparks, dust, sword trails, Fox/Falco shine and Firebird, game-like follow camera; part 4: the game's camera ported from the decompilation; part 5: Pokémon Stadium's screen, stage and hit quakes, script effects and launch smoke from the decompilation; part 6: element hit effects and the special moves' own effects from the decompilation, Firefox's body turn; open items listed in the step) |
+| 6.7 | 3D view polish and missing pieces (follow-ups to 6.6) | 6.6 | in progress (parts 1–2 merged: replay reading, shield draw order, status tints, stage backgrounds; part 3: particles, hit sparks, dust, sword trails, Fox/Falco shine and Firebird, game-like follow camera; part 4: the game's camera ported from the decompilation; part 5: Pokémon Stadium's screen, stage and hit quakes, script effects and launch smoke from the decompilation; part 6: element hit effects and the special moves' own effects from the decompilation, Firefox's body turn; part 7: the game's colour animations, shields, shield hits and breaks, the KO blast's colours, Illusion/Phantasm afterimages and more fighters' move effects, all from the decompilation; open items listed in the step) |
 | 7.1 | Take-over stage A (simplest working approach from R3) | R3, 6.1 | todo |
 | 7.2 | Take-over UX in the viewer | 7.1, 2.3 | todo |
 | 7.3 | Take-over stage B: patched playback Dolphin (optional) | 7.2 | todo |
@@ -261,6 +261,7 @@ but they aren't tested), live spectating of games in progress.
 | 2026-12-11 | Timeline event rows have three layouts (**By type** / **One row** / **By player**), chosen in the Events panel and saved per tab (`combined_events` + new `events_by_player`). By player puts each player's stock losses and every shown event they started (actor, else target) on that player's row, replacing the `stocks.pN` rows; events with no player go to an "Other events" row. Middle-drag pans the zoomed timeline; only the left button seeks or drags items | Owner's issues in `issues.txt`. Reusing the stock rows' ids/labels keeps the player colours; the two saved flags stay readable by older builds |
 | 2026-12-13 | 3D **an accessory's metal meshes are in the third visibility table, a fighter's in the fourth**; an accessory that can't be read is left out instead of failing the fighter | A fighter's third table is about the metal model all fighters share. With the fourth table the grey metal headband was drawn over the green one. Modded costume files may have no accessory |
 | 2026-12-14 | 3D **hit effects come from the attacker's script hitboxes against the victim's hurtboxes**, and **the special moves' effects from a table of the fighters' code** (`effects/moves.rs`: trigger state or script flag, joints, the states an effect lasts through) | The replay doesn't record which hitbox hit or what the fighters' code spawned; the scripts and the fighter files have the hitboxes and hurtboxes, and the code's triggers are all state changes or script flags the replay shows. A table keeps each move's facts in one place, checked against the decompilation |
+| 2026-12-17 | 3D **the decompilation may be used for all of the 3D renderer**, drawing and timing included (how effects are drawn, blended and aged), not only its logic. Same limits: our own code, no decompilation code copied, no game data or generated tables in the repo | Owner's decision (2026-12-17): matching how things look by trial and error took too long |
 
 ---
 
@@ -923,8 +924,8 @@ Goal: at frame N of a replay, hand control of port X to a real controller with t
 - **Touches:** `crates/render3d/`, `crates/render3d/gl/`, `crates/app/src/viewer/sources/threed/`, `crates/replay/` (only for
   the replay-reading bug below).
 - **Read first:** step 6.6, its decision-log rows and the "6.6 …" implementer notes at the bottom (each lists its own open items in
-  more detail). Same rules as 6.6: no game data in the repo, never TM-CE source. The Melee decompilation (`doldecomp/melee`) may be used for all logic (owner's
-  decisions of 2026-12-11 and 2026-12-13); write our own code from it and commit no game data or tables generated from it. Game behaviour must match the real game exactly; colours must be close to it. Check every change against the playback
+  more detail). Same rules as 6.6: no game data in the repo, never TM-CE source. The Melee decompilation (`doldecomp/melee`) may be used for all logic, and for how
+  things are drawn and timed (owner's decisions of 2026-12-11, 2026-12-13 and 2026-12-17); write our own code from it and commit no game data or tables generated from it. Game behaviour must match the real game exactly; colours must be close to it. Check every change against the playback
   Dolphin showing the same replay frame (frame-dump the replay and compare; keep reference images local, never commit them).
 - **Quick start for the next agent:**
   - Game files: set `SVR_MELEE_ISO` to an NTSC 1.02 Melee ISO (empty counts as unset; tests that need it skip without it). The app
@@ -948,6 +949,8 @@ Goal: at frame N of a replay, hand control of port X to a real controller with t
         _Done (fitted to frame dumps): no tint for dodges, ledge, throws, Rest or hits; white in `EntryStart`/`EntryEnd`; a white pulse
         every 11 frames for the 120 invulnerable frames after a respawn. Still open: the smash-charge flash, element hit flashes
         (electric, fire; the replay doesn't record the element), the pulse pausing during hitlag._
+        _Part 7: the fitted tints are replaced by the game's colour animations from `PlCo.dat` (`colanim.rs`): hit
+        flashes by the attacker's hitbox element, the respawn pulse, dodges, the moves' own glows._
   - [x] Camera: during a KO ours zooms into the blast zone while the game stays wide on the stage; FoD's angle differs. The game's
         camera code isn't ported (melee-3d-viewer's `camera.ts` is excluded); fit the behaviour by observation. _(Owner, 2026-12-11:
         port it from the decompilation instead, exactly like the game; see the decision log.)_
@@ -1002,7 +1005,21 @@ Goal: at frame N of a replay, hand control of port X to a real controller with t
         Peach, Yoshi, Kirby's copies, Mewtwo, Luigi, Sheik's Vanish, DK's Hand Slap and Giant Punch), shield hits and
         breaks, effects whiter than the game's on bright backgrounds (the reflector, the Firefox flame: same additive
         blend as the game's own description; cause unknown), throws' hit effects._
-  - [ ] Items: item 0x38 is unidentified (6 frames under the stage in `lras-fod-fox-puff-v3.19.0.slp` from frame 1092); ~~items are drawn
+        _Part 7 (decompilation): the fighters' colour animations run from `PlCo.dat` (`svr_render3d::colanim`: hit
+        flashes by element and strength, the reflector's flicker, Firefox's yellow, invincibility, dodges, moves'
+        glows); effect meshes without a PE of their own drawn as HSD's default, and effects whose length has tenths
+        drawn over everything (`efLib_Create`); Illusion/Phantasm
+        afterimages (items 0x38/0x39); the game's shield models, sized and tinted from `PlCo.dat`, shield hits,
+        powershields and shield breaks; the KO blast in the player's colours with its star and sparkles; more
+        fighters' move effects (Pikachu, Sheik's Vanish, Luigi, Ness, Donkey Kong's Headbutt, Giant Punch and Hand
+        Slap, Mewtwo's Teleport, Peach's turnip pull, the Ice Climbers' Blizzard, Bowser Bomb, Din's Fire). Still
+        open: Samus's charge shot and missile flashes (they sit where the projectile is made), Yoshi's egg shell
+        pieces, Jigglypuff's Rollout dust and wall hit, Kirby's copy abilities, throws' hit effects, the strong
+        hits' background flash (`lbBgFlash`), the bright flash on a hit's first frame (the game shows one, ours
+        starts a frame later; the normal spark is particles only), our shield-break lightning weaker than the
+        game's, the KO column flat red where the game's is red to white._
+  - [ ] Items: ~~item 0x38 is unidentified~~ _(part 7: 0x38/0x39 are Fox's and Falco's Illusion afterimages, drawn
+        now)_ (6 frames under the stage in `lras-fod-fox-puff-v3.19.0.slp` from frame 1092); ~~items are drawn
         after see-through shields (draw order)~~ _fixed: shields are drawn after the items now._
   - [x] Replay reading: `stadiumTransformations.slp` (slippi-js test replay, v3.17) fails with "failed to fill whole buffer"; a v0.1.0
         replay screenshots at frame -123 instead of the asked frame. _Fixed in `crates/replay`: the scan lost the open frame before
@@ -2610,8 +2627,8 @@ _(Append here: gotchas, deviations from the plan, things the next agent must kno
     `Camera::looking(eye, target, fov, scene)` builds the view; `Camera::framing`/`follow` stay for the dev examples.
 - **2026-12-13 · 6.7 part 5** — branch `step/6.7-3d-part5`: logic from the decompilation (owner's decision of
   2026-12-13, see the decision log).
-  - Reference frames: `dolphin_ref.sh`'s numbering is one frame early against ours: our frame f matches its image
-    labelled f−1 (checked on Pokémon Stadium and on FD's KO, camera exact at every frame).
+  - Reference frames: _(corrected in part 7)_ a dump started at frame s repeats its second image (s+1 and s+2 are
+    the same picture); from s+2 on, the image labelled f is our frame f. Compare only from there.
   - Pokémon Stadium's big screen (`stadium.rs`, `stage_scene.rs`): display joints 2–9 sit on top of each other; joint 2
     is the run-time layer (drawn black). The announcement picture by type is 5→6, 3→3, 4→4, 9→9, 6→7, for 601 frames
     from stage event 3. The stage requests the looping quake while its state is 4 or 5 (the frame after event 4
@@ -2650,6 +2667,42 @@ _(Append here: gotchas, deviations from the plan, things the next agent must kno
     started when first drawn (read, none seen yet in the files checked).
   - Checked against Dolphin: Falcon Punch (FD fixture 1960–2006), Fox's reflector and Illusion (FoD fixture 328–400,
     1091), Firefox charge and flight (a local replay). The reference images and the owner's replays stay local.
+- **2026-12-17 · 6.7 part 7** — branch `step/6.7-3d-part7`: the open effect items, from the decompilation (owner's
+  decisions of 2026-12-13 and 2026-12-17: the decompilation may be used for all of the 3D view).
+  - Colour animations (`colanim.rs`, app `colors.rs`): `PlCo.dat` holds the scripts (`lb_013B.c`,
+    `ftcolanimlist.c`, `ftmaterial.c`); the app runs them per fighter from the replay (script commands 46/47, body
+    state changes, hits by element, invincibility) in the game's frame order. A powershield is a `GuardSetOff` entered
+    with the shield dropping less than 0.5 (colanim 118); entering `ShieldBreakFly` (205) sets the body intangible,
+    whose colanim 2 replaces the script's 39.
+  - Drawing: effect meshes without their own PE are drawn as HSD's default (opaque unless XLU); effects whose
+    length has tenths are drawn over everything, as `efLib_Create` does.
+  - Effect timing: an effect model the fighters' code makes is animated once as it is made (`efLib_AnimQueue`), so it
+    shows one step along on its first frame (`EFFECT_FIRST_AGE` in app `effects.rs`); its generators run once too.
+    Checked on the shield, the KO blast and Luigi's Cyclone. Hit sparks don't take the step (checked on a 15% and a
+    laser hit: the game's sequence matches ours from the second frame).
+  - Afterimages (`items.rs`): items 0x38/0x39 are PlFx article 2 / PlFc article 3, drawn where the fighter was two
+    frames before, plus a copy where it was four frames before that keeps following it after the item stops.
+  - Shields (`shield.rs`): GuardOn/GuardReflect → model 0xB, Guard → 0xC (looping), GuardSetOff → 0xD (7 tinted
+    joints), none in GuardOff; a GuardReflect entered from GuardOn keeps 0xB. Size
+    `((1−x264)·(health/x260·(pressure·(x2D8−x2D4)+x2D4))+x264)·size` (`ftCo_80091D58`); tint: TEV 0 = the player's
+    colour, konst white (0x808080 when the colour is 0x606060), konst alpha `x2F4+pressure·(255−x2F4)`. Colours
+    `PlCo` common data +0x48, KO colours +0x4C. Colour index: teams 0→0, 1→1, 2→3, 3→2; else CPU 4, the port. The
+    replay has no trigger pressure: drawn at full press. `PlayerTrack.team` was added in `twod/frames.rs` (outside
+    Touches, one field) for the team colour.
+  - Parts (`thrown.rs` `PartMap::gaps`): the game's parts list skips the parts a model leaves out (`PlCo.dat` root
+    +0x14: Kirby's 13, Link's 68, Young Link's 72), so a part number above them is that many joints earlier. Script
+    bones, raw `fp->parts[n]` joints, hurtbox bones and the shield joint go through `PartMap::joint_of_part`.
+  - KO blast: effect 0x42B = model 25, turned by the blast's angle, × `x4F4` (0.8), TEV konst the player's colour,
+    TEV 0 the KO colour, on the root's first child; its animation starts the star and sparkles.
+  - Move effects (`moves.rs`): `Start::Raised` starts an effect at each raise of a script flag or each script
+    `cmd_vars` set (code 19: 2 bits index, 24 bits value; flag number `VAR` + index). `Piece::ahead` for effects
+    the code animates once more as it makes them (`HSD_JObjAnimAll`: Giant Punch).
+  - Shield hits: a normal one sparks (0x41C) where the hitbox met the shield ball; a powershield shows effect 27.
+    Shield breaks burst (0x41B) at the shield joint.
+  - Checked against Dolphin (images local): shield hit in a doubles game frame by frame, Kirby's shield after the
+    part fix, Jigglypuff's shield break (FD fixture 8389), the KO (FD fixture 3296), Luigi's Cyclone, a laser and a
+    15% hit on Peach. Seen and left open: the camera sits a little lower than the game's in one Battlefield replay
+    (Luigi, frames 12016–12027), and Battlefield's background phase differs there (galaxy against sunset).
 - **2026-12-11 · I.1 (timeline issues)** — `viewer::events::EventLayout` replaces the `combined` bool. By-player rows are
   built in `TabEvents::tracks` from the `stocks.p*` tracks passed in; `viewer::tab::shown_rows` then hides those stock
   rows and orders player rows → markers → other event rows. Rows sort ranges before points so a point marker isn't

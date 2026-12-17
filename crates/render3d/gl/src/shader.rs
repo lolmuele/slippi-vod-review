@@ -86,6 +86,12 @@ uniform vec2 u_alpha_ref;
 uniform float u_alpha_cut;
 // a flat colour over everything: rgb, amount (0 = none)
 uniform vec4 u_tint;
+// a light of the model's own (a fighter's colour animation): colour and strength, the
+// direction it shines from (world), 0 off, 1 added over the colours by its strength, 2 one
+// more diffuse light
+uniform vec4 u_glow;
+uniform vec3 u_glow_dir;
+uniform int u_glow_mode;
 
 vec4 sample_tex(int i, vec2 uv) {
     if (i == 1) return texture(u_s1, uv);
@@ -251,6 +257,8 @@ void main() {
                 spec += pow(max(0.0, dot(n, normalize(L + V))), max(u_shininess, 1.0)) * lc;
         }
     }
+    float glow_lit = max(0.0, dot(n, normalize(u_glow_dir)));
+    if (u_glow_mode == 2 && lit_d) dif += u_glow.rgb * glow_lit;
     // each texture once, for every pass that uses it
     vec4 tf[4];
     for (int i = 0; i < 4; i++) tf[i] = u_tex[i].x == 1 ? tex_fragment(i, n) : vec4(0.0);
@@ -266,6 +274,8 @@ void main() {
     c = pass(c, 8, tf);
     c.a = dp.a;
     if (u_mode.w == 1) c *= v_clr;
+    // the colour animation's light over the colours (GX: a TEV stage adding it by the lit alpha)
+    if (u_glow_mode == 1) c.rgb += u_glow.rgb * clamp(u_glow.a * glow_lit, 0.0, 1.0);
     if (u_fog.x > 0.5) {
         float z = clamp((v_depth - u_fog.y) / max(u_fog.z - u_fog.y, 1e-4), 0.0, 1.0);
         int k = int(u_fog.x + 0.5) & 7;

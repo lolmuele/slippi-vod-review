@@ -4,18 +4,20 @@
 //! `svr_render3d::status` for what each one is made from).
 
 use super::super::twod::frames::{GameFrames, Hurtbox, PlayerState, PlayerTrack};
+use super::colors::{self, Colors};
 use eframe::glow;
 use glam::{Mat4, Vec3};
 use svr_core::Frame;
 use svr_render3d::actions::stand_in;
+use svr_render3d::colanim;
 use svr_render3d::fighter::{FighterAssets, NANA, character_code};
 use svr_render3d::iso::GameFiles;
 use svr_render3d::material::Lighting;
 use svr_render3d::model::WorldMesh;
 use svr_render3d::shapes::{placed, platform, sphere};
-use svr_render3d::status::{self, Status, port_rgb, shade_tint};
+use svr_render3d::status::{self, Status, port_rgb};
 use svr_render3d::still;
-use svr_render3d_gl::{Frame as GlFrame, StageRenderer};
+use svr_render3d_gl::{Frame as GlFrame, Glow, StageRenderer};
 
 /// External character ids of Zelda and Sheik (each can become the other mid-game).
 const ZELDA: u8 = 18;
@@ -88,13 +90,15 @@ pub struct Look {
     /// The posed meshes; `None` when not drawn (not in the game, or the other of Zelda/Sheik).
     pub body: Option<Vec<WorldMesh>>,
     pub tint: [f32; 4],
+    /// The colour animation's light, if any.
+    pub glow: Option<Glow>,
     pub shield: Option<WorldMesh>,
     pub platform: Option<WorldMesh>,
 }
 
 /// The recorded state the extras are drawn from; `t` and `i` are its track and frame index.
 fn status(s: &PlayerState, frame: Frame, t: &PlayerTrack, i: usize) -> Status {
-    let (in_state, after_rebirth) = status::look_back(|n| {
+    let in_state = status::look_back(|n| {
         let j = i.checked_sub(usize::try_from(n).ok()?)?;
         t.at(j).map(|p| p.state)
     });
@@ -110,7 +114,6 @@ fn status(s: &PlayerState, frame: Frame, t: &PlayerTrack, i: usize) -> Status {
         },
         hitlag: s.hitlag,
         in_state,
-        after_rebirth,
     }
 }
 
@@ -179,7 +182,16 @@ fn thrower<'a>(
 }
 
 /// Pose every fighter for frame index `i` (frame `frame`) of `game`.
-pub fn pose(fighters: &[Fighter], game: &GameFrames, i: usize, frame: Frame) -> Vec<Look> {
+/// `colors`: the fighters' colour animations (as `fighters`, see [`super::colors`]); `table`
+/// their table, for the team shades.
+pub fn pose(
+    fighters: &[Fighter],
+    game: &GameFrames,
+    i: usize,
+    frame: Frame,
+    colors: &[Colors],
+    table: Option<&colanim::Table>,
+) -> Vec<Look> {
     let (bubble, disc) = (sphere(12, 20), platform(24));
     let models: Vec<(usize, u8)> = fighters.iter().map(|f| (f.track, f.character)).collect();
     (0..fighters.len())
@@ -234,12 +246,15 @@ pub fn pose(fighters: &[Fighter], game: &GameFrames, i: usize, frame: Frame) -> 
                 let mix = |c: f32| 0.75 + 0.25 * c;
                 placed(&disc, to, [mix(r), mix(g), mix(b), 1.0])
             });
+            let shade = track.map_or(0, |t| t.shade);
+            let color = colors.get(k).map(|c| c.look).unwrap_or_default();
             Look {
                 body: Some(posed.meshes),
-                // a status tint over the team shade
+                // the entry's white (fitted), else the colour animation over the team shade
                 tint: Some(st.tint())
                     .filter(|t| t[3] > 0.0)
-                    .unwrap_or_else(|| shade_tint(track.map_or(0, |t| t.shade))),
+                    .unwrap_or_else(|| colors::tint(table, shade, &color)),
+                glow: colors::glow(&color, s.facing),
                 shield,
                 platform,
             }
@@ -252,8 +267,8 @@ pub struct FighterGpu {
     bodies: Vec<StageRenderer>,
     shields: Vec<StageRenderer>,
     platforms: Vec<StageRenderer>,
-    /// Per fighter: drawn, its tint, shield up, on the platform.
-    now: Vec<(bool, [f32; 4], bool, bool)>,
+    /// Per fighter: what it shows.
+    now: Vec<Now>,
 }
 
 impl FighterGpu {
@@ -263,7 +278,7 @@ impl FighterGpu {
             bodies: Vec::new(),
             shields: Vec::new(),
             platforms: Vec::new(),
-            now: vec![(false, [0.0; 4], false, false); fighters.len()],
+            now: vec![Now::default(); fighters.len()],
         };
         let (bubble, disc) = (sphere(12, 20), platform(24));
         for f in fighters {
@@ -288,12 +303,13 @@ impl FighterGpu {
     pub fn paint(&mut self, gl: &glow::Context, f: &mut GlFrame, looks: Option<Vec<Look>>) {
         for (k, look) in looks.into_iter().flatten().enumerate() {
             let Some(now) = self.now.get_mut(k) else { break };
-            *now = (
-                look.body.is_some(),
-                look.tint,
-                look.shield.is_some(),
-                look.platform.is_some(),
-            );
+            *now = Now {
+                body: look.body.is_some(),
+                tint: look.tint,
+                glow: look.glow,
+                shield: look.shield.is_some(),
+                on_platform: look.platform.is_some(),
+            };
             let update = |r: Option<&StageRenderer>, m: Option<WorldMesh>| {
                 if let (Some(r), Some(m)) = (r, m) {
                     r.update_vertices(gl, std::slice::from_ref(&m));
@@ -305,28 +321,38 @@ impl FighterGpu {
             update(self.shields.get(k), look.shield);
             update(self.platforms.get(k), look.platform);
         }
-        for (k, &(body, tint, _, on_platform)) in self.now.iter().enumerate() {
-            if let (true, Some(r)) = (on_platform, self.platforms.get(k)) {
-                draw(gl, r, [0.0; 4], f);
+        for (k, now) in self.now.iter().enumerate() {
+            if let (true, Some(r)) = (now.on_platform, self.platforms.get(k)) {
+                draw(gl, r, [0.0; 4], None, f);
             }
-            if let (true, Some(r)) = (body, self.bodies.get(k)) {
-                draw(gl, r, tint, f);
+            if let (true, Some(r)) = (now.body, self.bodies.get(k)) {
+                draw(gl, r, now.tint, now.glow, f);
             }
         }
     }
 
     /// The see-through shields of the fighters drawn by the last [`FighterGpu::paint`].
     pub fn paint_shields(&self, gl: &glow::Context, f: &mut GlFrame) {
-        for (k, &(_, _, shield, _)) in self.now.iter().enumerate() {
-            if let (true, Some(r)) = (shield, self.shields.get(k)) {
-                draw(gl, r, [0.0; 4], f);
+        for (k, now) in self.now.iter().enumerate() {
+            if let (true, Some(r)) = (now.shield, self.shields.get(k)) {
+                draw(gl, r, [0.0; 4], None, f);
             }
         }
     }
 }
 
-fn draw(gl: &glow::Context, r: &StageRenderer, tint: [f32; 4], f: &mut GlFrame) {
-    r.paint_tinted(gl, f, tint);
+/// What one fighter shows now: drawn, its tint and light, shield up, on the platform.
+#[derive(Clone, Copy, Default)]
+struct Now {
+    body: bool,
+    tint: [f32; 4],
+    glow: Option<Glow>,
+    shield: bool,
+    on_platform: bool,
+}
+
+fn draw(gl: &glow::Context, r: &StageRenderer, tint: [f32; 4], glow: Option<Glow>, f: &mut GlFrame) {
+    r.paint_lit(gl, f, tint, glow);
     f.clear = None;
     f.clear_depth = false;
 }

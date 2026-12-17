@@ -51,7 +51,7 @@ pub fn active(script: &Script, t: f32) -> [Option<Hitbox>; HITBOXES] {
 /// joint's space: it grows with the joint's scale).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Hurtbox {
-    /// The joint (the fighter's joints in order).
+    /// The joint: the part number as read; [`crate::fighter::FighterAssets`] gives our joint.
     pub bone: usize,
     pub a: Vec3,
     pub b: Vec3,

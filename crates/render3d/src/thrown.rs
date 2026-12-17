@@ -51,6 +51,9 @@ pub fn internal_id(code: &str) -> Option<usize> {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PartMap {
     pub joints: [Option<u8>; PARTS],
+    /// The part numbers the model leaves out (filled from other models by the game,
+    /// `ftParts_SetupParts`), so later parts are that many joints earlier.
+    pub gaps: Vec<u8>,
 }
 
 impl PartMap {
@@ -88,7 +91,7 @@ impl PartMap {
                 p - below
             });
         }
-        Ok(Some(PartMap { joints }))
+        Ok(Some(PartMap { joints, gaps }))
     }
 
     /// The table of fighter `code`, read from the game's `PlCo.dat`.
@@ -105,6 +108,16 @@ impl PartMap {
         };
         let a = Archive::parse(&file).map_err(damaged)?;
         PartMap::parse(&a, id).map_err(damaged)
+    }
+
+    /// Our joint of the game's part number `part` (its place in the fighter's parts list, as the
+    /// data file's shield part is given); `None` for a part the model leaves out.
+    pub fn joint_of_part(&self, part: usize) -> Option<usize> {
+        let p = u8::try_from(part).ok()?;
+        if self.gaps.contains(&p) {
+            return None;
+        }
+        Some(part - self.gaps.iter().filter(|&&g| g < p).count())
     }
 
     /// The joint of named part `part`.
@@ -309,13 +322,29 @@ mod tests {
     }
 
     #[test]
+    fn part_numbers_skip_the_parts_the_model_leaves_out() {
+        let parts = PartMap {
+            joints: [None; PARTS],
+            gaps: vec![7, 9],
+        };
+        assert_eq!(parts.joint_of_part(5), Some(5));
+        assert_eq!(parts.joint_of_part(7), None);
+        assert_eq!(parts.joint_of_part(8), Some(7));
+        assert_eq!(parts.joint_of_part(57), Some(55));
+        assert_eq!(parts.joint_of_part(300), None);
+    }
+
+    #[test]
     fn victim_pose_lays_parts_on_joints_and_keeps_trans_n_for_root_motion() {
         let mut joints = [None; PARTS];
         // part 0 -> joint 0, part 1 (TransN) -> joint 2, part 2 -> joint 1
         joints[0] = Some(0);
         joints[1] = Some(2);
         joints[2] = Some(1);
-        let parts = PartMap { joints };
+        let parts = PartMap {
+            joints,
+            gaps: Vec::new(),
+        };
         let t = |kind, v| Track {
             kind,
             start: 0.0,

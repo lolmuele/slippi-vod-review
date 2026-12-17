@@ -106,7 +106,20 @@ uniforms!(
     u_alpha_ref,
     u_alpha_cut,
     u_tint,
+    u_glow,
+    u_glow_dir,
+    u_glow_mode,
 );
+
+/// A light only on one model (a fighter's colour animation, `svr_render3d::colanim`): its
+/// colour and strength (alpha), the direction it shines from (world space) and whether it is
+/// added over the model's colours (else it lights the materials as one more light).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Glow {
+    pub rgba: [f32; 4],
+    pub dir: Vec3,
+    pub on_top: bool,
+}
 
 /// Meshes uploaded to one GL context. Call [`StageRenderer::destroy`] on that context when done.
 pub struct StageRenderer {
@@ -248,6 +261,11 @@ impl StageRenderer {
     /// [`StageRenderer::paint`] with a flat colour mixed over everything: `[r, g, b, amount]`
     /// (amount 0 draws it as it is).
     pub fn paint_tinted(&self, gl: &glow::Context, frame: &Frame, tint: [f32; 4]) {
+        self.paint_lit(gl, frame, tint, None);
+    }
+
+    /// [`StageRenderer::paint_tinted`] with a light of the model's own ([`Glow`]).
+    pub fn paint_lit(&self, gl: &glow::Context, frame: &Frame, tint: [f32; 4], glow: Option<Glow>) {
         let inv = frame.view_proj.inverse();
         let e = inv * Vec4::new(0.0, 0.0, 1.0, 0.0);
         let eye = if e.w.abs() > 1e-9 {
@@ -296,6 +314,19 @@ impl StageRenderer {
             gl.uniform_matrix_3_f32_slice(u.u_view_rot.as_ref(), false, &view_rot.to_cols_array());
             let [r, g, b, a] = tint;
             gl.uniform_4_f32(u.u_tint.as_ref(), r, g, b, a.clamp(0.0, 1.0));
+            match glow {
+                Some(Glow {
+                    rgba: [r, g, b, a],
+                    dir,
+                    on_top,
+                }) => {
+                    let d = dir.normalize_or(Vec3::Z);
+                    gl.uniform_4_f32(u.u_glow.as_ref(), r, g, b, a);
+                    gl.uniform_3_f32(u.u_glow_dir.as_ref(), d.x, d.y, d.z);
+                    gl.uniform_1_i32(u.u_glow_mode.as_ref(), if on_top { 1 } else { 2 });
+                }
+                None => gl.uniform_1_i32(u.u_glow_mode.as_ref(), 0),
+            }
             for (i, s) in [&u.u_s0, &u.u_s1, &u.u_s2, &u.u_s3].into_iter().enumerate() {
                 gl.uniform_1_i32(s.as_ref(), i as i32);
             }
