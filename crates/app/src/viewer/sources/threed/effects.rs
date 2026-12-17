@@ -1138,7 +1138,7 @@ fn moves(lib: &EffectLibrary, fighters: &[Fighter], game: &GameFrames, frame: Fr
             for (i, p) in moves::pieces(m.id).into_iter().enumerate() {
                 let Some(&at) = m.at.get(p.arg) else { continue };
                 let joint = match at {
-                    At::Raw(j) => Some(usize::from(j)),
+                    At::Raw(j) => Some(f.assets.script_bone(j, false)),
                     At::Part(j) => Some(f.assets.script_bone(j, true)),
                     At::Position => None,
                 };

@@ -207,6 +207,8 @@ pub fn pieces(id: u32) -> Vec<Piece> {
         0x4D2 => vec![piece(model(0x3A98), Fixed)],
         // the Ice Climbers' Blizzard (the breath from the hand)
         0x4EC => vec![g(0x36B7)],
+        // Zelda's Din's Fire leaving her hand
+        0x4FB => vec![g(0x71)],
         // Bowser Bomb: the trail as he drops, the dust as he lands
         0x4DF => vec![g(0x143).scaled()],
         0x4D8 => vec![piece(Thing::Generator(0x61), Fixed).scaled()],
@@ -515,6 +517,9 @@ pub const MOVES: &[MoveEffect] = &[
         &[At::Raw(WAIST_N)],
         Some(&[353, 356]),
     ),
+    // Zelda's Din's Fire, when the script sets value 0 to make the fire (`ftZd_SpecialSStart_Anim`,
+    // ground and air, on her hand's joint)
+    raised(&["Zd"], &[343, 346], VAR, 0x4FB, &[At::Raw(76)], None),
     // Peach pulling a turnip, on the script's flag 0 (`spawnVeg`)
     raised(&["Pe"], &[352, 353], 0, 0x4D2, &[At::Position], None),
     // the Ice Climbers' Blizzard, when the script sets value 0 (`fn_80122D2C`)

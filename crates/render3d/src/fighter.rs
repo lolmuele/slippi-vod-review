@@ -589,8 +589,14 @@ impl FighterAssets {
         let camera_box = data.camera_box().unwrap_or_default();
         let attributes = data.common_attributes();
         let special_attributes = data.special_attributes();
-        let hurtboxes =
+        // their bones are part numbers (`fp->parts[bone_idx]`)
+        let mut hurtboxes =
             crate::effects::hits::Hurtbox::read_all(&data.archive, data.root()).unwrap_or_default();
+        if let Some(p) = &throws.parts {
+            for h in &mut hurtboxes {
+                h.bone = p.joint_of_part(h.bone).unwrap_or(h.bone);
+            }
+        }
         let state_entries = motion.map_or_else(Vec::new, |m| {
             let n = usize::from(crate::motion::COMMON_STATES) + m.own_states(code);
             (0..n)
@@ -774,20 +780,20 @@ impl FighterAssets {
         }
     }
 
-    /// The joint an action script's bone id names: the fighter's joints in order (bone 0 is
+    /// The joint an action script's bone id names: the fighter's parts in order (bone 0 is
     /// the root, `TopN`), or, when the script says it is a common part id, the joint the fighter's
     /// part table gives it (the game's `ftParts_GetBoneIndex`).
     pub fn script_bone(&self, bone: u8, common: bool) -> usize {
-        if common
-            && let Some(Some(j)) = self
-                .throws
-                .parts
-                .as_ref()
-                .and_then(|p| p.joints.get(usize::from(bone)))
-        {
+        let Some(parts) = self.throws.parts.as_ref() else {
+            return usize::from(bone);
+        };
+        if common && let Some(Some(j)) = parts.joints.get(usize::from(bone)) {
             return usize::from(*j);
         }
-        usize::from(bone)
+        // a part number (`fp->parts[n]`): the parts the model leaves out (some of Kirby's and
+        // Link's) have no joint, so later joints are that many earlier
+        let part = usize::from(bone);
+        parts.joint_of_part(part).unwrap_or(part)
     }
 }
 
