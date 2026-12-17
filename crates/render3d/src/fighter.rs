@@ -265,9 +265,9 @@ impl FighterData {
     }
 
     /// The joint the shield sits on (`SBM_PlayerModelLookupTables` +0x11, HSDLib's `ShieldBone`);
-    /// `None` when the file has no tables. Not used: it doesn't index our preorder joint list
-    /// (Captain Falcon's lands at his feet, Kirby's is past his model's last joint), so the 3D
-    /// view centres the shield on the posed body instead.
+    /// `None` when the file has no tables. It is a part number: the joint's index in the model's
+    /// preorder list once the parts the model leaves out are taken out
+    /// ([`crate::thrown::PartMap::joint_of_part`]).
     pub fn shield_joint(&self) -> Option<usize> {
         let a = &self.archive;
         let tables = a.ptr(self.root + 0x08).ok()??;
@@ -427,6 +427,8 @@ pub struct FighterAssets {
     /// The full-health shield size ([`FighterData::shield_size`]; [`DEFAULT_SHIELD_SIZE`] when
     /// the file doesn't say).
     pub shield_size: f32,
+    /// [`FighterData::shield_joint`], `None` when it isn't one of the model's joints.
+    pub shield_joint: Option<usize>,
     /// Throwing and being thrown ([`crate::thrown`]); empty without `PlCo.dat` or the tables.
     pub throws: crate::thrown::Throws,
     /// Each action-table entry's script ([`crate::script`]).
@@ -563,6 +565,12 @@ impl FighterAssets {
             ActionMap::build(code, m, &anims.animations, &sources)
         });
         let parts = crate::thrown::PartMap::load(files, code).ok().flatten();
+        // the data file gives the shield's part number: our joint leaves out the parts the
+        // model leaves out
+        let shield_joint = data
+            .shield_joint()
+            .and_then(|p| parts.as_ref().map_or(Some(p), |m| m.joint_of_part(p)))
+            .filter(|j| *j < model.tree.joints.len());
         let throws = match motion {
             Some(m) => crate::thrown::Throws::build(code, parts, m, &anims.animations, &sources),
             None => crate::thrown::Throws {
@@ -615,6 +623,7 @@ impl FighterAssets {
             scale,
             costume,
             shield_size,
+            shield_joint,
             throws,
             scripts,
             state_entries,

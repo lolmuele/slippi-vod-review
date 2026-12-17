@@ -25,6 +25,7 @@ pub mod hsd;
 pub mod model;
 pub mod pose;
 pub mod shapes;
+pub mod shield;
 pub mod stadium;
 pub mod stage;
 pub mod stage_scene;

@@ -1,10 +1,10 @@
 //! The fighters' colour animations in the 3D view (see `svr_render3d::colanim`): each frame,
 //! every fighter's two slots are run from a while back to the frame shown. They are started by
 //! the fighters' scripts, by changes of action state and body state, by hits (by their element
-//! and strength) and by the invincibility the replay records.
+//! and strength), by powershields and by the invincibility the replay records.
 
 use super::super::twod::frames::{GameFrames, Hurtbox, PlayerState};
-use super::effects::{landing, state_at};
+use super::effects::{landing, shield_hit, state_at};
 use super::fighters::{Fighter, shown};
 use glam::Vec3;
 use svr_core::Frame;
@@ -112,6 +112,14 @@ fn one(
             }
             anim.step(table, lasting(body), &mut spawned);
         }
+        let set_body = |anim: &mut colanim::Fighter, state: u8| {
+            let id = match state {
+                1 => id::BODY_INVINCIBLE,
+                2 => id::BODY_INTANGIBLE,
+                _ => id::BODY_NORMAL,
+            };
+            anim.start(table, id, 0);
+        };
         while let Some((_, e)) = events.next_if(|(e, _)| *e <= n) {
             match e {
                 Event::Color { id, frames } => {
@@ -120,15 +128,15 @@ fn one(
                 Event::ColorEnd { id } => anim.end(table, id, lasting(body)),
                 Event::BodyState { state } => {
                     body = state;
-                    let id = match state {
-                        1 => id::BODY_INVINCIBLE,
-                        2 => id::BODY_INTANGIBLE,
-                        _ => id::BODY_NORMAL,
-                    };
-                    anim.start(table, id, 0);
+                    set_body(&mut anim, state);
                 }
                 _ => {}
             }
+        }
+        // the body state the action's code sets once its first commands ran
+        if changed && let Some(state) = colanim::body_on_entry(now.state) {
+            body = state;
+            set_body(&mut anim, state);
         }
         // invincible by a timer (respawn, ledge, getting up from a wall, ...): the game starts
         // the pulse when it sets the timer
@@ -139,6 +147,11 @@ fn one(
             anim.start(table, id::INVINCIBLE, 0);
         }
         if !late {
+            anim.step(table, lasting(body), &mut spawned);
+        }
+        // a powershield's flash, started by the hit, then stepped by the push-back's change of
+        // action state
+        if before.and_then(|b| shield_hit(&b, &now)) == Some(true) && anim.start(table, id::POWERSHIELD, 0) {
             anim.step(table, lasting(body), &mut spawned);
         }
         if hits.contains(&n) {

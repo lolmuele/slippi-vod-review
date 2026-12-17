@@ -293,7 +293,11 @@ impl ThreeDSource {
         if self.shown != Some(frame) {
             self.shown = Some(frame);
             let table = scene.effects.colors.as_ref();
-            let posed = fighters::pose(&scene.fighters, game, i, frame, &colors, table);
+            let mut posed = fighters::pose(&scene.fighters, game, i, frame, &colors, table);
+            // the game's shield models come with the effects; our bubble only without them
+            if scene.effects.draws_shields() {
+                posed.iter_mut().for_each(|l| l.shield = None);
+            }
             let stage = scene.stage.pose(frame, &stage_events(game, frame));
             if let Ok(mut p) = self.pending.lock() {
                 *p = Posed {

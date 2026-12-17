@@ -33,7 +33,9 @@ use svr_render3d::model::Textures;
 use svr_render3d::particles::Sprite;
 use svr_render3d::particles::sim::Particle;
 use svr_render3d::particles::{ParticleBank, Rng, System, kind};
-use svr_render3d::script::Event;
+use svr_render3d::script::{Event, Hitbox};
+use svr_render3d::shield::{self, GuardFrame};
+use svr_render3d::status::Status;
 use svr_render3d::trail::{self, Key, TRAIL_FRAMES};
 use svr_render3d_gl::{Frame as GlFrame, StageRenderer};
 
@@ -61,9 +63,23 @@ pub struct EffectLibrary {
     sparks: Option<SparkLimits>,
     /// The fighters' colour animations (`None`: `PlCo.dat` didn't read).
     pub colors: Option<svr_render3d::colanim::Table>,
+    /// What shields are sized and tinted by (`None`: `PlCo.dat` didn't read).
+    pub shield: Option<shield::Look>,
 }
 
 impl EffectLibrary {
+    /// Whether the game's shield models are drawn with the effects (else the fighters draw a
+    /// plain bubble).
+    pub fn draws_shields(&self) -> bool {
+        self.shield.is_some()
+            && [shield::Model::Raised, shield::Model::Held, shield::Model::Pushed]
+                .iter()
+                .all(|m| {
+                    self.key(0, m.index())
+                        .is_some_and(|k| self.models.contains_key(&k))
+                })
+    }
+
     /// The key of model `index` of the game's effect file `file` (its place in the game's list,
     /// see [`dispatch::file_name`]), when that file was read.
     pub fn key(&self, file: usize, index: usize) -> Option<usize> {
@@ -105,6 +121,7 @@ pub fn load(iso: &Path, codes: &[&str]) -> EffectLibrary {
         Ok(Ok(a)) => {
             lib.smoke = SmokeTimes::parse(&a).ok().flatten();
             lib.sparks = SparkLimits::parse(&a).ok().flatten();
+            lib.shield = shield::Look::parse(&a).ok().flatten();
             lib.colors = match svr_render3d::colanim::Table::parse(a) {
                 Ok(t) => t,
                 Err(e) => {
@@ -583,7 +600,47 @@ pub(super) fn landing(
             Some((m.transform_point3(h.a), m.transform_point3(h.b), h.radius, m))
         })
         .collect();
-    let mut best: Option<(f32, Vec3, Landed)> = None;
+    let (p, h) = touching(fighters, game, k, hit, &hurt)?;
+    let landed = Landed {
+        element: h.element,
+        damage: f32::from(h.damage),
+        severity: h.severity,
+        knockback: if DAMAGE.contains(&now.state) {
+            now.misc / 0.4
+        } else {
+            0.0
+        },
+    };
+    Some((p, landed))
+}
+
+/// A capsule something can be hit on: its ends, radius and the joint it hangs from.
+type Target = (Vec3, Vec3, f32, Mat4);
+
+/// Where on `hit` another fighter's hitbox touched one of fighter `k`'s `targets`, and which:
+/// the first that touches, as in the game, else the nearest within [`NEAR_MISS`] (our poses can
+/// be a little off the game's).
+fn touching(
+    fighters: &[Fighter],
+    game: &GameFrames,
+    k: usize,
+    hit: Frame,
+    targets: &[Target],
+) -> Option<(Vec3, Hitbox)> {
+    let models: Vec<(usize, u8)> = fighters.iter().map(|f| (f.track, f.character)).collect();
+    let state = |j: usize, n: Frame| {
+        let f = fighters.get(j)?;
+        let s = game
+            .players
+            .get(f.track)?
+            .at(usize::try_from(n - game.first).ok()?)?;
+        shown(&models, j, s.character).then_some(*s)
+    };
+    let place = |s: &PlayerState| {
+        Mat4::from_translation(Vec3::new(s.x, s.y, 0.0)) * Mat4::from_rotation_y(s.facing * FRAC_PI_2)
+    };
+    let victim = fighters.get(k)?;
+    let mut best: Option<(f32, Vec3, Hitbox)> = None;
     for (j, o) in fighters.iter().enumerate() {
         if j == k || o.track == victim.track {
             continue;
@@ -624,31 +681,20 @@ pub(super) fn landing(
                 _ => to,
             };
             let r = h.size * scale;
-            for &(a, b, hr, m) in &hurt {
+            for &(a, b, hr, m) in targets {
                 let (p, overlap) = hits::touch(from, to, r, a, b, hr, m);
-                let landed = Landed {
-                    element: h.element,
-                    damage: f32::from(h.damage),
-                    severity: h.severity,
-                    knockback: if DAMAGE.contains(&now.state) {
-                        now.misc / 0.4
-                    } else {
-                        0.0
-                    },
-                };
                 // the first that touches wins, as in the game
                 if overlap >= 0.0 {
-                    return Some((p, landed));
+                    return Some((p, *h));
                 }
                 if best.is_none_or(|(g, _, _)| -overlap < g) {
-                    best = Some((-overlap, p, landed));
+                    best = Some((-overlap, p, *h));
                 }
             }
         }
     }
-    // our poses can be a little off the game's: the nearest within reach
     best.filter(|(gap, _, _)| *gap <= NEAR_MISS)
-        .map(|(_, p, l)| (p, l))
+        .map(|(_, p, h)| (p, h))
 }
 
 /// How far a hitbox may miss the victim in our poses and still be taken for the one that hit
@@ -745,6 +791,192 @@ fn hits(lib: &EffectLibrary, fighters: &[Fighter], game: &GameFrames, frame: Fra
         }
     }
 }
+
+/// `GuardSetOff`: the shield pushed back by a hit.
+pub(super) const GUARD_SET_OFF: u16 = 181;
+
+/// `ShieldBreakFly`: the shield broken, the fighter thrown up.
+const SHIELD_BREAK_FLY: u16 = 205;
+
+/// Less shield than this taken by a hit on it: a powershield (it takes none; the shield still
+/// wears down by its frame's decay).
+const POWERSHIELD_TAKES: f32 = 0.5;
+
+/// The effects the game starts for a hit on a shield (`ftColl_80076CBC`), a powershield and a
+/// broken shield (`ftCo_ShieldBreakFly`): script effect ids, as [`dispatch::spawns`] reads them.
+const SHIELD_SPARK: u32 = 0x41C;
+const POWERSHIELD_SPARK: u32 = 27;
+/// The broken shield's burst: effect 0x41B, a generator the game starts itself.
+const SHIELD_BREAK_BURST: u32 = 0x31;
+
+/// Whether `now` is a hit on fighter's shield (it was just pushed back) and if so whether it was
+/// powershielded.
+pub(super) fn shield_hit(before: &PlayerState, now: &PlayerState) -> Option<bool> {
+    let entered =
+        now.state == GUARD_SET_OFF && (before.state != now.state || now.state_age < before.state_age);
+    entered.then_some(before.shield - now.shield < POWERSHIELD_TAKES)
+}
+
+/// The sparks of the hits on shields, and the bursts of broken shields, of the last
+/// [`HIT_SHOWS`] frames. A hit's spark shows where the hitbox met the shield.
+fn shields(lib: &EffectLibrary, fighters: &[Fighter], game: &GameFrames, frame: Frame, out: &mut Shown) {
+    let models: Vec<(usize, u8)> = fighters.iter().map(|f| (f.track, f.character)).collect();
+    for (k, f) in fighters.iter().enumerate() {
+        let Some(track) = game.players.get(f.track) else {
+            continue;
+        };
+        let state = |n: Frame| {
+            let s = track.at(usize::try_from(n - game.first).ok()?)?;
+            shown(&models, k, s.character).then_some(*s)
+        };
+        shield_model(lib, f, track, game.first, &state, frame, out);
+        for n in (frame - HIT_SHOWS + 1)..=frame {
+            let (Some(before), Some(now)) = (state(n - 1), state(n)) else {
+                continue;
+            };
+            let seed = (f.track as u64) << 48 ^ (n as u64) << 8 ^ 0x5348;
+            // the shield's size at health `h` (its model is a ball of radius 1)
+            let radius = |h: f32| match &lib.shield {
+                Some(look) => look.scale(h, f.assets.shield_size, SHIELD_PRESSURE) * f.assets.scale,
+                None => {
+                    let s = Status {
+                        shield: h,
+                        ..Status::default()
+                    };
+                    s.shield_radius(f.assets.shield_size) * f.assets.scale
+                }
+            };
+            if now.state == SHIELD_BREAK_FLY && before.state != SHIELD_BREAK_FLY {
+                // on the shield joint, sized by its scale (`ftCo_ShieldBreakFly`, effect 0x41B)
+                let Some(at) = shield_centre(f, track, game.first, &now, n) else {
+                    continue;
+                };
+                let size = radius(before.shield) / f.assets.scale.max(0.01);
+                let run = Run::at(SHIELD_BREAK_BURST, at, Mat3::IDENTITY, size);
+                // started by the fighter's code: one step along on its first frame
+                particles(lib, &run, seed, frame - n + 1, &mut out.particles);
+                continue;
+            }
+            let Some(power) = shield_hit(&before, &now) else {
+                continue;
+            };
+            // the shield as the hit found it
+            let Some(centre) = shield_centre(f, track, game.first, &before, n - 1) else {
+                continue;
+            };
+            let radius = radius(before.shield);
+            let ball = [(centre, centre, radius, Mat4::IDENTITY)];
+            let pos = match touching(fighters, game, k, n, &ball) {
+                Some((p, _)) => p,
+                None => {
+                    let others = fighters
+                        .iter()
+                        .enumerate()
+                        .filter(|(j, o)| *j != k && o.track != f.track);
+                    let attackers =
+                        others.filter_map(|(_, o)| middle(o, game.players.get(o.track)?, game.first, n));
+                    hit_point(centre, attackers, radius)
+                }
+            };
+            if std::env::var_os("SVR_FX_DEBUG").is_some() && n == frame {
+                eprintln!("shield hit: frame {n} fighter {k} at {pos} powershield {power}");
+            }
+            let id = if power { POWERSHIELD_SPARK } else { SHIELD_SPARK };
+            for (i, sp) in dispatch::spawns(id).into_iter().enumerate() {
+                if let Thing::Generator(g) = sp.thing {
+                    let run = Run::at(g, pos, Mat3::IDENTITY, 1.0);
+                    particles(lib, &run, seed ^ (i as u64) << 4, frame - n, &mut out.particles);
+                }
+            }
+        }
+    }
+}
+
+/// How far back a shield's model is looked for (it loops while the shield is held).
+const SHIELD_LOOKBACK: i32 = 600;
+
+/// How far along an effect model the fighters' code starts is on its first frame: animated once
+/// when it is spawned (`efLib_AnimQueue`) and once by its update later that frame (`efLib_Update`).
+const SHIELD_FIRST_AGE: i32 = 1;
+
+/// The trigger pressure shields are drawn at: the replay view doesn't read the triggers, and a
+/// full press is the common case.
+const SHIELD_PRESSURE: f32 = 1.0;
+
+/// The game's model of fighter `f`'s shield on `frame` (see `svr_render3d::shield`), on its
+/// shield joint, sized by its health and tinted with the player's colour.
+fn shield_model(
+    lib: &EffectLibrary,
+    f: &Fighter,
+    track: &PlayerTrack,
+    first: Frame,
+    state: &dyn Fn(Frame) -> Option<PlayerState>,
+    frame: Frame,
+    out: &mut Shown,
+) {
+    let Some(look) = &lib.shield else { return };
+    let at = |n: Frame| {
+        let s = state(n)?;
+        let before = state(n - 1);
+        Some(GuardFrame {
+            state: s.state,
+            entered: before.is_none_or(|b| b.state != s.state || s.state_age < b.state_age),
+            powershield: before.and_then(|b| shield_hit(&b, &s)) == Some(true),
+        })
+    };
+    let Some((m, start)) = shield::model(at, frame, SHIELD_LOOKBACK) else {
+        return;
+    };
+    let (Some(s), Some(key)) = (state(frame), lib.key(0, m.index())) else {
+        return;
+    };
+    let Some(model) = lib.models.get(&key) else { return };
+    let Some(pos) = shield_centre(f, track, first, &s, frame) else {
+        return;
+    };
+    let size = look.scale(s.shield, f.assets.shield_size, SHIELD_PRESSURE) * f.assets.scale;
+    let place = Mat4::from_translation(pos) * Mat4::from_scale(Vec3::splat(size));
+    // the held shield's model loops for as long as it is held
+    let mut age = (frame - start + SHIELD_FIRST_AGE) as f32;
+    if m == shield::Model::Held && model.model.frames >= 1.0 {
+        age %= model.model.frames;
+    }
+    let mut posed = model.pose(age, place);
+    let color = shield::color_index(track.port, track.team, !track.cpu);
+    if let Some((tev0, konst)) = look.tint(color) {
+        shield::tint(
+            &mut posed.meshes,
+            &model.model.tree,
+            m,
+            tev0,
+            konst,
+            look.alpha(SHIELD_PRESSURE),
+        );
+    }
+    out.models.push((key, posed));
+}
+
+/// Where fighter `f`'s shield sits on `frame` (state `s`): on its shield joint, or the middle of
+/// its joints where the data file's joint doesn't land on the body.
+fn shield_centre(
+    f: &Fighter,
+    track: &PlayerTrack,
+    first: Frame,
+    s: &PlayerState,
+    frame: Frame,
+) -> Option<Vec3> {
+    let feet = Vec3::new(s.x, s.y, 0.0);
+    let place = Mat4::from_translation(feet) * Mat4::from_rotation_y(s.facing * FRAC_PI_2);
+    let joint = f.assets.shield_joint.and_then(|j| {
+        let (joints, _, _) = f.assets.pose_joints(s.state, s.state_age, s.airborne, place);
+        let p = joints.get(j)?.transform_point3(Vec3::ZERO);
+        (p.is_finite() && p.distance(feet) > SHIELD_OFF_THE_FEET).then_some(p)
+    });
+    joint.or_else(|| middle(f, track, first, frame))
+}
+
+/// How far above the feet a shield joint must be to be taken as the shield's place (world units).
+const SHIELD_OFF_THE_FEET: f32 = 1.0;
 
 /// The common attribute saying which kind of hit spark a fighter's hits throw
 /// (`ftCo_DatAttrs` +0xA0, `hit_spark_variant`).
@@ -1043,6 +1275,7 @@ pub fn pose(
     let mut shown = Shown::default();
     script_effects(lib, fighters, game, frame, colors, &mut shown);
     hits(lib, fighters, game, frame, &mut shown);
+    shields(lib, fighters, game, frame, &mut shown);
     smoke(lib, fighters, game, frame, &mut shown);
     moves(lib, fighters, game, frame, &mut shown);
     trails(fighters, game, frame, &mut shown);

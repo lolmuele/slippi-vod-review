@@ -65,6 +65,8 @@ pub struct PlayerTrack {
     /// The team shade of a team battle (0 normal, 1 light, 2 dark: told apart teammates with
     /// the same character and costume); 0 outside team battles.
     pub shade: u8,
+    /// The team's colour in a team battle (0 red, 1 blue, 2 green), `None` outside them.
+    pub team: Option<u8>,
     states: Vec<PlayerState>,
 }
 
@@ -244,6 +246,7 @@ impl GameFrames {
                 name,
                 costume: sp.costume,
                 shade: sp.team.as_ref().map_or(0, |t| t.shade),
+                team: sp.team.as_ref().map(|t| t.color),
                 states: Vec::with_capacity(len),
             };
             tracks.push((ci, false, base.clone()));

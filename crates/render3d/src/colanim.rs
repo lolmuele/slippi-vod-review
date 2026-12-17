@@ -47,6 +47,16 @@ pub mod id {
     pub const ELECTRIC: u8 = 15;
     pub const ICE: u8 = 31;
     pub const DARK: u8 = 35;
+    /// A powershield's flash (`ftColl_80076CBC`).
+    pub const POWERSHIELD: u8 = 118;
+}
+
+/// The body state the fighters' code sets when it enters action state `state`, after the
+/// state's first script commands (`ftColl_8007B62C`): a broken shield's flight is intangible
+/// (`ftCo_ShieldBreakFly`). Only the common actions.
+pub fn body_on_entry(state: u16) -> Option<u8> {
+    const SHIELD_BREAK_FLY: u16 = 205;
+    (state == SHIELD_BREAK_FLY).then_some(2)
 }
 
 /// One table entry.
