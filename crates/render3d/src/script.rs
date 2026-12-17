@@ -54,6 +54,9 @@ pub enum Event {
     Color { id: u8, frames: u32 },
     /// The end of a colour animation (code 47).
     ColorEnd { id: u8 },
+    /// The fighter's body state (code 26, `ftColl_8007B62C`): 0 normal, 1 invincible, 2
+    /// intangible. It also starts the state's colour animation (1, 3 or 2).
+    BodyState { state: u8 },
     /// A hitbox made or changed (code 11).
     Hitbox(Hitbox),
     /// One hitbox taken away (code 15), by its id.
@@ -137,6 +140,25 @@ pub fn action_scripts(a: &Archive, root: u32) -> Vec<Script> {
             _ => Script::default(),
         })
         .collect()
+}
+
+/// Command `code`'s size in bytes (4 for an unknown one).
+pub fn size(code: usize) -> u32 {
+    SIZES.get(code).copied().unwrap_or(4)
+}
+
+/// A graphic effect command (code 10's layout, five words) at `at` whose first word is `w`;
+/// colour animations use the same layout for theirs.
+pub fn gfx(a: &Archive, w: u32, at: u32) -> Option<Event> {
+    let f = |o: u32| a.i16(at + o).map(|v| f32::from(v) / 256.0);
+    Some(Event::Gfx {
+        bone: ((w >> 18) & 0xff) as u8,
+        common_bone: w & (1 << 17) != 0,
+        ends_with_action: w & (1 << 16) != 0,
+        id: a.u16(at + 4).ok()?,
+        offset: Vec3::new(f(8).ok()?, f(10).ok()?, f(12).ok()?),
+        range: Vec3::new(f(14).ok()?, f(16).ok()?, f(18).ok()?),
+    })
 }
 
 /// Read the script at `at`.
@@ -240,14 +262,7 @@ impl Run<'_, '_> {
         let a = self.a;
         let f = |o: u32| a.i16(at + o).map(|v| f32::from(v) / 256.0);
         Some(match code {
-            10 => Event::Gfx {
-                bone: ((w >> 18) & 0xff) as u8,
-                common_bone: w & (1 << 17) != 0,
-                ends_with_action: w & (1 << 16) != 0,
-                id: a.u16(at + 4).ok()?,
-                offset: Vec3::new(f(8).ok()?, f(10).ok()?, f(12).ok()?),
-                range: Vec3::new(f(14).ok()?, f(16).ok()?, f(18).ok()?),
-            },
+            10 => gfx(a, w, at)?,
             // the id is the word's low 16 bits (the game's `unk_fx_0.gfx_id`)
             55 => Event::SoundGfx { id: w & 0xffff },
             54 => Event::Footstep {
@@ -261,6 +276,9 @@ impl Run<'_, '_> {
             46 => Event::Color {
                 id: ((w >> 18) & 0xff) as u8,
                 frames: w & 0x3ffff,
+            },
+            26 => Event::BodyState {
+                state: (w & 0x03ff_ffff).min(255) as u8,
             },
             47 => Event::ColorEnd {
                 id: ((w >> 18) & 0xff) as u8,

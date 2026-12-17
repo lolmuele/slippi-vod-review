@@ -9,6 +9,7 @@
 //! `svr_render3d::actions` for how action states find their animations.
 
 mod cleanup;
+mod colors;
 mod effects;
 mod fighters;
 mod follow;
@@ -283,9 +284,16 @@ impl ThreeDSource {
         }
 
         let i = usize::try_from(frame - game.first).unwrap_or(0);
+        // the fighters' colour animations, for their looks and the effects they start
+        let colors = (self.shown != Some(frame) || self.effects_shown != Some(frame)).then(|| {
+            let table = scene.effects.colors.as_ref();
+            colors::run(table, &scene.fighters, game, frame, frame - effects::LOOKBACK)
+        });
+        let colors = colors.unwrap_or_default();
         if self.shown != Some(frame) {
             self.shown = Some(frame);
-            let posed = fighters::pose(&scene.fighters, game, i, frame);
+            let table = scene.effects.colors.as_ref();
+            let posed = fighters::pose(&scene.fighters, game, i, frame, &colors, table);
             let stage = scene.stage.pose(frame, &stage_events(game, frame));
             if let Ok(mut p) = self.pending.lock() {
                 *p = Posed {
@@ -307,7 +315,7 @@ impl ThreeDSource {
         }
         if self.effects_shown != Some(frame) {
             self.effects_shown = Some(frame);
-            let shown = effects::pose(&scene.effects, &scene.fighters, game, frame);
+            let shown = effects::pose(&scene.effects, &scene.fighters, game, frame, &colors);
             self.particles = shown.particles;
             self.trails = shown.trails;
             if let Ok(mut p) = self.effect_pending.lock() {
@@ -525,5 +533,41 @@ mod tests {
         let s = load(Path::new(&iso), l.game.stage, &cast).unwrap();
         assert_eq!(s.fighters.len(), 2);
         assert!(!s.stage_start.meshes.is_empty());
+    }
+
+    /// The game's colour animations on the FD fixture (checked against Dolphin frame dumps):
+    /// the Falcon Punch's fire flash on Jigglypuff, the knee's electric one, and Captain Falcon's
+    /// own flicker while he winds up. Skipped (passes) without `SVR_MELEE_ISO`.
+    #[test]
+    fn colour_animations_on_a_fixture_when_available() {
+        let Some(iso) = svr_render3d::iso::env_iso() else {
+            return;
+        };
+        let p =
+            PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../test/fixtures/ko-fd-puff-falcon-v3.20.slp");
+        let l = super::super::twod::load(&p).unwrap();
+        let cast: Cast = fighters::cast(&l.game);
+        let mut s = load(Path::new(&iso), l.game.stage, &cast).unwrap();
+        let codes: Vec<&str> = s.fighters.iter().map(|f| f.assets.code.as_str()).collect();
+        s.effects = effects::load(Path::new(&iso), &codes);
+        let table = s.effects.colors.as_ref();
+        assert!(table.is_some());
+        let at = |frame: Frame, track: usize| {
+            let k = s.fighters.iter().position(|f| f.track == track).unwrap();
+            colors::run(table, &s.fighters, &l.game, frame, frame)[k].look
+        };
+        // Falcon Punch (hit on 4044, strongest level): yellow, orange, none, yellow
+        let yellow = |frame| at(frame, 0).color.map(|c| c[1] > 0.6);
+        let fire: Vec<_> = (4044..=4047).map(yellow).collect();
+        assert_eq!(fire, [Some(true), Some(false), None, Some(true)]);
+        // the knee (hit on 5672): blue and white, every other frame
+        let red = |frame| at(frame, 0).color.map(|c| (c[0] * 255.0).round() as u8);
+        let knee: Vec<_> = (5672..=5675).map(red).collect();
+        assert_eq!(knee, [Some(0), Some(255), Some(0), Some(255)]);
+        // Captain Falcon winding up (entered on 3993 by input: no step that frame), lit, then
+        // yellow from 4024
+        assert!(at(4010, 1).light.is_some_and(|l| l.on_top));
+        assert_eq!(at(4024, 1).color.map(|c| c[1] > 0.6), Some(true));
+        assert_eq!(at(4026, 1).color, None);
     }
 }

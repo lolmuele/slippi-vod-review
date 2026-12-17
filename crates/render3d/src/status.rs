@@ -4,9 +4,9 @@
 //! Only state the replay records is used (Slippi's post-frame update: action state, shield
 //! health, the state bit flags, hurtbox collision state and hitlag frames; see the public
 //! Slippi replay spec). The shield shrinks by our own formula and the shake is a fixed
-//! back-and-forth. The tints were fitted to the game by observation (playback Dolphin frame
-//! dumps, plan step 6.7): white during the match entry and pulsing white while invulnerable
-//! after a respawn; nothing for dodges, ledge or throw intangibility, Rest, or being hit.
+//! back-and-forth. The match entry's white was fitted to the game by observation (playback
+//! Dolphin frame dumps, plan step 6.7); every other flash and glow is one of the game's colour
+//! animations (`crate::colanim`).
 
 /// A fighter's recorded state on one frame, as far as these visuals need it.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -26,9 +26,6 @@ pub struct Status {
     /// Frames the fighter has been in `state` before this one (0 on its first frame); see
     /// [`look_back`].
     pub in_state: u32,
-    /// Frames since it left the respawn platform, while that is less than
-    /// [`RESPAWN_INVULNERABLE`] frames ago; see [`look_back`].
-    pub after_rebirth: Option<u32>,
 }
 
 /// `EntryStart` and `EntryEnd`: the fighter appears in its column of light at the match start
@@ -39,26 +36,13 @@ pub const ENTRY_END: u16 = 324;
 /// through more and more; the colours come back at once when it ends).
 const ENTRY_END_FRAMES: f32 = 30.0;
 const ENTRY_END_WHITE: (f32, f32) = (0.85, 0.6);
-/// Invulnerable frames after leaving the respawn platform (the replay's hurtbox state shows
-/// 120 frames).
-pub const RESPAWN_INVULNERABLE: u32 = 120;
-/// The respawn glow: how white the fighter is on each frame of its 11-frame cycle (frame 0 =
-/// the first frame off the platform). Measured from frame dumps of Jigglypuff's body colour.
-const RESPAWN_PULSE: [f32; 11] = [0.0, 0.45, 0.28, 0.18, 0.1, 0.04, 0.0, 0.0, 0.0, 0.0, 0.0];
-
-/// How many frames a fighter has been in its current state, and how long ago it left the
-/// respawn platform (only within [`RESPAWN_INVULNERABLE`] frames). `state_at(n)` is its state
-/// `n` frames before this one (`None` before the game or while absent).
-pub fn look_back(state_at: impl Fn(u32) -> Option<u16>) -> (u32, Option<u32>) {
+/// How many frames a fighter has been in its current state (at most 64). `state_at(n)` is its
+/// state `n` frames before this one (`None` before the game or while absent).
+pub fn look_back(state_at: impl Fn(u32) -> Option<u16>) -> u32 {
     let Some(now) = state_at(0) else {
-        return (0, None);
+        return 0;
     };
-    let in_state = (1..=64).find(|&n| state_at(n) != Some(now)).map_or(64, |n| n - 1);
-    let after_rebirth = (0..=RESPAWN_INVULNERABLE)
-        .find(|&n| state_at(n).is_none_or(|s| REBIRTH_STATES.contains(&s)))
-        .filter(|&n| n > 0 && state_at(n).is_some())
-        .map(|n| n - 1);
-    (in_state, after_rebirth)
+    (1..=64).find(|&n| state_at(n) != Some(now)).map_or(64, |n| n - 1)
 }
 
 /// The guard states (`GuardOn`, `Guard`, `GuardOff`, `GuardSetOff`, `GuardReflect`), for replays
@@ -115,19 +99,17 @@ impl Status {
     }
 
     /// A flat tint over the fighter: `[r, g, b, amount]` (amount 0 = none). White in
-    /// `EntryStart`, a little less over `EntryEnd`. After a respawn, while invulnerable: a short
-    /// white pulse every 11 frames ([`RESPAWN_PULSE`]; the game seems to pause it during
-    /// hitlag, which we don't).
+    /// `EntryStart`, a little less over `EntryEnd`. The rest (hits, invincibility, moves) are
+    /// the game's colour animations (`crate::colanim`).
     pub fn tint(&self) -> [f32; 4] {
         let white = |amount: f32| [1.0, 1.0, 1.0, amount.clamp(0.0, 1.0)];
-        match (self.state, self.after_rebirth) {
-            (ENTRY_START, _) => white(1.0),
-            (ENTRY_END, _) => {
+        match self.state {
+            ENTRY_START => white(1.0),
+            ENTRY_END => {
                 let (from, to) = ENTRY_END_WHITE;
                 let k = (self.in_state as f32 / (ENTRY_END_FRAMES - 1.0)).min(1.0);
                 white(from + (to - from) * k)
             }
-            (_, Some(t)) if self.hurtbox == 1 => white(RESPAWN_PULSE[t as usize % RESPAWN_PULSE.len()]),
             _ => [0.0; 4],
         }
     }
@@ -140,16 +122,6 @@ impl Status {
         } else {
             0.0
         }
-    }
-}
-
-/// Our own tint for a team battle's shade (`1` light, `2` dark; the Slippi spec's Game Start
-/// "team shade"), which tells teammates with the same character and costume apart; none for `0`.
-pub fn shade_tint(shade: u8) -> [f32; 4] {
-    match shade {
-        1 => [1.0, 1.0, 1.0, 0.3],
-        2 => [0.0, 0.0, 0.0, 0.35],
-        _ => [0.0; 4],
     }
 }
 
@@ -213,25 +185,12 @@ mod tests {
         let mut s = Status::default();
         assert_eq!(s.tint(), [0.0; 4]);
         assert_eq!(s.shake(), 0.0);
-        // invulnerable or intangible without a respawn (throws, ledge, dodges, Rest): no tint
+        // invulnerable or intangible: the colour animations show it, not this
         for hurtbox in [1, 2] {
             s.hurtbox = hurtbox;
             assert_eq!(s.tint(), [0.0; 4]);
         }
-        // after a respawn: a pulse every 11 frames, peaking 1 frame in
-        s.hurtbox = 1;
-        let amount = |s: &mut Status, t| {
-            s.after_rebirth = Some(t);
-            s.tint()[3]
-        };
-        assert_eq!(amount(&mut s, 0), 0.0);
-        assert_eq!(amount(&mut s, 1), 0.45);
-        assert!(amount(&mut s, 4) < amount(&mut s, 2));
-        assert_eq!(amount(&mut s, 8), 0.0);
-        assert_eq!(amount(&mut s, 12), 0.45);
         s.hurtbox = 0;
-        assert_eq!(amount(&mut s, 12), 0.0);
-        s.after_rebirth = None;
         // being hit: shaking, no flash
         s.flags = flags(1, 0x30);
         assert_eq!(s.tint(), [0.0; 4]);
@@ -267,16 +226,12 @@ mod tests {
     fn looking_back() {
         // frames: platform (13) up to 5 frames ago, then falling (29)
         let states = |n: u32| Some(if n >= 5 { 13 } else { 29 });
-        assert_eq!(look_back(states), (4, Some(4)));
-        // left the platform too long ago
-        let long = |n: u32| Some(if n >= 200 { 13 } else { 29 });
-        assert_eq!(look_back(long), (64, None));
-        // the game starts 3 frames ago, no respawn
+        assert_eq!(look_back(states), 4);
+        // the game starts 3 frames ago
         let start = |n: u32| (n < 3).then_some(29);
-        assert_eq!(look_back(start), (2, None));
-        // on the platform now
-        assert_eq!(look_back(|_| Some(13)), (64, None));
-        assert_eq!(look_back(|_| None), (0, None));
+        assert_eq!(look_back(start), 2);
+        assert_eq!(look_back(|_| Some(13)), 64);
+        assert_eq!(look_back(|_| None), 0);
     }
 
     #[test]
@@ -288,13 +243,5 @@ mod tests {
         assert!(s(12).on_platform() && s(13).on_platform());
         assert!(!s(14).on_platform() && !s(11).on_platform());
         assert_eq!(port_rgb(9), port_rgb(200));
-    }
-
-    #[test]
-    fn team_shades_lighten_or_darken() {
-        assert_eq!(shade_tint(0), [0.0; 4]);
-        assert_eq!(shade_tint(7), [0.0; 4]);
-        assert!(shade_tint(1)[0] == 1.0 && shade_tint(1)[3] > 0.0);
-        assert!(shade_tint(2)[0] == 0.0 && shade_tint(2)[3] > 0.0);
     }
 }

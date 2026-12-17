@@ -37,25 +37,41 @@ const MODELS_AT: u32 = 0x08;
 /// More models than any effect file has: a table claiming more is damaged.
 const MAX_MODELS: usize = 1024;
 
-/// How an effect mesh without a PE description of its own is blended: added to what is behind
-/// it by its alpha (GX `BLEND`, `SRCALPHA`, `ONE`), depth-tested (`LEQUAL`) but not written. The
-/// game's effects only ever brighten what is behind them: dark texels of the blast's dome, drawn
-/// with ordinary alpha blending, cover the stage in grey, where the game shows the stage
-/// (Dolphin, FD fixture frame 3300).
-pub const ADDITIVE: PeDesc = PeDesc {
-    flags: 0,
-    ref0: 0,
-    ref1: 0,
-    dest_alpha: 0,
-    kind: 1,
-    src: 4,
-    dst: 1,
-    logic_op: 0,
-    z_comp: 3,
-    alpha_comp0: 7,
-    alpha_op: 0,
-    alpha_comp1: 7,
-};
+/// The pixel processing HSD gives a material without a PE description of its own
+/// (`HSD_SetupPEMode` with no `HSD_PEDesc`): blended by its alpha (`SRCALPHA`, `INVSRCALPHA`)
+/// only when its render mode says see-through (`RENDER_XLU`), else drawn opaque; depth-tested
+/// (`LEQUAL`) and written unless the render mode says not to (`RENDER_NO_ZUPDATE`); a
+/// see-through material that writes depth drops its fully transparent pixels (alpha > 0).
+/// The reflector's hexagon is such an opaque mesh: drawn added, it came out a pale outline.
+pub fn default_pe(render_mode: u32) -> PeDesc {
+    use crate::model::rmode;
+    let xlu = render_mode & rmode::XLU != 0;
+    let z_update = render_mode & rmode::NO_ZUPDATE == 0;
+    let cut = xlu && z_update;
+    PeDesc {
+        // colour update, depth test, depth update
+        flags: 0x01 | 0x10 | if z_update { 0x20 } else { 0 },
+        ref0: 0,
+        ref1: 0,
+        dest_alpha: 0,
+        kind: u8::from(xlu),
+        src: 4,
+        dst: 5,
+        logic_op: 0xF,
+        z_comp: if render_mode & ZMODE_ALWAYS != 0 { 7 } else { 3 },
+        alpha_comp0: if cut { 4 } else { 7 },
+        alpha_op: 0,
+        alpha_comp1: if cut { 4 } else { 7 },
+    }
+}
+
+/// Whether a length has tenths as the game counts them (`(u32)(10 * frames) % 10 != 0`).
+fn has_tenths(frames: f32) -> bool {
+    !((10.0 * frames) as u32).is_multiple_of(10)
+}
+
+/// HSD render mode: depth test always passes (`RENDER_ZMODE_ALWAYS`).
+const ZMODE_ALWAYS: u32 = 1 << 27;
 
 /// One effect model: a joint tree with its animations, shown for `frames` frames.
 #[derive(Clone, Debug)]
@@ -330,6 +346,13 @@ impl PreparedEffect {
         (n > 0).then_some(n)
     }
 
+    /// Whether the game draws it over everything (its meshes without a PE description of their
+    /// own skip the depth test): `efLib_Create` marks so every effect whose length has tenths
+    /// (the reflector's 0.1, 12.1 and 20.1 frames), `RENDER_ZMODE_ALWAYS` on all its materials.
+    pub fn over_everything(&self) -> bool {
+        has_tenths(self.model.frames)
+    }
+
     /// Its joints in the world `age` frames after it started, placed by `place`.
     pub fn joints(&self, age: f32, place: Mat4) -> Vec<Mat4> {
         let (srt, _) = joint_values(&self.model.tree, &self.model.anims, age.max(0.0));
@@ -355,7 +378,11 @@ impl PreparedEffect {
                 let tables = self.tables.get(&(*j, *k)).map_or(&[][..], Vec::as_slice);
                 m.material = animate(&m.material, ma, tables, t, false);
             }
-            m.material.pe.get_or_insert(ADDITIVE);
+            if self.over_everything() {
+                m.material.render_mode |= ZMODE_ALWAYS;
+            }
+            let rm = m.material.render_mode;
+            m.material.pe.get_or_insert_with(|| default_pe(rm));
             out.visible.push(!hidden.get(m.joint).copied().unwrap_or(false));
             out.meshes.push(m);
         }
@@ -436,6 +463,29 @@ mod tests {
                 let _ = EffectFile::parse(&bytes);
             }
         }
+    }
+
+    #[test]
+    fn materials_without_a_pe_are_opaque_unless_see_through() {
+        use crate::model::rmode;
+        let opaque = default_pe(rmode::VERTEX);
+        assert_eq!((opaque.kind, opaque.z_comp, opaque.alpha_comp0), (0, 3, 7));
+        assert_ne!(opaque.flags & 0x20, 0, "writes depth");
+        let xlu = default_pe(rmode::XLU | rmode::NO_ZUPDATE);
+        assert_eq!((xlu.kind, xlu.src, xlu.dst, xlu.alpha_comp0), (1, 4, 5, 7));
+        assert_eq!(xlu.flags & 0x20, 0, "no depth writes");
+        let cut = default_pe(rmode::XLU);
+        assert_eq!((cut.alpha_comp0, cut.alpha_comp1), (4, 4), "drops alpha 0");
+        assert_eq!(default_pe(ZMODE_ALWAYS).z_comp, 7);
+    }
+
+    #[test]
+    fn lengths_with_tenths_draw_over_everything() {
+        assert!(has_tenths(0.1));
+        assert!(has_tenths(12.1));
+        assert!(has_tenths(20.1));
+        assert!(!has_tenths(0.0));
+        assert!(!has_tenths(30.0));
     }
 
     #[test]

@@ -8,6 +8,7 @@
 //! animations start.
 
 use super::super::twod::frames::{GameFrames, PlayerState, PlayerTrack};
+use super::colors::Colors;
 use super::fighters::{Fighter, shown};
 use glam::{Mat3, Mat4, Vec2, Vec3};
 use std::cell::RefCell;
@@ -37,7 +38,7 @@ use svr_render3d::trail::{self, Key, TRAIL_FRAMES};
 use svr_render3d_gl::{Frame as GlFrame, StageRenderer};
 
 /// How far back script effects are looked for: longer than any of them lasts.
-const LOOKBACK: i32 = 150;
+pub(super) const LOOKBACK: i32 = 150;
 
 /// The effect models and particles the view draws, decoded: `EfCoData.dat` (file 0) and the
 /// fighters' own effect files their action effects need.
@@ -58,6 +59,8 @@ pub struct EffectLibrary {
     smoke: Option<SmokeTimes>,
     /// The hit sparks' limits (`None`: `PlCo.dat` didn't read).
     sparks: Option<SparkLimits>,
+    /// The fighters' colour animations (`None`: `PlCo.dat` didn't read).
+    pub colors: Option<svr_render3d::colanim::Table>,
 }
 
 impl EffectLibrary {
@@ -102,6 +105,13 @@ pub fn load(iso: &Path, codes: &[&str]) -> EffectLibrary {
         Ok(Ok(a)) => {
             lib.smoke = SmokeTimes::parse(&a).ok().flatten();
             lib.sparks = SparkLimits::parse(&a).ok().flatten();
+            lib.colors = match svr_render3d::colanim::Table::parse(a) {
+                Ok(t) => t,
+                Err(e) => {
+                    eprintln!("3D view: no colour animations: {e}");
+                    None
+                }
+            };
         }
         Ok(Err(e)) => eprintln!("3D view: PlCo.dat: {e}"),
         Err(e) => eprintln!("3D view: PlCo.dat: {e}"),
@@ -150,7 +160,7 @@ pub struct Shown {
 }
 
 /// The fighter of model `k` on frame `f` as its script sees it (`None`: not shown then).
-fn state_at(
+pub(super) fn state_at(
     fighters: &[Fighter],
     models: &[(usize, u8)],
     track: &PlayerTrack,
@@ -225,12 +235,14 @@ fn sign(facing: f32) -> f32 {
 }
 
 /// Every effect the fighters' scripts started in the last [`LOOKBACK`] frames that is still
-/// showing on `frame`, placed as the game places it ([`dispatch`]).
+/// showing on `frame`, placed as the game places it ([`dispatch`]), with those their colour
+/// animations started (`colors`, as `fighters`; see [`super::colors`]).
 fn script_effects(
     lib: &EffectLibrary,
     fighters: &[Fighter],
     game: &GameFrames,
     frame: Frame,
+    colors: &[Colors],
     out: &mut Shown,
 ) {
     let models: Vec<(usize, u8)> = fighters.iter().map(|f| (f.track, f.character)).collect();
@@ -245,7 +257,10 @@ fn script_effects(
                 .at(usize::try_from(n - game.first).ok()?)
                 .map(|s| sign(s.facing))
         };
-        let events = script_events(at, |st| f.assets.script(st), frame - LOOKBACK, frame);
+        let mut events = script_events(at, |st| f.assets.script(st), frame - LOOKBACK, frame);
+        if let Some(c) = colors.get(k) {
+            events.extend(c.effects.iter().cloned());
+        }
         for (n, (f0, e)) in events.into_iter().enumerate() {
             let (id, bone, common, offset, range, ends_with_action) = match e {
                 Event::Gfx {
@@ -530,7 +545,12 @@ const DAMAGE: std::ops::RangeInclusive<u16> = 75..=91;
 /// Where on `hit` a hit on fighter `k` landed and how (see `svr_render3d::effects::hits`): the
 /// first hitbox of another fighter's script that touches one of its hurtboxes. `None` when no
 /// fighter's hitbox touches it (an item or a projectile hit it).
-fn landing(fighters: &[Fighter], game: &GameFrames, k: usize, hit: Frame) -> Option<(Vec3, Landed)> {
+pub(super) fn landing(
+    fighters: &[Fighter],
+    game: &GameFrames,
+    k: usize,
+    hit: Frame,
+) -> Option<(Vec3, Landed)> {
     let models: Vec<(usize, u8)> = fighters.iter().map(|f| (f.track, f.character)).collect();
     let state = |j: usize, n: Frame| {
         let f = fighters.get(j)?;
@@ -1013,9 +1033,15 @@ fn trails(fighters: &[Fighter], game: &GameFrames, frame: Frame, out: &mut Shown
 }
 
 /// The effects shown on `frame`.
-pub fn pose(lib: &EffectLibrary, fighters: &[Fighter], game: &GameFrames, frame: Frame) -> Shown {
+pub fn pose(
+    lib: &EffectLibrary,
+    fighters: &[Fighter],
+    game: &GameFrames,
+    frame: Frame,
+    colors: &[Colors],
+) -> Shown {
     let mut shown = Shown::default();
-    script_effects(lib, fighters, game, frame, &mut shown);
+    script_effects(lib, fighters, game, frame, colors, &mut shown);
     hits(lib, fighters, game, frame, &mut shown);
     smoke(lib, fighters, game, frame, &mut shown);
     moves(lib, fighters, game, frame, &mut shown);
