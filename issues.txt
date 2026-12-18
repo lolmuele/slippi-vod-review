@@ -25,9 +25,12 @@ Open issues
 - Scrolling through the timeline should be possible with middle mouse click, currently middle mouse, left and right mouse all just move the scrubber. (Linux) [fixed in #54]
   ! Middle-drag now pans the timeline while it's zoomed in (zoom with Ctrl+wheel or the +/− buttons). Only the left button seeks; right click no longer moves the scrubber.
 
-- When rendering HQ video the dolphin instance is only running at 60 fps. it'd be nice if it could run at more than 60 so you don't have to wait until the entire match played out. [taken: step/I.1-hq-audio]
+- When rendering HQ video the dolphin instance is only running at 60 fps. it'd be nice if it could run at more than 60 so you don't have to wait until the entire match played out.
+  ! Renders now run Dolphin with no speed limit and VSync off (the likeliest cap: R1 found the speed limit alone didn't help). This couldn't be tried here (no Dolphin or ISO in the agents' machine).
+  ? Could you render a replay and say whether it now finishes faster than the game's length, and whether the video still plays in sync with the 2D view?
 
-- When Playing the HQ render video, music should never be recorded and sound needs a volume level/mute option. [taken: step/I.1-hq-audio]
+- When Playing the HQ render video, music should never be recorded and sound needs a volume level/mute option. [fixed in #64]
+  ! While the HQ video is shown, the bar under it has a speaker button (mute; Shift+M) and a volume slider; both are kept for next time. New renders turn on the playback Dolphin's own "Game Music OFF" code, so they have the game's sounds but no music (renders made before keep theirs: mute them, or clear the cache in the Renders window and render again). The no-music part couldn't be tried here (no Dolphin or ISO); if a new render still has music, say so under this line.
 
 - Pokemon Stadium Screen Flickers and artifacts in 3d viewer, either fix or disable fully [fixed in #59]
   ! The big screen now shows one layer at a time, as the game does: the coming type's picture during a transformation announcement, black otherwise (the game's other pictures are random and its text isn't drawn).

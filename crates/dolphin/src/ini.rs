@@ -1,5 +1,7 @@
 //! Setting keys in Dolphin's ini files (`Config/Dolphin.ini`, `Config/GFX.ini`) without touching
-//! anything else in them: Dolphin rewrites these files itself, so we only change our keys.
+//! anything else in them: Dolphin rewrites these files itself, so we only change our keys. Game
+//! settings files (`GameSettings/GALE01.ini`) also have sections of bare lines, such as the gecko
+//! codes turned on: [`ensure_line`].
 
 /// `text` with `key = value` in `[section]`: the key's line is replaced if it is there, otherwise
 /// the line is added at the end of the section, or a new section is added at the end of the file.
@@ -42,6 +44,49 @@ pub fn set(text: &str, section: &str, key: &str, value: &str) -> String {
             }
             lines.push(format!("[{section}]"));
             lines.push(new_line);
+        }
+    }
+    join(lines)
+}
+
+/// `text` with the bare line `line` in `[section]` (a list section such as `[Gecko_Enabled]`):
+/// added at the end of the section, or in a new section at the end of the file, unless the
+/// section already has it. Lines compare exactly (gecko code names are case-sensitive), ignoring
+/// spaces around them.
+pub fn ensure_line(text: &str, section: &str, line: &str) -> String {
+    let mut lines: Vec<String> = text.lines().map(str::to_string).collect();
+    let mut in_section = false;
+    let mut insert_at: Option<usize> = None;
+    for (i, l) in lines.iter().enumerate() {
+        let trimmed = l.trim();
+        if let Some(name) = section_name(trimmed) {
+            if in_section {
+                break;
+            }
+            in_section = name.eq_ignore_ascii_case(section);
+            if in_section {
+                insert_at = Some(i + 1);
+            }
+            continue;
+        }
+        if !in_section {
+            continue;
+        }
+        if trimmed == line.trim() {
+            return join(lines);
+        }
+        if !trimmed.is_empty() {
+            insert_at = Some(i + 1);
+        }
+    }
+    match insert_at {
+        Some(i) => lines.insert(i, line.to_string()),
+        None => {
+            if lines.last().is_some_and(|l| !l.trim().is_empty()) {
+                lines.push(String::new());
+            }
+            lines.push(format!("[{section}]"));
+            lines.push(line.to_string());
         }
     }
     join(lines)
@@ -113,6 +158,30 @@ mod tests {
         assert_eq!(t, "[Settings]\nUseFFV1 = False\n");
         // Setting the same key again is stable.
         assert_eq!(set(&t, "Settings", "UseFFV1", "False"), t);
+    }
+
+    #[test]
+    fn list_lines_are_added_once() {
+        let t = ensure_line("", "Gecko_Enabled", "$Optional: Game Music OFF");
+        assert_eq!(t, "[Gecko_Enabled]\n$Optional: Game Music OFF\n");
+        assert_eq!(ensure_line(&t, "Gecko_Enabled", "$Optional: Game Music OFF"), t);
+        // Other codes the section has stay; the new one goes after them, before the next section.
+        let text = "[Gecko_Enabled]\n$Optional: Widescreen 16:9\n\n[Gecko]\n$Mine\n04000000 00000000\n";
+        let t = ensure_line(text, "Gecko_Enabled", "$Optional: Game Music OFF");
+        assert_eq!(
+            t,
+            "[Gecko_Enabled]\n$Optional: Widescreen 16:9\n$Optional: Game Music OFF\n\n[Gecko]\n$Mine\n04000000 00000000\n"
+        );
+        // A line with the same text in another section doesn't count.
+        let t = ensure_line(
+            "[Gecko]\n$Optional: Game Music OFF\n",
+            "Gecko_Enabled",
+            "$Optional: Game Music OFF",
+        );
+        assert!(
+            t.ends_with("\n\n[Gecko_Enabled]\n$Optional: Game Music OFF\n"),
+            "{t}"
+        );
     }
 
     #[test]

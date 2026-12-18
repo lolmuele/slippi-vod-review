@@ -29,6 +29,54 @@ pub struct VideoGl {
     pub gpa: GetProcAddress,
 }
 
+/// The HQ video's sound (I.1), kept in the settings for every tab.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Sound {
+    /// Percent, 0–100.
+    pub volume: u8,
+    pub muted: bool,
+}
+
+impl Default for Sound {
+    fn default() -> Self {
+        Self {
+            volume: 100,
+            muted: false,
+        }
+    }
+}
+
+impl Sound {
+    pub fn from_settings(s: &svr_core::settings::Settings) -> Self {
+        Self {
+            volume: s.video_volume.min(100),
+            muted: s.video_muted,
+        }
+    }
+
+    /// The same sound in `s` (to save it).
+    pub fn store(self, s: &mut svr_core::settings::Settings) {
+        s.video_volume = self.volume.min(100);
+        s.video_muted = self.muted;
+    }
+
+    /// What a transport action makes of it, if it's a sound action. Moving the volume unmutes.
+    pub fn after(self, action: crate::viewer::tab::transport::TransportAction) -> Option<Self> {
+        use crate::viewer::tab::transport::TransportAction::*;
+        match action {
+            ToggleMute => Some(Self {
+                muted: !self.muted,
+                ..self
+            }),
+            SetVolume(v) => Some(Self {
+                volume: v.min(100),
+                muted: false,
+            }),
+            _ => None,
+        }
+    }
+}
+
 pub struct VideoSource {
     path: PathBuf,
     sync: VideoSync,
@@ -37,6 +85,9 @@ pub struct VideoSource {
     error: Option<String>,
     /// The start of the clock given to the sync logic.
     born: Instant,
+    /// The sound asked for, and the one mpv has (`None` before the player exists).
+    sound: Sound,
+    sound_applied: Option<Sound>,
 }
 
 impl VideoSource {
@@ -48,7 +99,14 @@ impl VideoSource {
             player: None,
             error: None,
             born: Instant::now(),
+            sound: Sound::default(),
+            sound_applied: None,
         }
+    }
+
+    /// Play with this sound from now on (applied on the next [`VideoSource::pump`]).
+    pub fn set_sound(&mut self, sound: Sound) {
+        self.sound = sound;
     }
 
     pub fn path(&self) -> &Path {
@@ -103,6 +161,14 @@ impl VideoSource {
             }
         }
         let Some(p) = &mut self.player else { return false };
+        if self.sound_applied != Some(self.sound) {
+            let volume = p.set_property("volume", &self.sound.volume.min(100).to_string());
+            let mute = p.set_property("mute", if self.sound.muted { "yes" } else { "no" });
+            // Asked again next frame if mpv refused.
+            if volume.is_ok() && mute.is_ok() {
+                self.sound_applied = Some(self.sound);
+            }
+        }
         let rendered = p.update();
         // Nothing to go by before the file is open (`duration` appears with it).
         if p.property_f64("duration").is_none() {
@@ -283,6 +349,42 @@ mod tests {
         }
         assert_eq!(decode_barcode(&row), n);
         assert_eq!(decode_barcode(&[]), 0);
+    }
+
+    #[test]
+    fn sound_actions_mute_and_set_the_volume() {
+        use crate::viewer::tab::transport::TransportAction;
+        let s = Sound::default();
+        let muted = s.after(TransportAction::ToggleMute).unwrap();
+        assert_eq!(
+            muted,
+            Sound {
+                volume: 100,
+                muted: true
+            }
+        );
+        assert_eq!(muted.after(TransportAction::ToggleMute), Some(s));
+        // Moving the volume unmutes; more than 100 is 100.
+        assert_eq!(
+            muted.after(TransportAction::SetVolume(40)),
+            Some(Sound {
+                volume: 40,
+                muted: false
+            })
+        );
+        assert_eq!(s.after(TransportAction::SetVolume(200)).unwrap().volume, 100);
+        assert_eq!(s.after(TransportAction::TogglePlay), None);
+
+        let mut settings = svr_core::settings::Settings::default();
+        assert_eq!(Sound::from_settings(&settings), s);
+        Sound {
+            volume: 25,
+            muted: true,
+        }
+        .store(&mut settings);
+        assert_eq!((settings.video_volume, settings.video_muted), (25, true));
+        settings.video_volume = 250;
+        assert_eq!(Sound::from_settings(&settings).volume, 100);
     }
 
     #[test]

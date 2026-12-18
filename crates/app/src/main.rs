@@ -49,7 +49,7 @@ use svr_core::msg::{Command, DolphinEvent, Event, IndexEvent, SettingsCommand, S
 use svr_core::settings::Settings;
 use viewer::events::EventPrefs;
 use viewer::sources::video::check::SyncCheck;
-use viewer::sources::video::{GetProcAddress, VideoGl, VideoPlayer};
+use viewer::sources::video::{GetProcAddress, Sound, VideoGl, VideoPlayer};
 use viewer::tab::ViewerTab;
 
 const APP_NAME: &str = "slippi-vod-review";
@@ -204,9 +204,23 @@ struct SvrApp {
     setup: SetupWindow,
     /// Replays the indexer was asked to read whole (opened, found damaged, listed as sound).
     read_whole_asked: std::collections::HashSet<PathBuf>,
+    /// The HQ video's sound was changed and isn't saved yet: it's saved once the pointer is up,
+    /// not on every step of a volume drag.
+    sound_unsaved: bool,
 }
 
 impl SvrApp {
+    /// Store a changed HQ video sound in the settings file, once the pointer is up.
+    fn save_sound(&mut self, ctx: &egui::Context) {
+        if !self.sound_unsaved || ctx.input(|i| i.pointer.any_down()) {
+            return;
+        }
+        if let (Some(settings), Some(services)) = (&self.settings, &self.services) {
+            services.send(Command::Settings(SettingsCommand::Update(settings.clone())));
+        }
+        self.sound_unsaved = false;
+    }
+
     /// The shown replay turned out damaged but the library lists it as sound (the scan reads
     /// only a replay's start and end): have the indexer read it whole, once.
     fn correct_damaged_entry(&mut self) {
@@ -762,6 +776,7 @@ impl eframe::App for SvrApp {
             v.hq_state = self.renders.state(v.path()).cloned();
             if let Some(s) = &self.settings {
                 v.event_prefs = EventPrefs::from_settings(s);
+                v.sound = Sound::from_settings(s);
             }
             v.show(ui, &self.keymap, &viewer_commands);
             if v.take_render_request() {
@@ -769,6 +784,12 @@ impl eframe::App for SvrApp {
                 if let Some(services) = &self.services {
                     services.send(Command::Dolphin(cmd));
                 }
+            }
+            if let Some(sound) = v.take_sound_request()
+                && let Some(settings) = &mut self.settings
+            {
+                sound.store(settings);
+                self.sound_unsaved = true;
             }
             if let Some((types, popups)) = v.take_default_events_request()
                 && let Some(settings) = &mut self.settings
@@ -797,6 +818,7 @@ impl eframe::App for SvrApp {
         self.show_shortcuts(ui.ctx());
         self.sessions.windows(ui.ctx(), &mut self.tabs);
         self.check_screenshot(ui);
+        self.save_sound(ui.ctx());
         self.check_video(ui.ctx());
     }
 
@@ -944,6 +966,7 @@ fn main() -> std::process::ExitCode {
                 renders: Renders::default(),
                 setup: SetupWindow::skipped(skip_setup),
                 read_whole_asked: Default::default(),
+                sound_unsaved: false,
             }))
         }),
     );
