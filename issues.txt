@@ -25,9 +25,9 @@ Open issues
 - Scrolling through the timeline should be possible with middle mouse click, currently middle mouse, left and right mouse all just move the scrubber. (Linux) [fixed in #54]
   ! Middle-drag now pans the timeline while it's zoomed in (zoom with Ctrl+wheel or the +/− buttons). Only the left button seeks; right click no longer moves the scrubber.
 
-- When rendering HQ video the dolphin instance is only running at 60 fps. it'd be nice if it could run at more than 60 so you don't have to wait until the entire match played out.
+- When rendering HQ video the dolphin instance is only running at 60 fps. it'd be nice if it could run at more than 60 so you don't have to wait until the entire match played out. [taken: step/I.1-hq-audio]
 
-- When Playing the HQ render video, music should never be recorded and sound needs a volume level/mute option.
+- When Playing the HQ render video, music should never be recorded and sound needs a volume level/mute option. [taken: step/I.1-hq-audio]
 
 - Pokemon Stadium Screen Flickers and artifacts in 3d viewer, either fix or disable fully [fixed in #59]
   ! The big screen now shows one layer at a time, as the game does: the coming type's picture during a transformation announcement, black otherwise (the game's other pictures are random and its text isn't drawn).
