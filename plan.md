@@ -262,6 +262,8 @@ but they aren't tested), live spectating of games in progress.
 | 2026-12-13 | 3D **an accessory's metal meshes are in the third visibility table, a fighter's in the fourth**; an accessory that can't be read is left out instead of failing the fighter | A fighter's third table is about the metal model all fighters share. With the fourth table the grey metal headband was drawn over the green one. Modded costume files may have no accessory |
 | 2026-12-14 | 3D **hit effects come from the attacker's script hitboxes against the victim's hurtboxes**, and **the special moves' effects from a table of the fighters' code** (`effects/moves.rs`: trigger state or script flag, joints, the states an effect lasts through) | The replay doesn't record which hitbox hit or what the fighters' code spawned; the scripts and the fighter files have the hitboxes and hurtboxes, and the code's triggers are all state changes or script flags the replay shows. A table keeps each move's facts in one place, checked against the decompilation |
 | 2026-12-17 | 3D **the decompilation may be used for all of the 3D renderer**, drawing and timing included (how effects are drawn, blended and aged), not only its logic. Same limits: our own code, no decompilation code copied, no game data or generated tables in the repo | Owner's decision (2026-12-17): matching how things look by trial and error took too long |
+| 2026-12-18 | HQ renders **have no music**: the render user folder turns on the playback Dolphin's own optional code `$Optional: Game Music OFF` (`GameSettings/GALE01.ini`, `[Gecko_Enabled]`, cheats on). The watch window keeps the music. Renders also run with **no speed limit and VSync off** | Owner's issues. The playback Dolphin ships the code for this; turning it on is one line in our own user folder, and the sound effects stay. VSync is the likeliest cap on the dump speed that R1 couldn't explain; both are unmeasured until someone runs a render with Dolphin |
+| 2026-12-18 | The **HQ video's volume and mute** are app-wide settings (`video_volume`, `video_muted`, additive in `crates/core`), not per tab or per session | One machine's speakers; a session opened elsewhere shouldn't change them |
 
 ---
 
@@ -2745,3 +2747,13 @@ _(Append here: gotchas, deviations from the plan, things the next agent must kno
   `Settings::default_popup_event_types` (additive, `crates/core`). A tab's choice is saved under its own key
   `popup_event_types` in `ViewState.display` (missing = defaults) and counts as unsaved when changed. The events list
   and E / Shift+E cover timeline and pop-up types.
+- **2026-12-18 · I.1 HQ video sound and render speed** (`step/I.1-hq-audio`, the owner's issues): the transport bar shows
+  a speaker button (mute, Shift+M, `viewer.toggleMute`) and a volume slider while the HQ video is shown
+  (`BarState::sound`); `video::Sound::after` applies the actions; the tab passes the sound to `VideoSource::set_sound`
+  (mpv `volume` / `mute`, set again only when it changes) and hands changes to the app (`take_sound_request`), which
+  keeps them in its settings at once and writes the file when the pointer is up (`SvrApp::save_sound`). Renders:
+  `userdir::Profile::Dump` adds `EmulationSpeed = 0`, `GFX.ini [Hardware] VSync = False`, `EnableCheats = True` and
+  turns on `userdir::GAME_MUSIC_OFF` in `GameSettings/GALE01.ini` (`ini::ensure_line`). **Not run with Dolphin** (no
+  ISO here): whether renders now dump faster than real time, keep every frame (the tail check allows 30 missing end
+  frames), and have no music needs a render on a machine with Dolphin. Renders made before keep their music; the
+  slider and mute work for them too.

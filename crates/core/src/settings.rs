@@ -34,6 +34,10 @@ pub struct Settings {
     /// The first-run setup window (8.2) was finished or closed; it isn't shown again. Missing in
     /// files from before 8.2, so those users see it once too.
     pub setup_done: bool,
+    /// The HQ video's sound (I.1): volume in percent (0–100; more is read as 100) and whether
+    /// it's muted. Files from before have neither: full volume, not muted.
+    pub video_volume: u8,
+    pub video_muted: bool,
 }
 
 impl Default for Settings {
@@ -50,6 +54,8 @@ impl Default for Settings {
             default_popup_event_types: None,
             pinned_players: Vec::new(),
             setup_done: false,
+            video_volume: 100,
+            video_muted: false,
         }
     }
 }
@@ -400,6 +406,8 @@ mod tests {
         let s = migrate(json).unwrap();
         assert!(!s.setup_done);
         assert_eq!(s.replay_dirs.len(), 1);
+        // Nor the HQ video's sound: full volume, not muted.
+        assert_eq!((s.video_volume, s.video_muted), (100, false));
     }
 
     #[test]

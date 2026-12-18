@@ -1,11 +1,12 @@
 //! The transport bar under the viewport: skip, step, play/pause, speed, the frame/time display,
-//! and the side-panel and fullscreen toggles.
+//! the HQ video's sound, and the side-panel and fullscreen toggles.
 //!
 //! Widgets only report [`TransportAction`]s; [`apply`] turns them into playback commands, so
 //! buttons, the viewport and keybindings ([`for_command`]) all go through the same code.
 
 use crate::app::keybinds::{CommandId, Keymap};
 use crate::viewer::playback::{Clock, PlaybackController};
+use crate::viewer::sources::video::Sound;
 use eframe::egui::{
     self, Align, Color32, FontId, Id, Layout, Pos2, Rect, Response, Sense, Shape, Stroke, Ui, pos2, vec2,
 };
@@ -40,6 +41,10 @@ pub enum TransportAction {
     ToggleDrawMode,
     /// Enter or leave presentation mode (3.5).
     TogglePresentation,
+    /// Mute or unmute the HQ video (I.1).
+    ToggleMute,
+    /// The HQ video's volume in percent; also unmutes.
+    SetVolume(u8),
 }
 
 /// The playback part of an action. Returns `false` for actions the tab handles itself
@@ -58,7 +63,8 @@ pub fn apply<C: Clock>(pb: &mut PlaybackController<C>, action: TransportAction) 
         Faster => pb.faster(),
         SetSpeed(s) => pb.set_speed(s),
         Seek(f) => pb.seek(f),
-        ToggleSidePanel | ToggleFullscreen | LeaveFullscreen | ToggleDrawMode | TogglePresentation => {
+        ToggleSidePanel | ToggleFullscreen | LeaveFullscreen | ToggleDrawMode | TogglePresentation
+        | ToggleMute | SetVolume(_) => {
             return false;
         }
     }
@@ -86,6 +92,7 @@ pub fn for_command(cmd: CommandId) -> Option<TransportAction> {
         CommandId::Back => LeaveFullscreen,
         CommandId::ToggleDrawMode => ToggleDrawMode,
         CommandId::Presentation => TogglePresentation,
+        CommandId::ToggleMute => ToggleMute,
         _ => return None,
     })
 }
@@ -119,6 +126,8 @@ pub struct BarState {
     pub fullscreen: bool,
     pub draw_mode: bool,
     pub presenting: bool,
+    /// The HQ video's sound, while the video is shown (the 2D and 3D views have none).
+    pub sound: Option<Sound>,
 }
 
 /// Draw the bar and return what was clicked. With `state == None` (replay still loading or
@@ -135,6 +144,7 @@ pub fn bar(ui: &mut Ui, tab: Id, state: Option<&BarState>, keys: &Keymap) -> Vec
         fullscreen: false,
         draw_mode: false,
         presenting: false,
+        sound: None,
     });
     let ready = state.is_some();
     // Both groups on one row when they fit (their widths from the last frame), else the right
@@ -262,10 +272,51 @@ fn left_group(
         {
             actions.push(Seek(frame));
         }
+
+        if let Some(sound) = s.sound {
+            ui.separator();
+            sound_controls(ui, tab, sound, keys, actions);
+        }
     })
     .response
     .rect
     .width()
+}
+
+/// A speaker button that mutes and unmutes, and a volume slider.
+fn sound_controls(ui: &mut Ui, tab: Id, sound: Sound, keys: &Keymap, actions: &mut Vec<TransportAction>) {
+    let (icon, text) = if sound.muted {
+        (Icon::Muted, "Unmute the HQ video")
+    } else {
+        (Icon::Speaker, "Mute the HQ video")
+    };
+    if icon_button(ui, button_id(tab, TransportAction::ToggleMute), icon, None)
+        .on_hover_text(tip(keys, text, CommandId::ToggleMute))
+        .clicked()
+    {
+        actions.push(TransportAction::ToggleMute);
+    }
+    let mut volume = sound.volume.min(100);
+    let shown = if sound.muted { 0 } else { volume };
+    let mut slider_value = shown;
+    let r = ui
+        .scope(|ui| {
+            ui.spacing_mut().slider_width = 70.0;
+            ui.add(egui::Slider::new(&mut slider_value, 0..=100).show_value(false))
+        })
+        .inner;
+    if slider_value != shown {
+        volume = slider_value;
+        actions.push(TransportAction::SetVolume(volume));
+    }
+    r.on_hover_text(format!(
+        "HQ video volume: {}",
+        if sound.muted {
+            "muted".to_string()
+        } else {
+            format!("{volume} %")
+        }
+    ));
 }
 
 /// Side panel, presentation, draw mode and fullscreen, right-aligned. Returns the buttons' width.
@@ -375,6 +426,8 @@ pub enum Icon {
     SidePanel,
     Pen,
     Present,
+    Speaker,
+    Muted,
 }
 
 const ICON: f32 = 14.0;
@@ -507,6 +560,42 @@ fn paint_icon(painter: &egui::Painter, r: Rect, icon: Icon, color: Color32) {
             let screen = Rect::from_center_size(c, vec2(r.width(), r.height() * 0.78));
             painter.rect_stroke(screen, 1.5, stroke, egui::StrokeKind::Inside);
             painter.add(triangle(pos2(c.x + 0.5, c.y), h * 0.38, true, color));
+        }
+        Icon::Speaker | Icon::Muted => {
+            // A speaker: a box and a cone, then sound waves or a cross.
+            let x0 = r.left() + 1.0;
+            let body = Rect::from_min_max(pos2(x0, c.y - h * 0.3), pos2(x0 + h * 0.45, c.y + h * 0.3));
+            painter.rect_filled(body, 0.5, color);
+            let cone_end = x0 + h * 1.05;
+            painter.add(Shape::convex_polygon(
+                vec![
+                    pos2(body.right() - 0.5, c.y - h * 0.3),
+                    pos2(cone_end, c.y - h * 0.8),
+                    pos2(cone_end, c.y + h * 0.8),
+                    pos2(body.right() - 0.5, c.y + h * 0.3),
+                ],
+                color,
+                Stroke::NONE,
+            ));
+            let right = r.right() - 0.5;
+            if icon == Icon::Muted {
+                let a = cone_end + 2.5;
+                let k = (right - a) / 2.0;
+                let m = pos2((a + right) / 2.0, c.y);
+                painter.line_segment([pos2(m.x - k, m.y - k), pos2(m.x + k, m.y + k)], stroke);
+                painter.line_segment([pos2(m.x - k, m.y + k), pos2(m.x + k, m.y - k)], stroke);
+            } else {
+                for radius in [h * 0.45, h * 0.85] {
+                    let centre = pos2(cone_end - 1.0, c.y);
+                    let arc: Vec<Pos2> = (-3..=3)
+                        .map(|i| {
+                            let a = i as f32 * 0.22;
+                            pos2(centre.x + radius * a.cos(), centre.y + radius * a.sin())
+                        })
+                        .collect();
+                    painter.add(Shape::line(arc, stroke));
+                }
+            }
         }
         Icon::Pen => {
             // A pencil, tip at the bottom left.
@@ -647,6 +736,107 @@ mod tests {
         assert_eq!(pb.frame(), 321);
     }
 
+    /// Draw the bar once with `events`, at frame `time`; what it asked for.
+    fn bar_frame(
+        ctx: &egui::Context,
+        state: &BarState,
+        time: f64,
+        events: Vec<egui::Event>,
+    ) -> Vec<TransportAction> {
+        let raw = egui::RawInput {
+            time: Some(time),
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1280.0, 200.0))),
+            events,
+            ..Default::default()
+        };
+        let mut actions = Vec::new();
+        let mut out = ctx.run_ui(raw, |ui| {
+            actions = bar(ui, Id::unique("tab"), Some(state), &Keymap::defaults());
+        });
+        out.textures_delta.clear();
+        actions
+    }
+
+    /// Click at `pos`, changing `state` as the tab would; what the bar asked for.
+    fn click(ctx: &egui::Context, state: &mut BarState, time: &mut f64, pos: Pos2) -> Vec<TransportAction> {
+        let press = |pressed| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        let mut actions = Vec::new();
+        for events in [
+            vec![egui::Event::PointerMoved(pos)],
+            vec![press(true)],
+            vec![press(false)],
+            vec![egui::Event::PointerGone],
+        ] {
+            *time += 1.0 / 60.0;
+            let new = bar_frame(ctx, state, *time, events);
+            for &a in &new {
+                state.sound = state.sound.and_then(|s| s.after(a));
+            }
+            actions.extend(new);
+        }
+        // Apart enough that the next click isn't a double click.
+        *time += 1.0;
+        actions
+    }
+
+    #[test]
+    fn the_hq_video_has_a_mute_button_and_a_volume_slider() {
+        let ctx = egui::Context::default();
+        let tab = Id::unique("tab");
+        let mut state = BarState {
+            frame: 0,
+            first_frame: FIRST_FRAME,
+            last_frame: 5000,
+            playing: false,
+            speed: 1.0,
+            side_panel: true,
+            fullscreen: false,
+            draw_mode: false,
+            presenting: false,
+            sound: None,
+        };
+        let mute = button_id(tab, TransportAction::ToggleMute);
+        let mut time = 0.0;
+        for _ in 0..3 {
+            time += 1.0;
+            bar_frame(&ctx, &state, time, Vec::new());
+        }
+        assert!(ctx.read_response(mute).is_none(), "no sound without the video");
+
+        state.sound = Some(Sound {
+            volume: 80,
+            muted: false,
+        });
+        for _ in 0..3 {
+            time += 1.0;
+            bar_frame(&ctx, &state, time, Vec::new());
+        }
+        let button = ctx
+            .read_response(mute)
+            .expect("a mute button with the video")
+            .rect;
+        assert_eq!(
+            click(&ctx, &mut state, &mut time, button.center()),
+            vec![TransportAction::ToggleMute]
+        );
+        assert!(state.sound.is_some_and(|s| s.muted));
+
+        // The slider follows the button (70 px): a click a quarter along sets about 25 % and
+        // unmutes.
+        let quarter = pos2(button.right() + 4.0 + 70.0 / 4.0, button.center().y);
+        let actions = click(&ctx, &mut state, &mut time, quarter);
+        assert!(
+            matches!(actions.as_slice(), [TransportAction::SetVolume(v)] if (15..=35).contains(v)),
+            "{actions:?}"
+        );
+        assert!(state.sound.is_some_and(|s| !s.muted));
+    }
+
     #[test]
     fn window_actions_are_left_to_the_tab() {
         let mut pb = controller();
@@ -654,6 +844,8 @@ mod tests {
             TransportAction::ToggleSidePanel,
             TransportAction::ToggleFullscreen,
             TransportAction::LeaveFullscreen,
+            TransportAction::ToggleMute,
+            TransportAction::SetVolume(30),
         ] {
             assert!(!apply(&mut pb, a));
         }

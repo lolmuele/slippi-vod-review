@@ -24,7 +24,7 @@ use crate::viewer::sources::threed::{self, ThreeDSource};
 use crate::viewer::sources::twod::camera::CameraMode;
 use crate::viewer::sources::twod::paint::port_color;
 use crate::viewer::sources::twod::{Loaded, TwoDSource};
-use crate::viewer::sources::video::{VideoGl, VideoSource, WithVideo};
+use crate::viewer::sources::video::{Sound, VideoGl, VideoSource, WithVideo};
 use crate::viewer::timeline::{self, Playhead, Timeline, TimelineAction, Track};
 use eframe::egui::{self, Color32, Id, Sense, Ui};
 use std::path::{Path, PathBuf};
@@ -91,6 +91,10 @@ pub struct ViewerTab {
     /// "Save as default" was pressed: the types for the app to store in the settings.
     /// "Save as default": the timeline types and the pop-up types.
     default_events_request: Option<(Vec<String>, Vec<String>)>,
+    /// The HQ video's sound, from the settings (the app sets it before [`ViewerTab::show`]).
+    pub sound: Sound,
+    /// The sound was changed here: for the app to store in the settings.
+    sound_request: Option<Sound>,
 }
 
 /// What the event tracks depend on: the shown types, the layout, the events, the lead-in.
@@ -142,6 +146,8 @@ impl ViewerTab {
             event_prefs: EventPrefs::default(),
             event_tracks_key: None,
             default_events_request: None,
+            sound: Sound::default(),
+            sound_request: None,
         }
     }
 
@@ -169,6 +175,7 @@ impl ViewerTab {
         copy.session = self.session.duplicate();
         copy.events = self.events.duplicate();
         copy.event_prefs = self.event_prefs.clone();
+        copy.sound = self.sound;
         copy.session.start_speed = self.playback.as_ref().map(PlaybackController::speed);
         copy
     }
@@ -291,6 +298,12 @@ impl ViewerTab {
     #[allow(dead_code)] // nothing removes a single track yet
     pub fn remove_track(&mut self, id: &str) {
         self.tracks.retain(|t| t.id != id);
+    }
+
+    /// The HQ video's sound after the user changed it here (each change, also while the volume
+    /// is being dragged), for the app to keep and store.
+    pub fn take_sound_request(&mut self) -> Option<Sound> {
+        self.sound_request.take()
     }
 
     /// The types to store as the default for new tabs, once per press of "Save as default".
@@ -437,6 +450,7 @@ impl ViewerTab {
             self.video = Some(VideoSource::new(path.clone(), info));
         }
         let Some(v) = &mut self.video else { return false };
+        v.set_sound(self.sound);
         v.pump(&gl, ctx);
         v.error().is_none()
     }
@@ -557,6 +571,7 @@ impl ViewerTab {
             fullscreen,
             draw_mode: self.overlay.draw_mode(),
             presenting: self.presenting(),
+            sound: self.video_active.then_some(self.sound),
         });
         egui::Panel::bottom(self.id.with("controls")).show(ui, |ui| {
             // The panel's own width: anything wider would run on under the side panel.
@@ -932,6 +947,12 @@ impl ViewerTab {
                     self.overlay.set_draw_mode(on);
                     if on {
                         self.pause(); // drawing is on a still picture
+                    }
+                }
+                TransportAction::ToggleMute | TransportAction::SetVolume(_) => {
+                    if let Some(sound) = self.sound.after(action) {
+                        self.sound = sound;
+                        self.sound_request = Some(sound);
                     }
                 }
                 _ => {}
@@ -1738,6 +1759,24 @@ mod tests {
     }
 
     /// Events of the pop-up types show in the view as they happen, and the choice is saved.
+    #[test]
+    fn shift_m_mutes_the_hq_video_and_asks_to_save_it() {
+        let mut h = Harness::new(fixture("ko-ps-roy-puff-v3.19.1.slp"));
+        assert_eq!(h.tab.take_sound_request(), None);
+        h.frame(vec![key(egui::Key::M, Modifiers::SHIFT)]);
+        let muted = Sound {
+            volume: 100,
+            muted: true,
+        };
+        assert_eq!(h.tab.sound, muted);
+        assert_eq!(h.tab.take_sound_request(), Some(muted));
+        assert_eq!(h.tab.take_sound_request(), None, "asked once per change");
+        assert!(h.tab.markers.all().is_empty(), "Shift+M isn't M (add a marker)");
+        // Without the HQ video the bar has no sound controls.
+        let mute = transport::button_id(h.tab.id, TransportAction::ToggleMute);
+        assert!(h.ctx.read_response(mute).is_none());
+    }
+
     #[test]
     fn events_pop_up_in_the_view_and_the_choice_is_saved() {
         let mut h = Harness::new(fixture("ko-ps-roy-puff-v3.19.1.slp"));

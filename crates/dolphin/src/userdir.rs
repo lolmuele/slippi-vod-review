@@ -40,12 +40,35 @@ impl Profile {
                 ("Dolphin.ini", "DSP", "Backend", "No audio output"),
                 ("Dolphin.ini", "Interface", "ShowSeekbar", "False"),
                 ("Dolphin.ini", "Interface", "ConfirmStop", "False"),
+                // As fast as the machine can (I.1: renders took as long as the game). R1 found
+                // the speed limit alone didn't help; a picture waiting for the screen's refresh
+                // (VSync) is the likely cap. Not yet measured on a machine with Dolphin.
+                ("Dolphin.ini", "Core", "EmulationSpeed", "0.00000000"),
+                ("GFX.ini", "Hardware", "VSync", "False"),
+                // Gecko codes (`GECKO_ON`) only run with cheats on.
+                ("Dolphin.ini", "Core", "EnableCheats", "True"),
                 ("GFX.ini", "Settings", "InternalResolutionFrameDumps", "False"),
                 ("GFX.ini", "Settings", "UseFFV1", "False"),
             ],
         }
     }
+
+    /// Optional gecko codes, from the playback Dolphin's own list (`Sys/GameSettings/
+    /// GALE01r2.ini`), turned on in the user folder's `GameSettings/GALE01.ini`.
+    fn gecko_on(self) -> &'static [&'static str] {
+        match self {
+            Profile::Watch => &[],
+            // Renders have the game's sounds but no music (I.1).
+            Profile::Dump => &[GAME_MUSIC_OFF],
+        }
+    }
 }
+
+/// The playback Dolphin's code that keeps the stage music from playing.
+pub const GAME_MUSIC_OFF: &str = "$Optional: Game Music OFF";
+
+/// Melee NTSC's game settings in a user folder (Dolphin also reads `GALE01r2.ini`; either works).
+const GAME_SETTINGS: &str = "GameSettings/GALE01.ini";
 
 #[derive(Clone, Debug)]
 pub struct UserDir {
@@ -91,6 +114,25 @@ impl UserDir {
                 }
             }
             if text != before {
+                write_atomic(&path, text.as_bytes())?;
+            }
+        }
+        let codes = profile.gecko_on();
+        if !codes.is_empty() {
+            let path = self.root.join(GAME_SETTINGS);
+            let mut text = match std::fs::read_to_string(&path) {
+                Ok(t) => t,
+                Err(e) if e.kind() == io::ErrorKind::NotFound => String::new(),
+                Err(e) => return Err(e),
+            };
+            let before = text.clone();
+            for code in codes {
+                text = ini::ensure_line(&text, "Gecko_Enabled", code);
+            }
+            if text != before {
+                if let Some(dir) = path.parent() {
+                    std::fs::create_dir_all(dir)?;
+                }
                 write_atomic(&path, text.as_bytes())?;
             }
         }
@@ -140,6 +182,17 @@ mod tests {
         assert_eq!(ini::get(&dolphin, "Movie", "DumpFrames"), Some("True"));
         assert_eq!(ini::get(&dolphin, "Interface", "ShowSeekbar"), Some("False"));
 
+        // Renders: unthrottled, cheats on for the no-music code, which is turned on once.
+        assert_eq!(ini::get(&dolphin, "Core", "EnableCheats"), Some("True"));
+        assert_eq!(ini::get(&gfx, "Hardware", "VSync"), Some("False"));
+        let game = std::fs::read_to_string(user.root.join(GAME_SETTINGS)).unwrap();
+        assert_eq!(game, format!("[Gecko_Enabled]\n{GAME_MUSIC_OFF}\n"));
+        user.prepare(Profile::Dump, Some(&launcher)).unwrap();
+        assert_eq!(
+            std::fs::read_to_string(user.root.join(GAME_SETTINGS)).unwrap(),
+            game
+        );
+
         // Nothing to seed from: Dolphin's defaults plus our keys.
         let fresh = UserDir::new(dir.path().join("fresh"));
         fresh.prepare(Profile::Watch, None).unwrap();
@@ -147,6 +200,10 @@ mod tests {
         assert!(
             !fresh.root.join("Config/GFX.ini").exists(),
             "no GFX keys in Watch"
+        );
+        assert!(
+            !fresh.root.join(GAME_SETTINGS).exists(),
+            "the watch window keeps the music"
         );
     }
 }
