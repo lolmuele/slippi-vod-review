@@ -10,6 +10,7 @@
 use crate::hsd::aobj::{AObj, MatAnim, TexAnim, mtrack, ttrack};
 use crate::hsd::archive::Archive;
 use crate::hsd::light::{Fog, Light, LightKind, lflag};
+use crate::hsd::scene::{JointTree, jflag};
 use crate::model::{MAX_TEX, Material, Textures};
 
 /// Lights a shader takes besides the ambient.
@@ -211,6 +212,27 @@ pub fn visibility(a: &AObj, t: f32) -> (Option<bool>, Option<bool>) {
         }
     }
     (node, branch)
+}
+
+/// Which joints' meshes are hidden: a joint's `HIDDEN` flag, changed by the visibility tracks
+/// as HSD plays them (parents before children): `BRANCH` shows or hides the joint and its whole
+/// subtree, `NODE` the joint alone, and a joint's own track wins over its parent's `BRANCH`.
+pub fn hidden_joints(tree: &JointTree, node: &[Option<bool>], branch: &[Option<bool>]) -> Vec<bool> {
+    let n = tree.joints.len();
+    // the BRANCH value a joint's subtree gets from it or its ancestors
+    let mut down: Vec<Option<bool>> = vec![None; n];
+    let mut hidden = vec![false; n];
+    for (j, joint) in tree.joints.iter().enumerate() {
+        let inherited = joint.parent.and_then(|p| down.get(p).copied().flatten());
+        let own = branch.get(j).copied().flatten();
+        down[j] = own.or(inherited);
+        let shown = node.get(j).copied().flatten().or(down[j]);
+        hidden[j] = match shown {
+            Some(v) => !v,
+            None => joint.flags & jflag::HIDDEN != 0,
+        };
+    }
+    hidden
 }
 
 #[cfg(test)]

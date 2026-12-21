@@ -6,6 +6,7 @@
 use super::super::twod::frames::{GameFrames, Hurtbox, PlayerState};
 use super::effects::{landing, shield_hit, state_at};
 use super::fighters::{Fighter, shown};
+use super::items::Places;
 use glam::Vec3;
 use svr_core::Frame;
 use svr_render3d::colanim::{self, Lasting, Look, Table, id};
@@ -45,15 +46,16 @@ pub fn run(
     let Some(table) = table else {
         return vec![Colors::default(); fighters.len()];
     };
+    let places = &Places::new(items, fighters, game);
     (0..fighters.len())
-        .map(|k| one(table, fighters, items, game, k, frame, effects_from))
+        .map(|k| one(table, fighters, places, game, k, frame, effects_from))
         .collect()
 }
 
 fn one(
     table: &Table,
     fighters: &[Fighter],
-    items: &ItemLibrary,
+    places: &Places,
     game: &GameFrames,
     k: usize,
     frame: Frame,
@@ -166,7 +168,7 @@ fn one(
         }
         if hits.contains(&n) {
             // the hit's flash, by its element and strength, run once at once (`ftCo_8008DA4C`)
-            let (elem, knockback) = match landing(fighters, items, game, k, n) {
+            let (elem, knockback) = match landing(fighters, places, game, k, n) {
                 Some((_, l)) => (l.element, l.knockback),
                 None => (
                     element::NORMAL,

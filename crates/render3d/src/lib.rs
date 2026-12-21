@@ -34,6 +34,7 @@ pub mod status;
 
 pub mod animjoint;
 pub mod effects;
+pub mod held;
 pub mod item;
 pub mod particles;
 pub mod script;

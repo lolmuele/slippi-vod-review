@@ -18,8 +18,8 @@
 use crate::anim::{Srt, rest_pose, track};
 use crate::hsd::aobj::{AObj, jtrack};
 use crate::hsd::archive::Result;
-use crate::hsd::scene::{JointTree, Spline, jflag};
-use crate::material::{Lighting, TexTable, animate, tex_table, visibility};
+use crate::hsd::scene::{JointTree, Spline};
+use crate::material::{Lighting, TexTable, animate, hidden_joints, tex_table, visibility};
 use crate::model::{PreparedModel, Textures, WorldMesh};
 use crate::pose::{pose, srt_matrix};
 use crate::stadium::{Fields, NORMAL, SCREEN_JOINTS, screen_joint};
@@ -456,27 +456,6 @@ fn joint_values(
     (srt, paths, hidden_joints(tree, &node, &branch))
 }
 
-/// Which joints' meshes are hidden: a joint's `HIDDEN` flag, changed by the visibility tracks
-/// as HSD plays them (parents before children): `BRANCH` shows or hides the joint and its whole
-/// subtree, `NODE` the joint alone, and a joint's own track wins over its parent's `BRANCH`.
-fn hidden_joints(tree: &JointTree, node: &[Option<bool>], branch: &[Option<bool>]) -> Vec<bool> {
-    let n = tree.joints.len();
-    // the BRANCH value a joint's subtree gets from it or its ancestors
-    let mut down: Vec<Option<bool>> = vec![None; n];
-    let mut hidden = vec![false; n];
-    for (j, joint) in tree.joints.iter().enumerate() {
-        let inherited = joint.parent.and_then(|p| down.get(p).copied().flatten());
-        let own = branch.get(j).copied().flatten();
-        down[j] = own.or(inherited);
-        let shown = node.get(j).copied().flatten().or(down[j]);
-        hidden[j] = match shown {
-            Some(v) => !v,
-            None => joint.flags & jflag::HIDDEN != 0,
-        };
-    }
-    hidden
-}
-
 /// [`pose`], with each joint on a path moved to its point carried through its spline joint's
 /// matrix (its turn and scale its own), and its subtree moved with it.
 fn pose_with_paths(tree: &JointTree, srt: &[Srt], root: Mat4, paths: &[OnPath]) -> Vec<Mat4> {
@@ -587,6 +566,7 @@ pub fn spline_point(s: &Spline, f: f32) -> Option<Vec3> {
 mod tests {
     use super::*;
     use crate::hsd::scene::JObj;
+    use crate::hsd::scene::jflag;
 
     /// A chain root → 1 → 2, plus 3 under the root; `hidden` joints carry the HIDDEN flag.
     fn tree(hidden: &[usize]) -> JointTree {

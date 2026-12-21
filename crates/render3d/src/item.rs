@@ -16,9 +16,11 @@ use crate::LoadError;
 use crate::anim::{Srt, rest_pose};
 use crate::animjoint::JointAnimation;
 use crate::fighter::FighterData;
+use crate::hsd::aobj::jtrack;
 use crate::hsd::archive::{Archive, HsdError, Result};
-use crate::hsd::scene::{JointTree, jflag, load_joint};
+use crate::hsd::scene::{JointTree, load_joint};
 use crate::iso::GameFiles;
+use crate::material::hidden_joints;
 use crate::model::{PreparedModel, Textures, WorldMesh};
 use crate::motion;
 use crate::pose::pose;
@@ -30,8 +32,6 @@ const ARTICLE_SIZE: usize = 0x18;
 const ATTRIBUTES_SIZE: usize = 0x84;
 const STATE_SIZE: u32 = 0x10;
 const MODEL_SIZE: usize = 0x10;
-/// HSDLib's `JointTrackType.HSD_A_J_BRANCH`: a joint's visibility.
-const TRACK_BRANCH: u8 = 12;
 /// More articles or states than this in one list is a damaged file.
 const MAX_LIST: usize = 256;
 
@@ -108,9 +108,6 @@ pub struct Article {
     pub states: Vec<StateAnimation>,
     /// The joint the item is held by (`SBM_ItemModel` +8), 0 when out of range.
     pub held_by: usize,
-    /// Per joint: the joint's meshes start hidden (its `JOBJ_HIDDEN` flag, cleared in `tree` so
-    /// that every mesh is prepared; see [`ItemModel::visible`]).
-    pub hidden: Vec<bool>,
 }
 
 /// The pointers of a pointer list at `list` (an `SBM_ArticlePointer`): as many words as fit before
@@ -133,11 +130,7 @@ impl Article {
         let Some(root) = a.ptr(model)? else {
             return Ok(None);
         };
-        let mut tree = load_joint(a, root)?;
-        let hidden = tree.joints.iter().map(|j| j.flags & jflag::HIDDEN != 0).collect();
-        for j in &mut tree.joints {
-            j.flags &= !jflag::HIDDEN;
-        }
+        let tree = load_joint(a, root)?;
         let (scale, turns) = match a.ptr(at)? {
             Some(attrs) => {
                 a.bytes(attrs, ATTRIBUTES_SIZE)?;
@@ -178,7 +171,6 @@ impl Article {
             turns,
             states,
             held_by,
-            hidden,
         }))
     }
 }
@@ -364,7 +356,7 @@ pub struct PosedItem {
 impl ItemModel {
     pub fn new(a: &Archive, article: Article) -> Result<ItemModel> {
         let mut textures = Textures::default();
-        let prepared = PreparedModel::new(a, &article.tree, &mut textures, &|_| true)?;
+        let prepared = PreparedModel::with_hidden(a, &article.tree, &mut textures, &|_| true)?;
         Ok(ItemModel {
             article,
             prepared,
@@ -389,12 +381,13 @@ impl ItemModel {
         }
     }
 
-    /// Per joint, whether its meshes are drawn in state `state`, `age` frames into it: hidden
-    /// joints (`JOBJ_HIDDEN`) are hidden unless the state's animation has a branch track
-    /// (HSDLib's `HSD_A_J_BRANCH`) for the joint, whose value then decides (≥ 0.5 shown). Items
-    /// such as Mr. Game & Watch's props switch their pictures this way.
+    /// Per joint, whether its meshes are drawn in state `state`, `age` frames into it: as
+    /// [`hidden_joints`] says with the state's visibility tracks. Items such as Mr. Game &
+    /// Watch's props switch their pictures this way.
     pub fn visible(&self, state: u8, age: f32) -> Vec<bool> {
-        let mut v: Vec<bool> = self.article.hidden.iter().map(|h| !h).collect();
+        let tree = &self.article.tree;
+        let n = tree.joints.len();
+        let (mut node, mut branch) = (vec![None; n], vec![None; n]);
         let anim = self
             .article
             .states
@@ -402,16 +395,15 @@ impl ItemModel {
             .and_then(|s| s.joints.as_ref());
         if let Some(j) = anim {
             let f = j.frame_at(age);
-            for (shown, tracks) in v.iter_mut().zip(&j.tree.nodes) {
-                for t in tracks.iter().filter(|t| t.kind == TRACK_BRANCH) {
-                    let x = t.sample(f);
-                    if x.is_finite() {
-                        *shown = x >= 0.5;
-                    }
-                }
+            for (k, tracks) in j.tree.nodes.iter().enumerate().take(n) {
+                let value = |kind: u8| {
+                    let t = tracks.iter().rev().find(|t| t.kind == kind)?;
+                    Some(t.sample(f)).filter(|x| x.is_finite()).map(|x| x > 0.5)
+                };
+                (node[k], branch[k]) = (value(jtrack::NODE), value(jtrack::BRANCH));
             }
         }
-        v
+        hidden_joints(tree, &node, &branch).iter().map(|h| !h).collect()
     }
 
     /// Every joint's world matrix for the item in state `state`, `age` frames into it, at
@@ -619,8 +611,9 @@ impl FighterData {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
+    use crate::hsd::scene::jflag;
 
     #[test]
     fn states_use_the_entries_of_the_games_table() {
@@ -691,6 +684,15 @@ mod tests {
         let after = b.alloc(4);
         b.put_ptr(art + 0x14, after);
         (art, root, states)
+    }
+
+    /// The model of [`article`].
+    pub(crate) fn one_joint_model() -> ItemModel {
+        let mut b = Builder::default();
+        let art = article(&mut b);
+        let built = b.build();
+        let a = Archive::parse(&built).unwrap();
+        ItemModel::new(&a, Article::parse(&a, art).unwrap().unwrap()).unwrap()
     }
 
     #[test]
@@ -764,14 +766,13 @@ mod tests {
         let anim = b.alloc(0x14);
         let aobj = b.alloc(0x10);
         b.put_f32(aobj + 4, 10.0);
-        let t = crate::animjoint::tests::tracks(&mut b, TRACK_BRANCH);
+        let t = crate::animjoint::tests::tracks(&mut b, jtrack::BRANCH);
         b.put_ptr(aobj + 8, t);
         b.put_ptr(anim + 8, aobj);
         b.put_ptr(states + STATE_SIZE, anim);
         let built = b.build();
         let a = Archive::parse(&built).unwrap();
         let m = ItemModel::new(&a, Article::parse(&a, art).unwrap().unwrap()).unwrap();
-        assert_eq!(m.article.hidden, [true]);
         assert_eq!(m.visible(0, 0.0), [false], "no branch track: the flag decides");
         assert_eq!(m.visible(1, 0.0), [false]);
         assert_eq!(m.visible(1, 5.0), [true]);
@@ -856,7 +857,12 @@ mod tests {
                 "{k:#04x} {:?}: {} joints ({} hidden, {} shown in state 0), {} dobjs, {} meshes, scale {}, {} states ({animated} animated)",
                 source(*k),
                 m.article.tree.joints.len(),
-                m.article.hidden.iter().filter(|h| **h).count(),
+                m.article
+                    .tree
+                    .joints
+                    .iter()
+                    .filter(|j| j.flags & jflag::HIDDEN != 0)
+                    .count(),
                 m.visible(0, 3.0).iter().filter(|v| **v).count(),
                 m.article.tree.dobjs.len(),
                 m.prepared.meshes.len(),

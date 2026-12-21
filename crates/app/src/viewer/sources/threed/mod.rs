@@ -328,7 +328,7 @@ impl ThreeDSource {
         if self.items_shown != Some((frame, self.show_items)) {
             self.items_shown = Some((frame, self.show_items));
             let posed = if self.show_items {
-                items::pose(&scene.items, game, frame)
+                items::pose(&scene.items, &scene.fighters, game, frame)
             } else {
                 Vec::new()
             };

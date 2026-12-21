@@ -275,6 +275,18 @@ impl FighterData {
         a.u8(tables + 0x11).ok().map(usize::from)
     }
 
+    /// The part numbers held items are pinned to (`ftData` +8: +0x10 and +0x11, the latter also
+    /// the shield's); `None` when the file has no tables.
+    pub fn grips(&self) -> Option<crate::held::Grips> {
+        let a = &self.archive;
+        let tables = a.ptr(self.root + 0x08).ok()??;
+        a.bytes(tables, 0x18).ok()?;
+        Some(crate::held::Grips {
+            hand: a.u8(tables + 0x10).ok()?,
+            heavy: a.u8(tables + 0x11).ok()?,
+        })
+    }
+
     /// The mesh visibility tables of costume `costume` (0 is the `Nr` model), `None` when the
     /// file has none for it.
     pub fn visibility(&self, costume: usize) -> Result<Option<Visibility>> {
@@ -429,6 +441,8 @@ pub struct FighterAssets {
     pub shield_size: f32,
     /// [`FighterData::shield_joint`], `None` when it isn't one of the model's joints.
     pub shield_joint: Option<usize>,
+    /// [`FighterData::grips`].
+    pub grips: crate::held::Grips,
     /// Throwing and being thrown ([`crate::thrown`]); empty without `PlCo.dat` or the tables.
     pub throws: crate::thrown::Throws,
     /// Each action-table entry's script ([`crate::script`]).
@@ -571,6 +585,7 @@ impl FighterAssets {
             .shield_joint()
             .and_then(|p| parts.as_ref().map_or(Some(p), |m| m.joint_of_part(p)))
             .filter(|j| *j < model.tree.joints.len());
+        let grips = data.grips().unwrap_or_default();
         let throws = match motion {
             Some(m) => crate::thrown::Throws::build(code, parts, m, &anims.animations, &sources),
             None => crate::thrown::Throws {
@@ -630,6 +645,7 @@ impl FighterAssets {
             costume,
             shield_size,
             shield_joint,
+            grips,
             throws,
             scripts,
             state_entries,
@@ -795,6 +811,17 @@ impl FighterAssets {
                 (joints, Some((a.name.clone(), f)), matched.is_some())
             }
             None => (bind_pose(&self.model.tree, place), None, false),
+        }
+    }
+
+    /// The joint a held item is pinned to ([`crate::held`]).
+    pub fn grip_joint(&self, grip: crate::held::Grip) -> usize {
+        use crate::held::Grip;
+        match grip {
+            Grip::Part(p) => self.script_bone(p, false),
+            Grip::Common(p) => self.script_bone(p, true),
+            Grip::Hand => self.script_bone(self.grips.hand, false),
+            Grip::Heavy => self.script_bone(self.grips.heavy, false),
         }
     }
 

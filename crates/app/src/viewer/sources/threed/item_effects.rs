@@ -3,7 +3,7 @@
 
 use super::super::twod::frames::{GameFrames, ItemState};
 use super::effects::{Clock, EffectLibrary, Length, Run, Shown, Target, particles, show_model};
-use super::items::place;
+use super::items::Places;
 use glam::{Mat3, Mat4, Vec3};
 use std::collections::BTreeMap;
 use std::f32::consts::FRAC_PI_2;
@@ -11,7 +11,6 @@ use svr_core::Frame;
 use svr_render3d::effects::dispatch::Thing;
 use svr_render3d::effects::hits;
 use svr_render3d::effects::items::{self, Hold, ITEMS, ItemEffect, Now, SHELL_LIFE, What, When};
-use svr_render3d::item::ItemLibrary;
 use svr_render3d::particles::place::{scale_of, started_by_model};
 use svr_render3d::particles::{Put, Rng, Space};
 use svr_render3d::script::Hitbox;
@@ -42,10 +41,10 @@ impl Track {
         self.frames.get(i).map(|(_, it)| it)
     }
 
-    /// The item on `f`, or where it last was before.
-    fn latest(&self, f: Frame) -> Option<&ItemState> {
+    /// The item on `f`, or on the last frame before that it was there.
+    fn latest(&self, f: Frame) -> Option<&(Frame, ItemState)> {
         let i = self.frames.partition_point(|(n, _)| *n <= f);
-        self.frames.get(i.checked_sub(1)?).map(|(_, it)| it)
+        self.frames.get(i.checked_sub(1)?)
     }
 
     fn now(&self, f: Frame) -> Option<Now> {
@@ -60,25 +59,23 @@ impl Track {
 
 /// Joint `joint` of `it` in the world: its model's, or its place when it has no model or no such
 /// joint.
-fn joint_of(lib: &ItemLibrary, it: &ItemState, joint: usize) -> Mat4 {
-    lib.models
-        .get(&it.kind)
-        .and_then(|m| {
-            let at = place(it, m.article.turns);
-            m.joints(it.state, it.state_age as f32, at).get(joint).copied()
-        })
+fn joint_of(places: &Places, frame: Frame, it: &ItemState, joint: usize) -> Mat4 {
+    let at = places.of(it, frame);
+    places
+        .model(it.kind)
+        .and_then(|m| m.joints(it.state, it.state_age as f32, at).get(joint).copied())
         .filter(|m| m.is_finite())
-        .unwrap_or_else(|| place(it, false))
+        .unwrap_or(at)
 }
 
 /// Add the effects the items' code started that still show on `frame`.
-pub fn show(lib: &EffectLibrary, models: &ItemLibrary, game: &GameFrames, frame: Frame, out: &mut Shown) {
+pub fn show(lib: &EffectLibrary, places: &Places, game: &GameFrames, frame: Frame, out: &mut Shown) {
     let mut tracks: BTreeMap<(u16, u32), Track> = BTreeMap::new();
     let from = (frame - ITEM_LOOKBACK).max(game.first);
     for f in from..=frame {
         for it in items_on(game, f)
             .iter()
-            .filter(|it| items::has(it.kind) || starts_particles(models, it))
+            .filter(|it| items::has(it.kind) || starts_particles(places, it))
         {
             let t = tracks
                 .entry((it.kind, it.spawn_id))
@@ -93,7 +90,7 @@ pub fn show(lib: &EffectLibrary, models: &ItemLibrary, game: &GameFrames, frame:
         if last < frame - LEFT_OVER {
             continue;
         }
-        animated(lib, models, track, frame, u64::from(*spawn) << 40, out);
+        animated(lib, places, track, frame, u64::from(*spawn) << 40, out);
         for (ei, e) in ITEMS.iter().enumerate().filter(|(_, e)| e.kinds.contains(kind)) {
             for f0 in first..=(last + 1).min(frame) {
                 // an item already there when the search starts wasn't made then
@@ -105,33 +102,26 @@ pub fn show(lib: &EffectLibrary, models: &ItemLibrary, game: &GameFrames, frame:
                     continue;
                 }
                 let seed = u64::from(*spawn) << 40 ^ (f0 as u64) << 16 ^ (ei as u64) << 8 ^ 0x4954;
-                one(lib, models, track, e, f0, frame, seed, out);
+                one(lib, places, track, e, f0, frame, seed, out);
             }
         }
     }
 }
 
 /// Whether the animation of `it`'s state starts particles.
-fn starts_particles(lib: &ItemLibrary, it: &ItemState) -> bool {
-    let m = lib.models.get(&it.kind);
+fn starts_particles(places: &Places, it: &ItemState) -> bool {
+    let m = places.model(it.kind);
     let state = m.and_then(|m| m.article.states.get(usize::from(it.state)));
     state.is_some_and(|s| !s.emits(0).is_empty())
 }
 
 /// The particles the animations of the item `track` started on its joints, as they show on
 /// `frame`.
-fn animated(
-    lib: &EffectLibrary,
-    models: &ItemLibrary,
-    track: &Track,
-    frame: Frame,
-    seed: u64,
-    out: &mut Shown,
-) {
+fn animated(lib: &EffectLibrary, places: &Places, track: &Track, frame: Frame, seed: u64, out: &mut Shown) {
     let Some(&(_, any)) = track.frames.first() else {
         return;
     };
-    let Some(m) = models.models.get(&any.kind) else {
+    let Some(m) = places.model(any.kind) else {
         return;
     };
     let gone = track.frames.last().map_or(frame, |(l, _)| l + 1);
@@ -144,7 +134,12 @@ fn animated(
             .into_iter()
             .filter(|e| e.at == it.state_age)
         {
-            let on = |j: usize| move |t: i32| Some(joint_of(models, track.latest(f0 + t)?, j));
+            let on = |j: usize| {
+                move |t: i32| {
+                    let (f, it) = track.latest(f0 + t)?;
+                    Some(joint_of(places, *f, it, j))
+                }
+            };
             let joint = on(e.joint);
             let (Some(at), Some(root)) = (joint(0), on(0)(0)) else {
                 continue;
@@ -164,7 +159,7 @@ fn animated(
 #[allow(clippy::too_many_arguments)]
 fn one(
     lib: &EffectLibrary,
-    models: &ItemLibrary,
+    places: &Places,
     track: &Track,
     e: &ItemEffect,
     f0: Frame,
@@ -172,7 +167,7 @@ fn one(
     seed: u64,
     out: &mut Shown,
 ) {
-    let Some(it) = track.latest(f0).copied() else {
+    let Some(&(_, it)) = track.latest(f0) else {
         return;
     };
     let age = frame - f0;
@@ -184,8 +179,8 @@ fn one(
     }
     let offset = Vec3::from(e.offset);
     let joint = |t: i32| {
-        let it = track.latest(f0 + t)?;
-        Some(Mat4::from_translation(offset) * joint_of(models, it, e.joint))
+        let (f, it) = track.latest(f0 + t)?;
+        Some(Mat4::from_translation(offset) * joint_of(places, *f, it, e.joint))
     };
     let Some(m) = joint(0) else { return };
     let mut start = m.w_axis.truncate();
@@ -288,7 +283,7 @@ fn hurts_owner(kind: u16) -> bool {
 /// how far it was off (0: it touched), the point on the target and the hitbox. The first that
 /// touches wins, as in the game.
 pub fn touching(
-    models: &ItemLibrary,
+    places: &Places,
     game: &GameFrames,
     port: Option<u8>,
     hit: Frame,
@@ -317,7 +312,7 @@ pub fn touching(
         if from.owner.is_some() && from.owner == port && !hurts_owner(from.kind) {
             continue;
         }
-        let Some(m) = models.models.get(&from.kind) else {
+        let Some(m) = places.model(from.kind) else {
             continue;
         };
         let Some(state) = m.article.states.get(usize::from(from.state)) else {
@@ -327,8 +322,8 @@ pub fn touching(
         if on.iter().all(Option::is_none) {
             continue;
         }
-        let joints = |it: &ItemState| m.joints(it.state, it.state_age as f32, place(it, m.article.turns));
-        let (a, b) = (joints(&from), joints(&to));
+        let joints = |it: &ItemState, f| m.joints(it.state, it.state_age as f32, places.of(it, f));
+        let (a, b) = (joints(&from, hit - 1), joints(&to, hit));
         for h in on.into_iter().flatten() {
             let bone = usize::from(h.bone);
             let (Some(from), Some(to)) = (a.get(bone), b.get(bone)) else {
@@ -355,6 +350,7 @@ pub fn touching(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use svr_render3d::item::ItemLibrary;
 
     fn item(state: u8, x: f32) -> ItemState {
         ItemState {
@@ -377,13 +373,17 @@ mod tests {
             frames: vec![(10, item(0, 1.0)), (11, item(0, 2.0))],
         };
         assert!(t.at(12).is_none() && t.now(9).is_none());
-        assert_eq!(t.latest(15).map(|i| i.x), Some(2.0));
+        assert_eq!(t.latest(15).map(|(f, i)| (*f, i.x)), Some((11, 2.0)));
         assert!(t.latest(9).is_none());
     }
 
     #[test]
     fn an_item_without_a_model_is_followed_by_its_place() {
-        let m = joint_of(&ItemLibrary::default(), &item(0, 4.0), 2);
+        let p = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../test/fixtures/broken-truncated.slp");
+        let g = super::super::super::twod::load(&p).unwrap().game;
+        let lib = ItemLibrary::default();
+        let m = joint_of(&Places::new(&lib, &[], &g), 10, &item(0, 4.0), 2);
         assert_eq!(m.w_axis.truncate(), Vec3::new(4.0, 1.0, 0.0));
     }
 }

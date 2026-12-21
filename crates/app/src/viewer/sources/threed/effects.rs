@@ -11,6 +11,7 @@ use super::super::twod::frames::{GameFrames, PlayerState, PlayerTrack};
 use super::colors::Colors;
 use super::fighters::{Fighter, shown};
 use super::item_effects;
+use super::items::Places;
 use glam::{Mat3, Mat4, Vec2, Vec3};
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -220,15 +221,15 @@ pub(super) fn state_at(
 }
 
 /// A fighter's joints on the frames asked for, each frame posed once.
-struct Joints<'a> {
-    fighter: &'a Fighter,
+pub(super) struct Joints<'a> {
+    pub fighter: &'a Fighter,
     track: &'a PlayerTrack,
     first: Frame,
     posed: RefCell<HashMap<Frame, Rc<Vec<Mat4>>>>,
 }
 
 impl<'a> Joints<'a> {
-    fn new(fighter: &'a Fighter, track: &'a PlayerTrack, first: Frame) -> Joints<'a> {
+    pub fn new(fighter: &'a Fighter, track: &'a PlayerTrack, first: Frame) -> Joints<'a> {
         Joints {
             fighter,
             track,
@@ -254,7 +255,18 @@ impl<'a> Joints<'a> {
         Some(j)
     }
 
-    fn joint(&self, n: Frame, joint: usize) -> Option<Mat4> {
+    /// Whether this fighter's model is the one drawn for its player on `n` (`models`: every
+    /// loaded fighter's track and character; see [`shown`]).
+    pub fn is_shown(&self, models: &[(usize, u8)], n: Frame) -> bool {
+        let state = usize::try_from(n - self.first)
+            .ok()
+            .and_then(|i| self.track.at(i));
+        let me = (self.fighter.track, self.fighter.character);
+        let k = models.iter().position(|m| *m == me);
+        matches!((state, k), (Some(s), Some(k)) if shown(models, k, s.character))
+    }
+
+    pub fn joint(&self, n: Frame, joint: usize) -> Option<Mat4> {
         self.on(n)?.get(joint).copied()
     }
 
@@ -647,7 +659,7 @@ const DAMAGE: std::ops::RangeInclusive<u16> = 75..=91;
 /// `None` when none does.
 pub(super) fn landing(
     fighters: &[Fighter],
-    items: &ItemLibrary,
+    places: &Places,
     game: &GameFrames,
     k: usize,
     hit: Frame,
@@ -684,7 +696,7 @@ pub(super) fn landing(
             Some((m.transform_point3(h.a), m.transform_point3(h.b), h.radius, m))
         })
         .collect();
-    let (p, h, by_item) = touching(fighters, items, game, k, hit, &hurt)?;
+    let (p, h, by_item) = touching(fighters, places, game, k, hit, &hurt)?;
     let landed = Landed {
         element: h.element,
         // (the items' own code changes what their scripts say: a charge shot's, a turnip's)
@@ -711,7 +723,7 @@ pub(super) type Target = (Vec3, Vec3, f32, Mat4);
 /// be a little off the game's).
 fn touching(
     fighters: &[Fighter],
-    items: &ItemLibrary,
+    places: &Places,
     game: &GameFrames,
     k: usize,
     hit: Frame,
@@ -784,7 +796,7 @@ fn touching(
         }
     }
     let port = game.players.get(victim.track).map(|t| t.port);
-    let by_item = item_effects::touching(items, game, port, hit, targets);
+    let by_item = item_effects::touching(places, game, port, hit, targets);
     if let Some((gap, p, h)) = by_item
         && best.is_none_or(|(g, _, _)| gap < g)
         && gap <= NEAR_MISS
@@ -803,7 +815,7 @@ const NEAR_MISS: f32 = 3.0;
 /// element (see `svr_render3d::effects::hits`).
 fn hits(
     lib: &EffectLibrary,
-    items: &ItemLibrary,
+    places: &Places,
     fighters: &[Fighter],
     game: &GameFrames,
     frame: Frame,
@@ -822,7 +834,7 @@ fn hits(
         let percent = |n: Frame| state(n).map(|s| s.percent);
         for hit in damage_frames(percent, frame - HIT_SHOWS, frame) {
             let Some(now) = state(hit) else { continue };
-            let (pos, landed) = match landing(fighters, items, game, k, hit) {
+            let (pos, landed) = match landing(fighters, places, game, k, hit) {
                 Some(l) => l,
                 None => {
                     // no hitbox we know of: a normal hit near the victim
@@ -916,7 +928,7 @@ const CLANK_SPARK: u32 = 0x5D;
 /// the state the fighters are stopped in (attacks met in the air don't stop, and aren't seen).
 fn clanks(
     lib: &EffectLibrary,
-    items: &ItemLibrary,
+    places: &Places,
     fighters: &[Fighter],
     game: &GameFrames,
     frame: Frame,
@@ -958,7 +970,7 @@ fn clanks(
                 })
                 .collect();
             // the point is on this hitbox toward the other one: about between the two
-            let at = match touching(fighters, items, game, k, n, &targets) {
+            let at = match touching(fighters, places, game, k, n, &targets) {
                 Some((p, ..)) => p,
                 None => match targets.first() {
                     Some(t) => t.0,
@@ -1015,7 +1027,7 @@ pub(super) fn shield_hit(before: &PlayerState, now: &PlayerState) -> Option<bool
 /// [`HIT_SHOWS`] frames. A hit's spark shows where the hitbox met the shield.
 fn shields(
     lib: &EffectLibrary,
-    items: &ItemLibrary,
+    places: &Places,
     fighters: &[Fighter],
     game: &GameFrames,
     frame: Frame,
@@ -1067,7 +1079,7 @@ fn shields(
             };
             let radius = radius(before.shield);
             let ball = [(centre, centre, radius, Mat4::IDENTITY)];
-            let pos = match touching(fighters, items, game, k, n, &ball) {
+            let pos = match touching(fighters, places, game, k, n, &ball) {
                 Some((p, ..)) => p,
                 None => {
                     let others = fighters
@@ -1617,14 +1629,15 @@ pub fn pose(
     frame: Frame,
     colors: &[Colors],
 ) -> Shown {
+    let places = &Places::new(items, fighters, game);
     let mut shown = Shown::default();
     script_effects(lib, fighters, game, frame, colors, &mut shown);
-    hits(lib, items, fighters, game, frame, &mut shown);
-    clanks(lib, items, fighters, game, frame, &mut shown);
-    shields(lib, items, fighters, game, frame, &mut shown);
+    hits(lib, places, fighters, game, frame, &mut shown);
+    clanks(lib, places, fighters, game, frame, &mut shown);
+    shields(lib, places, fighters, game, frame, &mut shown);
     smoke(lib, fighters, game, frame, &mut shown);
     moves(lib, fighters, game, frame, &mut shown);
-    item_effects::show(lib, items, game, frame, &mut shown);
+    item_effects::show(lib, places, game, frame, &mut shown);
     trails(fighters, game, frame, &mut shown);
     deaths(lib, game, frame, &mut shown);
     shown

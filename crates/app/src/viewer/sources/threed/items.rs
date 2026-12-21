@@ -6,13 +6,16 @@
 //! logged once, never an error: the rest of the view still draws.
 
 use super::super::twod::frames::{GameFrames, ItemState};
+use super::effects::Joints;
+use super::fighters::Fighter;
 use glam::{Mat4, Vec3};
 use std::collections::{BTreeSet, HashMap};
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 use svr_core::Frame;
+use svr_render3d::held;
 use svr_render3d::iso::GameFiles;
-use svr_render3d::item::ItemLibrary;
+use svr_render3d::item::{ItemLibrary, ItemModel};
 use svr_render3d::model::WorldMesh;
 use svr_render3d_gl::{Frame as GlFrame, StageRenderer};
 
@@ -51,7 +54,7 @@ const TILTS: [u16; 6] = [0x36, 0x37, 0x40, 0x41, 0x4f, 0x5f];
 
 /// Where an item is drawn: its position, turned to face the way it faces when its model turns,
 /// and for [`TILTS`] tipped to point along its velocity.
-pub(super) fn place(it: &ItemState, turns: bool) -> Mat4 {
+fn place(it: &ItemState, turns: bool) -> Mat4 {
     let mut at = Mat4::from_translation(Vec3::new(it.x, it.y, 0.0));
     let f = it.facing.signum();
     let [vx, vy] = it.vel;
@@ -66,15 +69,76 @@ pub(super) fn place(it: &ItemState, turns: bool) -> Mat4 {
     }
 }
 
+/// Where items are: the ones in a fighter's hand move with it ([`held`]), the others are where
+/// the replay says.
+pub(super) struct Places<'a> {
+    lib: &'a ItemLibrary,
+    /// By the port that can own items.
+    holders: Vec<(u8, Joints<'a>)>,
+    models: Vec<(usize, u8)>,
+}
+
+impl<'a> Places<'a> {
+    pub fn new(lib: &'a ItemLibrary, fighters: &'a [Fighter], game: &'a GameFrames) -> Places<'a> {
+        let holders = fighters
+            .iter()
+            .filter_map(|f| {
+                let track = game.players.get(f.track)?;
+                (!track.follower).then(|| (track.port, Joints::new(f, track, game.first)))
+            })
+            .collect();
+        Places {
+            lib,
+            holders,
+            models: fighters.iter().map(|f| (f.track, f.character)).collect(),
+        }
+    }
+
+    /// The model of items of type `kind`.
+    pub fn model(&self, kind: u16) -> Option<&'a ItemModel> {
+        self.lib.models.get(&kind)
+    }
+
+    /// The hand `it` is in on `frame`, and how big it is there.
+    fn hand(&self, it: &ItemState, frame: Frame) -> Option<(Mat4, f32)> {
+        let h = held::held(it.kind, it.state)?;
+        let (_, j) = self
+            .holders
+            .iter()
+            .find(|(port, j)| Some(*port) == it.owner && j.is_shown(&self.models, frame))?;
+        let joint = j.fighter.assets.grip_joint(h.grip);
+        Some((j.joint(frame, joint)?, h.scale))
+    }
+
+    /// Where `it` is on `frame`, for its model's root.
+    pub fn of(&self, it: &ItemState, frame: Frame) -> Mat4 {
+        let model = self.lib.models.get(&it.kind);
+        if let Some((hand, scale)) = self.hand(it, frame) {
+            return match model {
+                Some(m) => held::place(m, it.state, it.state_age as f32, hand, scale),
+                None => Some(hand),
+            }
+            .unwrap_or_else(|| Mat4::from_translation(hand.w_axis.truncate()));
+        }
+        place(it, model.is_some_and(|m| m.article.turns))
+    }
+}
+
 /// The meshes of every drawn item on `frame`, by item type, in the replay's order (an
 /// afterimage's second copy right after it).
-pub fn pose(lib: &ItemLibrary, game: &GameFrames, frame: Frame) -> Vec<(u16, Vec<WorldMesh>)> {
+pub fn pose(
+    lib: &ItemLibrary,
+    fighters: &[Fighter],
+    game: &GameFrames,
+    frame: Frame,
+) -> Vec<(u16, Vec<WorldMesh>)> {
+    let places = Places::new(lib, fighters, game);
     let mut out = Vec::new();
     for it in game.items(frame) {
         let Some(m) = lib.models.get(&it.kind) else {
             continue;
         };
-        let posed = m.pose(it.state, it.state_age as f32, place(it, m.article.turns));
+        let posed = m.pose(it.state, it.state_age as f32, places.of(it, frame));
         out.push((it.kind, posed.meshes));
         if let Some(back) = afterimage_copy(game, it, frame) {
             let posed = m.pose(it.state, it.state_age as f32, place(&back, m.article.turns));
@@ -267,7 +331,7 @@ mod tests {
         let g = game("broken-truncated.slp");
         let lib = load(Path::new(&iso), &kinds(&g));
         assert!(lib.models.contains_key(&0x37));
-        let posed: usize = (g.first..=g.last).map(|f| pose(&lib, &g, f).len()).sum();
+        let posed: usize = (g.first..=g.last).map(|f| pose(&lib, &[], &g, f).len()).sum();
         assert!(posed >= 52, "{posed}");
     }
 }

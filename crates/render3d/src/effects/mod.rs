@@ -26,7 +26,7 @@ use crate::hsd::aobj::{AObj, MatAnim, load_anim_joint, load_mat_anim_joint};
 use crate::hsd::archive::{Archive, HsdError, Result};
 use crate::hsd::scene::{JointTree, PeDesc, jflag, load_joint};
 use crate::iso::GameFiles;
-use crate::material::{TexTable, animate, tex_table, visibility};
+use crate::material::{TexTable, animate, hidden_joints, tex_table, visibility};
 use crate::model::{PreparedModel, Textures, WorldMesh};
 use crate::pose::pose;
 use glam::Mat4;
@@ -433,18 +433,7 @@ fn joint_values(tree: &JointTree, anims: &[Option<AObj>], t: f32) -> (Vec<Srt>, 
         }
         (node[j], branch[j]) = visibility(a, at);
     }
-    // what the nearest branch track at or above each joint says (joints are in preorder)
-    let mut inherited: Vec<Option<bool>> = vec![None; n];
-    let mut hidden = vec![false; n];
-    for (j, jo) in tree.joints.iter().enumerate() {
-        let from_parent = jo.parent.and_then(|p| inherited.get(p).copied().flatten());
-        inherited[j] = branch[j].or(from_parent);
-        hidden[j] = match (node[j], inherited[j]) {
-            (Some(shown), _) => !shown,
-            (None, Some(shown)) => !shown,
-            (None, None) => jo.flags & jflag::HIDDEN != 0,
-        };
-    }
+    let hidden = hidden_joints(tree, &node, &branch);
     (srt, hidden)
 }
 
