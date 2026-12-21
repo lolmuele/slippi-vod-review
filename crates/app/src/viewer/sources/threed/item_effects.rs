@@ -2,7 +2,7 @@
 //! `svr_render3d::effects::items`) and where their hitboxes land on a fighter.
 
 use super::super::twod::frames::{GameFrames, ItemState};
-use super::effects::{EffectLibrary, Length, Run, Shown, Target, particles, show_model};
+use super::effects::{Clock, EffectLibrary, Length, Run, Shown, Target, particles, show_model};
 use super::items::place;
 use glam::{Mat3, Mat4, Vec3};
 use std::collections::BTreeMap;
@@ -12,7 +12,7 @@ use svr_render3d::effects::dispatch::Thing;
 use svr_render3d::effects::hits;
 use svr_render3d::effects::items::{self, Hold, ITEMS, ItemEffect, Now, SHELL_LIFE, What, When};
 use svr_render3d::item::ItemLibrary;
-use svr_render3d::particles::place::scale_of;
+use svr_render3d::particles::place::{scale_of, started_by_model};
 use svr_render3d::particles::{Put, Rng, Space};
 use svr_render3d::script::Hitbox;
 
@@ -76,7 +76,10 @@ pub fn show(lib: &EffectLibrary, models: &ItemLibrary, game: &GameFrames, frame:
     let mut tracks: BTreeMap<(u16, u32), Track> = BTreeMap::new();
     let from = (frame - ITEM_LOOKBACK).max(game.first);
     for f in from..=frame {
-        for it in items_on(game, f).iter().filter(|it| items::has(it.kind)) {
+        for it in items_on(game, f)
+            .iter()
+            .filter(|it| items::has(it.kind) || starts_particles(models, it))
+        {
             let t = tracks
                 .entry((it.kind, it.spawn_id))
                 .or_insert(Track { frames: Vec::new() });
@@ -90,6 +93,7 @@ pub fn show(lib: &EffectLibrary, models: &ItemLibrary, game: &GameFrames, frame:
         if last < frame - LEFT_OVER {
             continue;
         }
+        animated(lib, models, track, frame, u64::from(*spawn) << 40, out);
         for (ei, e) in ITEMS.iter().enumerate().filter(|(_, e)| e.kinds.contains(kind)) {
             for f0 in first..=(last + 1).min(frame) {
                 // an item already there when the search starts wasn't made then
@@ -103,6 +107,55 @@ pub fn show(lib: &EffectLibrary, models: &ItemLibrary, game: &GameFrames, frame:
                 let seed = u64::from(*spawn) << 40 ^ (f0 as u64) << 16 ^ (ei as u64) << 8 ^ 0x4954;
                 one(lib, models, track, e, f0, frame, seed, out);
             }
+        }
+    }
+}
+
+/// Whether the animation of `it`'s state starts particles.
+fn starts_particles(lib: &ItemLibrary, it: &ItemState) -> bool {
+    let m = lib.models.get(&it.kind);
+    let state = m.and_then(|m| m.article.states.get(usize::from(it.state)));
+    state.is_some_and(|s| !s.emits(0).is_empty())
+}
+
+/// The particles the animations of the item `track` started on its joints, as they show on
+/// `frame`.
+fn animated(
+    lib: &EffectLibrary,
+    models: &ItemLibrary,
+    track: &Track,
+    frame: Frame,
+    seed: u64,
+    out: &mut Shown,
+) {
+    let Some(&(_, any)) = track.frames.first() else {
+        return;
+    };
+    let Some(m) = models.models.get(&any.kind) else {
+        return;
+    };
+    let gone = track.frames.last().map_or(frame, |(l, _)| l + 1);
+    for &(f0, it) in &track.frames {
+        let Some(state) = m.article.states.get(usize::from(it.state)) else {
+            continue;
+        };
+        for e in state
+            .emits(it.state_age)
+            .into_iter()
+            .filter(|e| e.at == it.state_age)
+        {
+            let on = |j: usize| move |t: i32| Some(joint_of(models, track.latest(f0 + t)?, j));
+            let joint = on(e.joint);
+            let (Some(at), Some(root)) = (joint(0), on(0)(0)) else {
+                continue;
+            };
+            let run = Run {
+                joint: Some(&joint),
+                stop: (gone <= frame).then_some(gone - f0),
+                ..Run::of(e.id, started_by_model(e.id, at, root, false))
+            };
+            let seed = seed ^ (f0 as u64) << 16 ^ (e.joint as u64) << 8 ^ 0x414e;
+            particles(lib, &run, seed, frame - f0, &mut out.particles);
         }
     }
 }
@@ -169,7 +222,16 @@ fn one(
         Thing::Model { file, index } => {
             let Some(key) = lib.key(file, index) else { return };
             let placed = |_: i32| Some(Mat4::from_translation(start) * Mat4::from_mat3(turn));
-            show_model(lib, key, &placed, age, 0, Length::Animation(None), seed, out);
+            show_model(
+                lib,
+                key,
+                &placed,
+                Clock::running(age),
+                0,
+                Length::Animation(None),
+                seed,
+                out,
+            );
         }
         Thing::Generator(id) => {
             let own = Space::at(start).turned(turn);
@@ -204,7 +266,16 @@ pub fn shell(lib: &EffectLibrary, at: Vec3, age: i32, seed: u64, out: &mut Shown
         let Some(key) = lib.key(0, p.model) else { continue };
         let placed = |t: i32| Some(Mat4::from_translation(at + p.flown(t)) * Mat4::from_mat3(p.turn));
         let length = Length::Animation(Some(SHELL_LIFE));
-        show_model(lib, key, &placed, age, 0, length, seed ^ i as u64, out);
+        show_model(
+            lib,
+            key,
+            &placed,
+            Clock::running(age),
+            0,
+            length,
+            seed ^ i as u64,
+            out,
+        );
     }
 }
 

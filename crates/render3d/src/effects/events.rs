@@ -5,6 +5,7 @@
 //! flags. Which effect model a moment shows was found by watching the game in Dolphin next to
 //! the effect file's models (see plan.md's decision log, 6.6 effects).
 
+use crate::hsd::archive::{Archive, Result};
 use crate::script::{Event, Script};
 use glam::{Mat4, Vec3};
 
@@ -71,6 +72,54 @@ impl DeathKind {
             DeathKind::Star | DeathKind::Screen => return None,
         };
         Some(Mat4::from_translation(Vec3::new(x, y, 0.0)) * Mat4::from_rotation_z(turn))
+    }
+}
+
+/// How a star KO flies into the background (`ftCo_DeadUpStar_Anim`, numbers from `PlCo.dat`'s
+/// common fighter data).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct StarKo {
+    /// Frames before it goes.
+    pub wait: i32,
+    /// Frames it flies.
+    pub flight: i32,
+    /// How deep it ends up (world z).
+    pub depth: f32,
+}
+
+/// Where the star KO's numbers are in the common fighter data.
+const STAR_KO_AT: u32 = 0x504;
+/// The twinkle a star KO ends with (`efAsync_Spawn` 0x42D).
+pub const STAR_KO_TWINKLE: u32 = 0x121;
+
+impl StarKo {
+    /// Read from `PlCo.dat`'s `ftLoadCommonData` (its first pointer is the common data).
+    pub fn parse(a: &Archive) -> Result<Option<StarKo>> {
+        let Some(root) = a.public("ftLoadCommonData") else {
+            return Ok(None);
+        };
+        let Some(data) = a.ptr(root)? else {
+            return Ok(None);
+        };
+        let at = data.saturating_add(STAR_KO_AT);
+        let s = StarKo {
+            wait: a.i32(at)?,
+            flight: a.i32(at + 4)?,
+            depth: a.f32(at + 12)?,
+        };
+        let sane = (0..600).contains(&s.wait) && (1..600).contains(&s.flight) && s.depth.is_finite();
+        Ok(sane.then_some(s))
+    }
+
+    /// How deep the fighter is `age` frames after its death state began, `None` once it is gone.
+    pub fn depth_on(&self, age: i32) -> Option<f32> {
+        let flown = age - self.wait + 1;
+        (flown <= self.flight).then(|| self.depth * flown.max(0) as f32 / self.flight as f32)
+    }
+
+    /// The frame (since the death state began) it is gone on, leaving a twinkle.
+    pub fn gone(&self) -> i32 {
+        self.wait + self.flight
     }
 }
 
@@ -189,6 +238,20 @@ pub fn hit_point(victim: Vec3, attackers: impl IntoIterator<Item = Vec3>, reach:
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_star_ko_flies_away_and_is_gone() {
+        let k = StarKo {
+            wait: 1,
+            flight: 100,
+            depth: -300.0,
+        };
+        assert_eq!(k.depth_on(0), Some(0.0));
+        assert_eq!(k.depth_on(1), Some(-3.0));
+        assert_eq!(k.depth_on(100), Some(-300.0));
+        assert_eq!(k.depth_on(101), None);
+        assert_eq!(k.gone(), 101);
+    }
 
     #[test]
     fn damage_is_a_rise_in_percent() {

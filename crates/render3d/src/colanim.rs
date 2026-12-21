@@ -46,8 +46,15 @@ pub mod id {
     pub const BODY_INVINCIBLE: u8 = 3;
     /// A hit without an element of its own.
     pub const HIT: u8 = 4;
-    /// The invincibility pulse (after a respawn, a ledge grab, a wall tech, ...).
+    /// The pulse while a timer makes a fighter invincible or intangible (after a respawn, a
+    /// ledge grab, a wall tech, ...).
     pub const INVINCIBLE: u8 = 9;
+    /// Coming back on the platform.
+    pub const REBIRTH: u8 = 10;
+    /// Appearing at the start of a game.
+    pub const ENTRY: u8 = 117;
+    /// A tech's flash.
+    pub const TECH: u8 = 120;
     /// The first of each element's four (by the hit's strength, [`super::HitLevels`]).
     pub const FIRE: u8 = 11;
     pub const ELECTRIC: u8 = 15;
@@ -63,6 +70,27 @@ pub mod id {
 pub fn body_on_entry(state: u16) -> Option<u8> {
     const SHIELD_BREAK_FLY: u16 = 205;
     (state == SHIELD_BREAK_FLY).then_some(2)
+}
+
+/// Action states that set the intangibility timer when entered, also while one runs: hanging on
+/// the ledge, bouncing off a wall or ceiling, a tech on a wall.
+pub const TIMED: [u16; 7] = [202, 203, 247, 248, 249, 250, 253];
+
+/// Action states the collision phase starts at age 0 (others it starts show age 1): the techs,
+/// bouncing off a wall or ceiling. Their first colour step comes with the next frame.
+pub const FROM_COLLISION: [u16; 10] = [199, 200, 201, 202, 203, 204, 247, 248, 249, 250];
+
+/// The colour animation the common actions' code starts when it enters `state` from `before`:
+/// coming back, appearing, the techs in place, on a wall and on a ceiling (not the rolling
+/// ones, nor the wall jump out of a wall tech).
+pub fn on_entry(state: u16, before: Option<u16>) -> Option<u8> {
+    match state {
+        12 => Some(id::REBIRTH),
+        323 => Some(id::ENTRY),
+        203 if before == Some(202) => None,
+        199 | 202 | 203 | 204 => Some(id::TECH),
+        _ => None,
+    }
 }
 
 /// One table entry.
@@ -779,6 +807,16 @@ mod tests {
             id::NONE,
             "a new action state ends the second slot's"
         );
+    }
+
+    #[test]
+    fn techs_flash_but_rolling_ones_do_not() {
+        assert_eq!(on_entry(202, Some(90)), Some(id::TECH));
+        assert_eq!(on_entry(203, Some(29)), Some(id::TECH));
+        assert_eq!(on_entry(203, Some(202)), None);
+        assert_eq!(on_entry(199, Some(38)), Some(id::TECH));
+        assert_eq!(on_entry(200, Some(38)), None);
+        assert_eq!(on_entry(14, None), None);
     }
 
     #[test]

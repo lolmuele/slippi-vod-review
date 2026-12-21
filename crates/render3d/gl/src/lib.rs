@@ -21,6 +21,7 @@ pub use particles::ParticleRenderer;
 use glam::{Mat3, Mat4, Vec3, Vec4};
 use glow::HasContext;
 use std::collections::HashMap;
+use svr_render3d::billboard::Billboard;
 use svr_render3d::gx::texture::Rgba;
 use svr_render3d::material::{Lighting, MAX_LIGHTS};
 use svr_render3d::model::{Cull, MAX_TEX, Material, WorldMesh, rmode, tflag};
@@ -42,6 +43,7 @@ struct GpuMesh {
     points: bool,
     cull: Cull,
     material: Material,
+    billboard: Option<Billboard>,
     /// Which [`StageRenderer::set_lighting`] group lights it.
     group: usize,
     visible: bool,
@@ -74,6 +76,7 @@ macro_rules! uniforms {
 
 uniforms!(
     u_view_proj,
+    u_model,
     u_point_size,
     u_eye,
     u_view_rot,
@@ -192,12 +195,13 @@ impl StageRenderer {
     /// Replace the vertices of the meshes with new ones in the same order as given to
     /// [`StageRenderer::new`] (the same model in another pose). A mesh whose vertex count changed
     /// keeps its old vertices. (Materials: [`StageRenderer::update_materials`].)
-    pub fn update_vertices(&self, gl: &glow::Context, meshes: &[WorldMesh]) {
-        for g in &self.meshes {
+    pub fn update_vertices(&mut self, gl: &glow::Context, meshes: &[WorldMesh]) {
+        for g in &mut self.meshes {
             let Some(m) = meshes.get(g.source) else { continue };
             if m.pos.len() != g.vertices * 3 {
                 continue;
             }
+            g.billboard = m.billboard;
             let bytes: Vec<u8> = interleave(m).iter().flat_map(|f| f.to_ne_bytes()).collect();
             // SAFETY: `g.vbo` was made on `gl` by `new` with exactly this many bytes (same vertex
             // count, same layout), so the write stays inside it.
@@ -280,7 +284,8 @@ impl StageRenderer {
             eye - Vec3::Z
         };
         let forward = (far - eye).normalize_or(-Vec3::Z);
-        let view_rot = Mat3::from_mat4(svr_render3d::camera::look_at(eye, eye + forward, Vec3::Y));
+        let view = svr_render3d::camera::look_at(eye, eye + forward, Vec3::Y);
+        let view_rot = Mat3::from_mat4(view);
         let default_lighting = {
             let mut l = Lighting::default();
             if let Some(first) = l.lights.first_mut() {
@@ -346,6 +351,8 @@ impl StageRenderer {
                             .unwrap_or(&default_lighting);
                         self.set_lights(gl, l);
                     }
+                    let model = m.billboard.map_or(Mat4::IDENTITY, |b| b.turned(view));
+                    gl.uniform_matrix_4_f32_slice(u.u_model.as_ref(), false, &model.to_cols_array());
                     self.draw(gl, m);
                 }
             }
@@ -695,6 +702,7 @@ fn upload(gl: &glow::Context, m: &WorldMesh) -> Result<Option<GpuMesh>, String> 
             points: m.points,
             cull: m.cull,
             material: m.material,
+            billboard: m.billboard,
             group: 0,
             visible: true,
         }))
@@ -761,6 +769,7 @@ mod tests {
             points: false,
             cull: Cull::None,
             material: Material::plain(),
+            billboard: None,
         };
         let v = interleave(&m);
         assert_eq!(v.len(), 2 * STRIDE);

@@ -18,8 +18,11 @@ pub mod jflag {
     pub const CLASSICAL_SCALE: u32 = 1 << 3;
     pub const HIDDEN: u32 = 1 << 4;
     pub const PTCL: u32 = 1 << 5;
-    pub const BILLBOARD_MASK: u32 = 0xf << 9;
+    /// How the joint's own meshes face the camera (see [`crate::billboard`]): 3 bits.
+    pub const BILLBOARD_MASK: u32 = 0x7 << 9;
     pub const INSTANCE: u32 = 1 << 12;
+    /// A billboard faces the camera's place, not its plane.
+    pub const PBILLBOARD: u32 = 1 << 13;
     pub const SPLINE: u32 = 1 << 14;
     pub const USE_QUATERNION: u32 = 1 << 17;
 }

@@ -10,6 +10,7 @@ use glam::{Mat4, Vec3};
 use svr_core::Frame;
 use svr_render3d::actions::stand_in;
 use svr_render3d::colanim;
+use svr_render3d::effects::events::StarKo;
 use svr_render3d::fighter::{FighterAssets, NANA, character_code};
 use svr_render3d::iso::GameFiles;
 use svr_render3d::material::Lighting;
@@ -181,6 +182,9 @@ fn thrower<'a>(
         .map(|(_, _, f)| f)
 }
 
+/// `DeadUpStar`, `DeadUpStarIce`.
+const STAR_KO: [u16; 2] = [4, 5];
+
 /// Pose every fighter for frame index `i` (frame `frame`) of `game`.
 /// `colors`: the fighters' colour animations (as `fighters`, see [`super::colors`]); `table`
 /// their table, for the team shades.
@@ -191,6 +195,7 @@ pub fn pose(
     frame: Frame,
     colors: &[Colors],
     table: Option<&colanim::Table>,
+    star: Option<StarKo>,
 ) -> Vec<Look> {
     let (bubble, disc) = (sphere(12, 20), platform(24));
     let models: Vec<(usize, u8)> = fighters.iter().map(|f| (f.track, f.character)).collect();
@@ -223,7 +228,24 @@ pub fn pose(
                 }
             }
             let st = track.map_or_else(Status::default, |t| status(s, frame, t, i));
-            let place = Mat4::from_translation(Vec3::new(s.x + st.shake(), s.y, 0.0))
+            // a star KO flies into the background
+            let depth = match star.filter(|_| STAR_KO.contains(&s.state)) {
+                Some(star) => {
+                    let since = (0..i)
+                        .rev()
+                        .take_while(|&j| {
+                            let at = track.and_then(|t| t.at(j));
+                            at.is_some_and(|p| STAR_KO.contains(&p.state))
+                        })
+                        .count();
+                    match star.depth_on(since as i32) {
+                        Some(z) => z,
+                        None => return Look::default(),
+                    }
+                }
+                None => 0.0,
+            };
+            let place = Mat4::from_translation(Vec3::new(s.x + st.shake(), s.y, depth))
                 * Mat4::from_rotation_y(s.facing * std::f32::consts::FRAC_PI_2);
             // a throw's victim plays the thrower's animation for it (`svr_render3d::thrown`)
             let posed = thrower(fighters, &models, game, i, k)
@@ -310,16 +332,16 @@ impl FighterGpu {
                 shield: look.shield.is_some(),
                 on_platform: look.platform.is_some(),
             };
-            let update = |r: Option<&StageRenderer>, m: Option<WorldMesh>| {
+            let update = |r: Option<&mut StageRenderer>, m: Option<WorldMesh>| {
                 if let (Some(r), Some(m)) = (r, m) {
                     r.update_vertices(gl, std::slice::from_ref(&m));
                 }
             };
-            if let (Some(r), Some(m)) = (self.bodies.get(k), &look.body) {
+            if let (Some(r), Some(m)) = (self.bodies.get_mut(k), &look.body) {
                 r.update_vertices(gl, m);
             }
-            update(self.shields.get(k), look.shield);
-            update(self.platforms.get(k), look.platform);
+            update(self.shields.get_mut(k), look.shield);
+            update(self.platforms.get_mut(k), look.platform);
         }
         for (k, now) in self.now.iter().enumerate() {
             if let (true, Some(r)) = (now.on_platform, self.platforms.get(k)) {

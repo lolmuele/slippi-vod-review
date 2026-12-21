@@ -269,11 +269,20 @@ fn read_model(a: &Archive, at: u32, index: usize) -> Result<Option<EffectModel>>
         return Ok(None);
     };
     let frames = a.f32(at)?;
-    let tree = load_joint(a, root)?;
-    let anims = match a.ptr(at + 8)? {
+    let mut tree = load_joint(a, root)?;
+    let mut anims = match a.ptr(at + 8)? {
         Some(o) => load_anim_joint(a, o).unwrap_or_default(),
         None => Vec::new(),
     };
+    // The game puts the root where the effect goes in place of the offset it is stored with, and
+    // holds it there against its animation (`efLib_Create_Attach`).
+    if let Some(j) = tree.joints.first_mut() {
+        j.trans = [0.0; 3];
+    }
+    if let Some(Some(a)) = anims.first_mut() {
+        a.tracks
+            .retain(|t| !(track::TRA_X..=track::TRA_Z).contains(&t.kind));
+    }
     let mat_anims = match a.ptr(at + 0x0c)? {
         Some(o) => load_mat_anim_joint(a, o).unwrap_or_default(),
         None => Vec::new(),
@@ -375,7 +384,7 @@ impl PreparedEffect {
         let mut out = PosedEffect::default();
         for (i, mut m) in self
             .prepared
-            .pose(&self.model.tree, &world)
+            .pose_with(&self.model.tree, &srt, &world)
             .into_iter()
             .enumerate()
         {

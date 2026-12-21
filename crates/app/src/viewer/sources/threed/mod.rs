@@ -193,7 +193,7 @@ impl ThreeDSource {
                 let scene = load(&path, stage, &cast).map(|mut s| {
                     s.items = items::load(&path, &kinds);
                     let codes: Vec<&str> = s.fighters.iter().map(|f| f.assets.code.as_str()).collect();
-                    s.effects = effects::load(&path, &codes, &kinds);
+                    s.effects = effects::load(&path, &codes, &kinds, &s.items);
                     s
                 });
                 let _ = tx.send(scene);
@@ -304,7 +304,15 @@ impl ThreeDSource {
         if self.shown != Some(frame) {
             self.shown = Some(frame);
             let table = scene.effects.colors.as_ref();
-            let mut posed = fighters::pose(&scene.fighters, game, i, frame, &colors, table);
+            let mut posed = fighters::pose(
+                &scene.fighters,
+                game,
+                i,
+                frame,
+                &colors,
+                table,
+                scene.effects.star,
+            );
             // the game's shield models come with the effects; our bubble only without them
             if scene.effects.draws_shields() {
                 posed.iter_mut().for_each(|l| l.shield = None);
@@ -576,7 +584,7 @@ mod tests {
         let cast: Cast = fighters::cast(&l.game);
         let mut s = load(Path::new(&iso), l.game.stage, &cast).unwrap();
         let codes: Vec<&str> = s.fighters.iter().map(|f| f.assets.code.as_str()).collect();
-        s.effects = effects::load(Path::new(&iso), &codes, &[]);
+        s.effects = effects::load(Path::new(&iso), &codes, &[], &s.items);
         let table = s.effects.colors.as_ref();
         assert!(table.is_some());
         let at = |frame: Frame, track: usize| {

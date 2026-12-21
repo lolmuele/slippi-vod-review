@@ -265,12 +265,12 @@ impl eframe::App for App {
                         frame.clear = None;
                         frame.clear_depth = false;
                     }
-                    let Ok(fs) = fighters.lock() else { return };
+                    let Ok(mut fs) = fighters.lock() else { return };
                     let mut new = pending
                         .lock()
                         .map(|mut p| std::mem::take(&mut *p))
                         .unwrap_or_default();
-                    for (i, r) in fs.iter().enumerate() {
+                    for (i, r) in fs.iter_mut().enumerate() {
                         match new.get_mut(i).and_then(Option::take) {
                             // not in the game on this frame
                             Some(m) if m.is_empty() => continue,

@@ -11,6 +11,7 @@
 pub mod accessory;
 pub mod actions;
 pub mod anim;
+pub mod billboard;
 pub mod camera;
 pub mod colanim;
 pub mod costume;

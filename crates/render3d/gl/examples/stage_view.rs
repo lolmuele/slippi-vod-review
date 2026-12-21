@@ -191,8 +191,8 @@ impl eframe::App for App {
                 let renderer = self.renderer.clone();
                 let pending = self.pending.clone();
                 let cb = egui_glow::CallbackFn::new(move |_info, painter| {
-                    if let Ok(r) = renderer.lock()
-                        && let Some(r) = r.as_ref()
+                    if let Ok(mut r) = renderer.lock()
+                        && let Some(r) = r.as_mut()
                     {
                         if let Some(m) = pending.lock().ok().and_then(|mut p| p.take()) {
                             r.update_vertices(painter.gl(), &m);

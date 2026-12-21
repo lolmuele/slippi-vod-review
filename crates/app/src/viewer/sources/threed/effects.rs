@@ -21,8 +21,8 @@ use std::sync::{Arc, Mutex};
 use svr_core::Frame;
 use svr_render3d::effects::dispatch::{self, Anchor, Facing, Size, Thing};
 use svr_render3d::effects::events::{
-    DEATH_BLAST_MODEL, FighterFrame, StateFrame, damage_frames, hit_point, last_death, script_events,
-    state_left,
+    DEATH_BLAST_MODEL, DeathKind, FighterFrame, STAR_KO_TWINKLE, StarKo, StateFrame, damage_frames,
+    hit_point, last_death, script_events, state_left,
 };
 use svr_render3d::effects::hits::{self, Landed, SparkLimits};
 use svr_render3d::effects::items as item_list;
@@ -63,6 +63,10 @@ pub struct EffectLibrary {
     pub images: Vec<svr_render3d::gx::texture::Rgba>,
     /// How often launched fighters leave smoke (`None`: `PlCo.dat` didn't read).
     smoke: Option<SmokeTimes>,
+    /// How star KOs fly (`None`: `PlCo.dat` didn't read).
+    pub star: Option<StarKo>,
+    /// What the ice fighters freeze in is sized by (`None`: `PlCo.dat` didn't read).
+    ice: Option<f32>,
     /// The hit sparks' limits (`None`: `PlCo.dat` didn't read).
     sparks: Option<SparkLimits>,
     /// The fighters' colour animations (`None`: `PlCo.dat` didn't read).
@@ -101,9 +105,9 @@ pub fn model_key(file: usize, model: usize) -> usize {
 }
 
 /// Read the effect files from the disc at `iso` (runs on the loader thread): `EfCoData.dat`, the
-/// fighters' (`codes`) own, those their action effects need and those the items (`kinds`) do.
+/// fighters' (`codes`) own, those their action effects need and those the items (`items`, their `kinds`) do.
 /// What can't be read is logged and left out.
-pub fn load(iso: &Path, codes: &[&str], kinds: &[u16]) -> EffectLibrary {
+pub fn load(iso: &Path, codes: &[&str], kinds: &[u16], items: &ItemLibrary) -> EffectLibrary {
     let mut lib = EffectLibrary::default();
     let mut files = match GameFiles::open_iso(iso) {
         Ok(f) => f,
@@ -121,6 +125,7 @@ pub fn load(iso: &Path, codes: &[&str], kinds: &[u16]) -> EffectLibrary {
         .filter_map(dispatch::file_name);
     let thrown = item_list::files_for(kinds.iter().copied())
         .into_iter()
+        .chain(items.particle_files())
         .filter_map(dispatch::file_name);
     for name in own.chain(moved).chain(thrown) {
         if !names.contains(&name) {
@@ -130,6 +135,8 @@ pub fn load(iso: &Path, codes: &[&str], kinds: &[u16]) -> EffectLibrary {
     match files.read("PlCo.dat").map(|b| Archive::parse(&b)) {
         Ok(Ok(a)) => {
             lib.smoke = SmokeTimes::parse(&a).ok().flatten();
+            lib.ice = moves::ice_size(&a);
+            lib.star = StarKo::parse(&a).ok().flatten();
             lib.sparks = SparkLimits::parse(&a).ok().flatten();
             lib.shield = shield::Look::parse(&a).ok().flatten();
             lib.colors = match svr_render3d::colanim::Table::parse(a) {
@@ -385,7 +392,7 @@ fn script_effects(
                             lib,
                             key,
                             &placed,
-                            age,
+                            Clock::running(age),
                             0,
                             Length::Animation(sp.lifetime.map(i32::from)),
                             seed,
@@ -444,7 +451,44 @@ pub(super) enum Length {
 /// frame (`efLib_Update`).
 const MODEL_FIRST_FRAME: i32 = 1;
 
-/// Effect model `key` started `age` frames ago, placed `t` frames after it started by
+/// The two clocks of an effect whose model stands still while its fighter is in hitlag
+/// (`efLib_PauseAll`): the model's age, and the frames gone by, which its particles count (nothing
+/// stops those).
+#[derive(Clone, Copy)]
+pub(super) struct Clock<'a> {
+    /// The frame, counted from its start, each age was reached on (empty: it never stood still).
+    reached: &'a [i32],
+    /// The frames gone by now.
+    now: i32,
+}
+
+impl Clock<'_> {
+    /// Of an effect that never stands still, `now` frames after it started.
+    pub(super) fn running(now: i32) -> Clock<'static> {
+        Clock { reached: &[], now }
+    }
+
+    /// The model's age `t` frames after the start.
+    fn age(&self, t: i32) -> i32 {
+        if self.reached.is_empty() {
+            return t;
+        }
+        self.reached.partition_point(|&r| r <= t).saturating_sub(1) as i32
+    }
+
+    /// The frames gone by when the model reached `age` (one it hasn't reached: as if it ran on).
+    fn frames(&self, age: i32) -> i32 {
+        let Some(&last) = self.reached.last() else {
+            return age;
+        };
+        let known = usize::try_from(age).ok().and_then(|a| self.reached.get(a));
+        known
+            .copied()
+            .unwrap_or(last.max(self.now) + age + 1 - self.reached.len() as i32)
+    }
+}
+
+/// Effect model `key` started `clock.now` frames ago, placed `t` frames after it started by
 /// `placed`, shown for `length`, with the particles its animation starts on its joints. Its
 /// animation is `ahead` frames further along than other effects'.
 #[allow(clippy::too_many_arguments)]
@@ -452,7 +496,7 @@ pub(super) fn show_model(
     lib: &EffectLibrary,
     key: usize,
     placed: &dyn Fn(i32) -> Option<Mat4>,
-    age: i32,
+    clock: Clock<'_>,
     ahead: i32,
     length: Length,
     seed: u64,
@@ -468,12 +512,13 @@ pub(super) fn show_model(
     };
     let life = life.into_iter().chain(ended).min();
     let ahead = ahead + MODEL_FIRST_FRAME;
+    let age = clock.age(clock.now);
     if life.is_none_or(|l| age < l)
         && let Some(pl) = placed(age)
     {
         out.models.push((key, model.pose((age + ahead) as f32, pl)));
     }
-    model_particles(lib, model, placed, age, ahead, life, ended, seed, out);
+    model_particles(lib, model, placed, clock, ahead, life, ended, seed, out);
 }
 
 /// The particles effect model `model`'s animation starts on its joints: `ahead` frames into it
@@ -484,22 +529,23 @@ fn model_particles(
     lib: &EffectLibrary,
     model: &PreparedEffect,
     placed: &dyn Fn(i32) -> Option<Mat4>,
-    age: i32,
+    clock: Clock<'_>,
     ahead: i32,
     life: Option<i32>,
     ended: Option<i32>,
     seed: u64,
     out: &mut Shown,
 ) {
+    let age = clock.age(clock.now);
     for (j, (at, emit)) in model.model.emitted((age + ahead) as f32).into_iter().enumerate() {
         // the frame its key is reached on
         let reached = (at.ceil() as i32 - ahead).max(0);
         if life.is_some_and(|l| reached >= l) {
             continue;
         }
-        let start = reached + i32::from(emit.still);
+        let start = clock.frames(reached) + i32::from(emit.still);
         let on_joint = |t: i32| {
-            let n = start + t;
+            let n = clock.age(start + t);
             let n = life.map_or(n, |l| n.min(l - 1)).max(0);
             let root = placed(n)?;
             let joints = model.joints((n + ahead) as f32, root);
@@ -511,10 +557,16 @@ fn model_particles(
         let follow = |t: i32| on_joint(t).map(|(m, _)| m);
         let run = Run {
             joint: Some(&follow),
-            stop: ended.map(|e| e - start),
+            stop: ended.map(|e| clock.frames(e) - start),
             ..Run::of(emit.id, started_by_model(emit.id, joint, root, emit.still))
         };
-        particles(lib, &run, seed ^ (j as u64) << 4, age - start, &mut out.particles);
+        particles(
+            lib,
+            &run,
+            seed ^ (j as u64) << 4,
+            clock.now - start,
+            &mut out.particles,
+        );
     }
 }
 
@@ -825,7 +877,16 @@ fn hits(
                                     * Mat4::from_scale(Vec3::splat(size)),
                             )
                         };
-                        show_model(lib, key, &placed, age, 0, Length::Animation(None), seed, out);
+                        show_model(
+                            lib,
+                            key,
+                            &placed,
+                            Clock::running(age),
+                            0,
+                            Length::Animation(None),
+                            seed,
+                            out,
+                        );
                     }
                     Thing::Generator(id) => {
                         let put = if sp.facing == Facing::None {
@@ -844,6 +905,86 @@ fn hits(
         }
     }
 }
+
+/// `ReboundStop`: two attacks met and stopped each other.
+const REBOUND_STOP: u16 = 237;
+
+/// The spark where two attacks met (`ftColl_8007699C`, effect 0x41C), between the two hitboxes.
+const CLANK_SPARK: u32 = 0x5D;
+
+/// The sparks of the attacks that met in the last [`HIT_SHOWS`] frames. The replay shows them by
+/// the state the fighters are stopped in (attacks met in the air don't stop, and aren't seen).
+fn clanks(
+    lib: &EffectLibrary,
+    items: &ItemLibrary,
+    fighters: &[Fighter],
+    game: &GameFrames,
+    frame: Frame,
+    out: &mut Shown,
+) {
+    let models: Vec<(usize, u8)> = fighters.iter().map(|f| (f.track, f.character)).collect();
+    let state = |k: usize, n: Frame| {
+        let f = fighters.get(k)?;
+        let s = game
+            .players
+            .get(f.track)?
+            .at(usize::try_from(n - game.first).ok()?)?;
+        shown(&models, k, s.character).then_some(*s)
+    };
+    for n in frame - HIT_SHOWS + 1..=frame {
+        let mut sparks: Vec<Vec3> = Vec::new();
+        for (k, f) in fighters.iter().enumerate() {
+            let (Some(b), Some(s)) = (state(k, n - 1), state(k, n)) else {
+                continue;
+            };
+            if s.state != REBOUND_STOP || b.state == REBOUND_STOP {
+                continue;
+            }
+            // its own hitboxes as they met the other's
+            let Some(script) = f.assets.script(b.state) else {
+                continue;
+            };
+            let place = Mat4::from_translation(Vec3::new(s.x, s.y, 0.0))
+                * Mat4::from_rotation_y(b.facing * FRAC_PI_2);
+            let age = b.state_age + 1.0;
+            let (joints, _, _) = f.assets.pose_joints(b.state, age, b.airborne, place);
+            let targets: Vec<Target> = hits::active(script, age)
+                .into_iter()
+                .flatten()
+                .filter_map(|h| {
+                    let m = *joints.get(f.assets.script_bone(h.bone, h.common_bone))?;
+                    let p = m.transform_point3(h.offset);
+                    Some((p, p, h.size * f.assets.scale, Mat4::IDENTITY))
+                })
+                .collect();
+            // the point is on this hitbox toward the other one: about between the two
+            let at = match touching(fighters, items, game, k, n, &targets) {
+                Some((p, ..)) => p,
+                None => match targets.first() {
+                    Some(t) => t.0,
+                    None => continue,
+                },
+            };
+            // both fighters stopped: one spark for the pair
+            if sparks.iter().all(|p| p.distance(at) > CLANK_SAME) {
+                sparks.push(at);
+            }
+        }
+        for (i, at) in sparks.into_iter().enumerate() {
+            let seed = (n as u64) << 8 ^ i as u64 ^ 0x434c_0000_0000;
+            particles(
+                lib,
+                &Run::of(CLANK_SPARK, Put::At(at)),
+                seed,
+                frame - n,
+                &mut out.particles,
+            );
+        }
+    }
+}
+
+/// Two clank sparks nearer than this are the same clank seen from both fighters (world units).
+const CLANK_SAME: f32 = 15.0;
 
 /// `GuardSetOff`: the shield pushed back by a hit.
 pub(super) const GUARD_SET_OFF: u16 = 181;
@@ -1021,7 +1162,17 @@ fn shield_model(
         };
         let seed = (f.track as u64) << 48 ^ (start as u64) << 8 ^ 0x5342;
         let (age, ahead) = (frame - start, MODEL_FIRST_FRAME);
-        model_particles(lib, model, &placed, age, ahead, None, None, seed, out);
+        model_particles(
+            lib,
+            model,
+            &placed,
+            Clock::running(age),
+            ahead,
+            None,
+            None,
+            seed,
+            out,
+        );
     }
 }
 
@@ -1135,7 +1286,10 @@ const REBOUND_SPEED: f32 = 0.3;
 
 /// Whether starting `m` needs its fighter's script's flags.
 fn needs_flags(m: &MoveEffect) -> bool {
-    matches!(m.start, Start::Toggle { .. } | Start::Raised { .. })
+    matches!(
+        m.start,
+        Start::Toggle { .. } | Start::Raised { .. } | Start::First { .. }
+    )
 }
 
 /// Where fighter `f` touched the ledge, wall or ceiling `at` on frame `n` and the surface's turn.
@@ -1225,7 +1379,7 @@ fn moves(lib: &EffectLibrary, fighters: &[Fighter], game: &GameFrames, frame: Fr
         let mut shown_now = Vec::new();
         for (mi, m) in list.into_iter().enumerate() {
             let bit = match m.start {
-                Start::Toggle { bit, .. } | Start::Raised { bit, .. } => Some(bit),
+                Start::Toggle { bit, .. } | Start::Raised { bit, .. } | Start::First { bit, .. } => Some(bit),
                 _ => None,
             };
             let now = |n: Frame| {
@@ -1255,15 +1409,22 @@ fn moves(lib: &EffectLibrary, fighters: &[Fighter], game: &GameFrames, frame: Fr
         }
         for (mi, m, f0, end) in shown_now {
             let Some(s0) = state(f0) else { continue };
-            // its frames by age: it stands still while the fighter is in hitlag
+            // its frames by age: it stands still while the fighter is in hitlag, after the frame of
+            // the hit itself (`efLib_Update`: `EF_STATE_ENTERING_PAUSE`)
             let mut by_age = vec![f0];
+            let free = |n: Frame| state(n).is_some_and(|s| s.hitlag <= 0.0);
             for n in f0 + 1..=frame {
-                if state(n).is_some_and(|s| s.hitlag <= 0.0) {
+                if free(n) || free(n - 1) && state(n).is_some() {
                     by_age.push(n);
                 }
             }
             let age = by_age.len() as i32 - 1;
             let frame_of = |t: i32| by_age[usize::try_from(t).unwrap_or(0).min(by_age.len() - 1)];
+            let reached: Vec<i32> = by_age.iter().map(|n| n - f0).collect();
+            let clock = Clock {
+                reached: &reached,
+                now: frame - f0,
+            };
             // the age it was ended at by the move's code, if it was
             let ended = end.map(|e| by_age.iter().filter(|&&n| n < e).count() as i32);
             if std::env::var_os("SVR_FX_DEBUG").is_some() {
@@ -1343,7 +1504,12 @@ fn moves(lib: &EffectLibrary, fighters: &[Fighter], game: &GameFrames, frame: Fr
                         _ => own,
                     }
                 };
-                let size = if p.fighter_scale { f.assets.scale } else { 1.0 };
+                let mut size = if p.fighter_scale { f.assets.scale } else { 1.0 };
+                if moves::ICE.contains(&m.id)
+                    && let (Some(own), Some(all)) = (f.assets.attribute(moves::ICE_SIZE), lib.ice)
+                {
+                    size *= own / all;
+                }
                 let seed = seed ^ (i as u64) << 8;
                 match p.thing {
                     Thing::Model { file, index } => {
@@ -1355,13 +1521,13 @@ fn moves(lib: &EffectLibrary, fighters: &[Fighter], game: &GameFrames, frame: Fr
                                     * Mat4::from_scale(Vec3::splat(size)),
                             )
                         };
-                        show_model(lib, key, &placed, age, p.ahead, Length::Game(ended), seed, out);
+                        show_model(lib, key, &placed, clock, p.ahead, Length::Game(ended), seed, out);
                     }
                     Thing::Generator(gid) => {
                         let Some(pos) = place(0) else { continue };
                         // on the joint as it is; turned or sized, in a space of its own
                         let plain = p.turn == Turn::None && !p.fighter_scale;
-                        let on = |t: i32| joints.joint(frame_of(t), joint?);
+                        let on = |t: i32| joints.joint(f0 + t, joint?);
                         let space = Space::at(pos).turned(turn(0)).scaled(Vec3::splat(size));
                         let put = match on(0).filter(|_| p.hold != Hold::Fixed) {
                             Some(joint) if plain => Put::Joint(joint),
@@ -1375,10 +1541,10 @@ fn moves(lib: &EffectLibrary, fighters: &[Fighter], game: &GameFrames, frame: Fr
                         };
                         let run = Run {
                             joint: Some(&on),
-                            stop: ended,
+                            stop: end.map(|e| e - f0),
                             ..Run::of(gid, put)
                         };
-                        particles(lib, &run, seed, age, &mut out.particles);
+                        particles(lib, &run, seed, clock.now, &mut out.particles);
                     }
                 }
             }
@@ -1454,6 +1620,7 @@ pub fn pose(
     let mut shown = Shown::default();
     script_effects(lib, fighters, game, frame, colors, &mut shown);
     hits(lib, items, fighters, game, frame, &mut shown);
+    clanks(lib, items, fighters, game, frame, &mut shown);
     shields(lib, items, fighters, game, frame, &mut shown);
     smoke(lib, fighters, game, frame, &mut shown);
     moves(lib, fighters, game, frame, &mut shown);
@@ -1473,6 +1640,7 @@ fn deaths(lib: &EffectLibrary, game: &GameFrames, frame: Frame, out: &mut Shown)
     let Some(blast) = lib.models.get(&DEATH_BLAST_MODEL) else {
         return;
     };
+    let star_lasts = lib.star.map_or(0, |s| s.gone() + BLAST_PARTICLES);
     let within = blast.model.frames.ceil() as i32 + BLAST_PARTICLES;
     for track in &game.players {
         let at = |f: Frame| {
@@ -1485,9 +1653,24 @@ fn deaths(lib: &EffectLibrary, game: &GameFrames, frame: Frame, out: &mut Shown)
                 y: s.y,
             })
         };
-        let Some(death) = last_death(at, frame, within) else {
+        let Some(death) = last_death(at, frame, within.max(star_lasts)) else {
             continue;
         };
+        if let (DeathKind::Star, Some(star)) = (death.kind, lib.star) {
+            // it twinkles where it was last, once it is gone
+            let gone = death.frame + star.gone();
+            if frame >= gone
+                && let Some(s) = at(gone)
+            {
+                let run = Run::of(STAR_KO_TWINKLE, Put::At(Vec3::new(s.x, s.y, star.depth)));
+                let seed = (track.port as u64) << 48 ^ (gone as u64) << 8 ^ 0x5354;
+                particles(lib, &run, seed, frame - gone, &mut out.particles);
+            }
+            continue;
+        }
+        if frame - death.frame > within {
+            continue;
+        }
         let Some(place) = death.kind.blast_place(death.x, death.y) else {
             continue;
         };
@@ -1500,7 +1683,7 @@ fn deaths(lib: &EffectLibrary, game: &GameFrames, frame: Frame, out: &mut Shown)
             lib,
             DEATH_BLAST_MODEL,
             &|_| Some(place),
-            age,
+            Clock::running(age),
             0,
             Length::Animation(None),
             seed,
@@ -1585,8 +1768,27 @@ mod tests {
     use std::path::PathBuf;
 
     #[test]
+    fn a_held_effects_particles_run_on() {
+        // started, one frame on, then held for three frames, then on again
+        let reached = [0, 1, 5];
+        let c = Clock {
+            reached: &reached,
+            now: 5,
+        };
+        assert_eq!([0, 1, 2, 4, 5].map(|t| c.age(t)), [0, 1, 1, 1, 2]);
+        assert_eq!([0, 1, 2, 3].map(|a| c.frames(a)), [0, 1, 5, 6]);
+        let running = Clock::running(9);
+        assert_eq!((running.age(7), running.frames(7)), (7, 7));
+    }
+
+    #[test]
     fn a_missing_disc_means_no_effects_not_a_panic() {
-        let lib = load(&PathBuf::from("/nonexistent/melee.iso"), &["Fx"]);
+        let lib = load(
+            &PathBuf::from("/nonexistent/melee.iso"),
+            &["Fx"],
+            &[],
+            &ItemLibrary::default(),
+        );
         assert!(lib.models.is_empty());
     }
 
@@ -1595,7 +1797,7 @@ mod tests {
         let Some(iso) = svr_render3d::iso::env_iso() else {
             return;
         };
-        let lib = load(&iso, &[]);
+        let lib = load(&iso, &[], &[], &ItemLibrary::default());
         let path =
             PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../test/fixtures/ko-fd-puff-falcon-v3.20.slp");
         let game = super::super::super::twod::load(&path)

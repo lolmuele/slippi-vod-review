@@ -23,6 +23,7 @@ fn mesh(pos: Vec<f32>, nrm: Vec<f32>, indices: Vec<u32>, cull: Cull, translucent
             render_mode: rmode::DIFFUSE | rmode::VERTEX | if translucent { rmode::XLU } else { 0 },
             ..Material::plain()
         },
+        billboard: None,
     }
 }
 

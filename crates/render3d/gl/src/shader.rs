@@ -12,6 +12,8 @@ layout(location = 3) in vec2 a_uv0;
 layout(location = 4) in vec2 a_uv1;
 uniform mat4 u_view_proj;
 uniform float u_point_size;
+// turns a mesh to the camera (identity for the others)
+uniform mat4 u_model;
 out vec3 v_pos;
 out vec3 v_nrm;
 out vec4 v_clr;
@@ -19,10 +21,11 @@ out vec2 v_uv0;
 out vec2 v_uv1;
 out float v_depth;
 void main() {
-    gl_Position = u_view_proj * vec4(a_pos, 1.0);
+    vec4 at = u_model * vec4(a_pos, 1.0);
+    gl_Position = u_view_proj * at;
     gl_PointSize = u_point_size;
-    v_pos = a_pos;
-    v_nrm = a_nrm;
+    v_pos = at.xyz;
+    v_nrm = mat3(u_model) * a_nrm;
     v_clr = a_clr;
     v_uv0 = a_uv0;
     v_uv1 = a_uv1;

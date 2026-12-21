@@ -20,6 +20,7 @@ use crate::hsd::archive::{Archive, HsdError, Result};
 use crate::hsd::scene::{JointTree, jflag, load_joint};
 use crate::iso::GameFiles;
 use crate::model::{PreparedModel, Textures, WorldMesh};
+use crate::motion;
 use crate::pose::pose;
 use crate::script::{self, Script};
 use glam::{Mat4, Vec3};
@@ -36,11 +37,63 @@ const MAX_LIST: usize = 256;
 
 /// One state of an article: its joint animation, if it has one (a state without one leaves the
 /// model in its rest pose), and its script (the state's +0xC: hitboxes and values its code reads).
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct StateAnimation {
     pub joints: Option<JointAnimation>,
     pub script: Script,
 }
+
+/// A particle generator an item's animation starts on a joint.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ItemEmit {
+    pub joint: usize,
+    /// Frames into the state.
+    pub at: u32,
+    pub id: u32,
+}
+
+/// The track type starting particles (`HSD_A_J_PTCL`; see [`crate::effects::Emit`]).
+const TRACK_PTCL: u8 = 0x28;
+
+impl StateAnimation {
+    /// The generators its animation starts up to `age` frames into the state (again each time it
+    /// loops).
+    pub fn emits(&self, age: u32) -> Vec<ItemEmit> {
+        let Some(a) = &self.joints else {
+            return Vec::new();
+        };
+        let mut keys = Vec::new();
+        for (joint, tracks) in a.tree.nodes.iter().enumerate() {
+            for t in tracks.iter().filter(|t| t.kind == TRACK_PTCL) {
+                keys.extend(
+                    t.keys
+                        .iter()
+                        .map(|k| (joint, k.frame - t.start, k.value.to_bits() >> 6)),
+                );
+            }
+        }
+        if keys.is_empty() {
+            return Vec::new();
+        }
+        let mut out = Vec::new();
+        for f in 0..=age.min(MAX_EMIT_AGE) {
+            // the frame it plays, and the one before it (another round: before its start)
+            let now = a.frame_at(f as f32);
+            let before = if f == 0 { -1.0 } else { a.frame_at(f as f32 - 1.0) };
+            let before = if before > now { -1.0 } else { before };
+            for &(joint, frame, id) in &keys {
+                let k = frame.max(0.0);
+                if k > before && k <= now {
+                    out.push(ItemEmit { joint, at: f, id });
+                }
+            }
+        }
+        out
+    }
+}
+
+/// How long an item's state is searched for the particles it starts (frames).
+const MAX_EMIT_AGE: u32 = 1200;
 
 /// An article: an item's model, scale and states.
 #[derive(Clone, Debug)]
@@ -51,7 +104,7 @@ pub struct Article {
     /// The common attributes' second byte has 0x20: the item is turned to face the way it faces
     /// (as melee-3d-viewer, MIT, reads it). Items without attributes turn.
     pub turns: bool,
-    /// One entry per state of the article's state list.
+    /// One per state of the replay's item (see [`StateEntries`]); as parsed, the article's list.
     pub states: Vec<StateAnimation>,
     /// The joint the item is held by (`SBM_ItemModel` +8), 0 when out of range.
     pub held_by: usize,
@@ -127,6 +180,63 @@ impl Article {
             held_by,
             hidden,
         }))
+    }
+}
+
+/// Which entry of its article's state list each state of an item uses.
+///
+/// The replay's item state is a place in a table of the game's program (the item's logic table
+/// starts with a pointer to it: 0x10 bytes per state, the entry first); -1: none, no animation
+/// and no script. Read from the user's own executable.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct StateEntries {
+    by_kind: HashMap<u16, Vec<Option<usize>>>,
+}
+
+/// The items' logic tables in Melee NTSC 1.02: load address, first item type, how many.
+const LOGIC_TABLES: [(u32, u16, u16); 2] = [(0x803F_14C4, 0, 0x2B), (0x803F_3100, 0x2B, 118)];
+const LOGIC_SIZE: u32 = 0x3C;
+/// More states than this in one table is another table read past the end.
+const MAX_STATES: u32 = 40;
+
+impl StateEntries {
+    /// Read the tables; empty when the executable isn't Melee NTSC 1.02's. A table's length
+    /// isn't stored: it ends where an entry can't be one, and may run on into the next (no
+    /// replay has such a state).
+    pub fn from_dol(dol: &[u8]) -> StateEntries {
+        let mut out = StateEntries::default();
+        let Ok(secs) = motion::sections(dol) else {
+            return out;
+        };
+        let word = |va: u32| motion::read(dol, &secs, va, 4).and_then(|b| motion::be32(b, 0));
+        for (table, first, n) in LOGIC_TABLES {
+            for i in 0..n {
+                let Some(states) = word(table + u32::from(i) * LOGIC_SIZE).filter(|&p| p != 0) else {
+                    continue;
+                };
+                let entry = |k: u32| {
+                    let id = word(states.checked_add(k * STATE_SIZE)?)? as i32;
+                    (-1..MAX_LIST as i32)
+                        .contains(&id)
+                        .then(|| usize::try_from(id).ok())
+                };
+                let entries: Vec<_> = (0..MAX_STATES).map_while(entry).collect();
+                if !entries.is_empty() {
+                    out.by_kind.insert(first + i, entries);
+                }
+            }
+        }
+        out
+    }
+
+    /// The states of item type `kind` in the replay's order, from its article's list `list`
+    /// (unchanged when the type isn't in the table).
+    fn arrange(&self, kind: u16, list: Vec<StateAnimation>) -> Vec<StateAnimation> {
+        let Some(entries) = self.by_kind.get(&kind) else {
+            return list;
+        };
+        let entry = |e: &Option<usize>| e.and_then(|i| list.get(i).cloned()).unwrap_or_default();
+        entries.iter().map(entry).collect()
     }
 }
 
@@ -264,10 +374,8 @@ impl ItemModel {
 
     /// The joint values of the item in state `state`, `age` frames into it.
     ///
-    /// The replay's item state is taken as the index into the article's state list, and its
-    /// animation plays from the state's first frame (looping when the animation says so). That
-    /// is our own matching, not the game's rule: an item whose states don't line up with its
-    /// list shows another state's animation (the notes list the ones checked).
+    /// The state's animation plays from its first frame (looping when the animation says so);
+    /// a state without one shows the rest pose.
     pub fn srt(&self, state: u8, age: f32) -> (Vec<Srt>, bool) {
         let tree = &self.article.tree;
         match self
@@ -323,7 +431,7 @@ impl ItemModel {
         let place = place * Mat4::from_scale(Vec3::splat(self.article.scale));
         let tree = &self.article.tree;
         let visible = self.visible(state, age);
-        let mut meshes = self.prepared.pose(tree, &pose(tree, &srt, place));
+        let mut meshes = self.prepared.pose_with(tree, &srt, &pose(tree, &srt, place));
         for m in &mut meshes {
             if !visible.get(m.joint).copied().unwrap_or(true) {
                 m.pos.fill(0.0);
@@ -395,12 +503,34 @@ fn list_file(files: &mut GameFiles, s: &Source) -> std::result::Result<ListFile,
 }
 
 impl ItemLibrary {
+    /// The effect files the items' animations take their particles from, as places in the
+    /// game's list.
+    pub fn particle_files(&self) -> Vec<usize> {
+        let mut out: Vec<usize> = self
+            .models
+            .values()
+            .flat_map(|m| &m.article.states)
+            .filter_map(|s| s.joints.as_ref())
+            .flat_map(|a| a.tree.nodes.iter().flatten())
+            .filter(|t| t.kind == TRACK_PTCL)
+            .flat_map(|t| &t.keys)
+            .map(|k| (k.value.to_bits() >> 6) as usize / 1000)
+            .collect();
+        out.sort_unstable();
+        out.dedup();
+        out
+    }
+
     /// Load the models of the item types `kinds`. Types without a model (unknown, a missing or
     /// damaged file, an article without one) are skipped and returned, never an error.
     pub fn load(files: &mut GameFiles, kinds: impl IntoIterator<Item = u16>) -> (ItemLibrary, Vec<Skipped>) {
         let mut out = ItemLibrary::default();
         let mut skipped = Vec::new();
         let mut opened: HashMap<String, std::result::Result<ListFile, String>> = HashMap::new();
+        let entries = files
+            .read_dol()
+            .map(|d| StateEntries::from_dol(&d))
+            .unwrap_or_default();
         let mut kinds: Vec<u16> = kinds.into_iter().collect();
         kinds.sort_unstable();
         kinds.dedup();
@@ -441,7 +571,10 @@ impl ItemLibrary {
             };
             let article = file.list.get(index).copied().flatten();
             let model = article.and_then(|at| match Article::parse(&file.archive, at) {
-                Ok(Some(art)) => ItemModel::new(&file.archive, art).ok(),
+                Ok(Some(mut art)) => {
+                    art.states = entries.arrange(kind, art.states);
+                    ItemModel::new(&file.archive, art).ok()
+                }
                 _ => None,
             });
             match model {
@@ -488,6 +621,39 @@ impl FighterData {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn states_use_the_entries_of_the_games_table() {
+        // one data section over the first logic table, whose item 0 has the states -1, 0, 0
+        let base = LOGIC_TABLES[0].0;
+        let mut data = vec![0u8; 0x1000];
+        let states = 0x800u32;
+        data[..4].copy_from_slice(&(base + states).to_be_bytes());
+        for (k, id) in [-1i32, 0, 0, 9999].into_iter().enumerate() {
+            let at = states as usize + k * STATE_SIZE as usize;
+            data[at..at + 4].copy_from_slice(&id.to_be_bytes());
+        }
+        let mut dol = vec![0u8; 0x100];
+        dol[0x1C..0x20].copy_from_slice(&0x100u32.to_be_bytes());
+        dol[0x48 + 0x1C..0x48 + 0x20].copy_from_slice(&base.to_be_bytes());
+        dol[0x90 + 0x1C..0x90 + 0x20].copy_from_slice(&0x1000u32.to_be_bytes());
+        dol.extend(data);
+        let t = StateEntries::from_dol(&dol);
+        assert_eq!(t.by_kind.get(&0), Some(&vec![None, Some(0), Some(0)]));
+        let one = StateAnimation {
+            joints: None,
+            script: Script {
+                events: vec![(3.0, script::Event::HitboxesOff)],
+                ..Script::default()
+            },
+        };
+        let got = t.arrange(0, vec![one.clone()]);
+        assert_eq!(got, vec![StateAnimation::default(), one.clone(), one.clone()]);
+        // a type the table doesn't have keeps its list
+        assert_eq!(t.arrange(5, vec![one.clone()]), vec![one]);
+        assert_eq!(StateEntries::from_dol(&[]), StateEntries::default());
+    }
+
     use crate::animjoint::tests::anim_tree;
     use crate::hsd::archive::tests::{Builder, fuzz};
 
@@ -549,6 +715,43 @@ mod tests {
         assert!(!animated);
         assert_eq!(srt[0].trans[0], 0.0);
         assert!(!m.srt(200, 0.0).1);
+    }
+
+    #[test]
+    fn an_animation_starts_particles_each_time_round() {
+        let mut b = Builder::default();
+        let anim = anim_tree(&mut b);
+        let built = b.build();
+        let a = Archive::parse(&built).unwrap();
+        let mut joints = JointAnimation::parse(&a, anim).unwrap();
+        let t = joints.tree.nodes[0][0].clone();
+        let len = joints.tree.frame_count as u32;
+        assert!(len > 1);
+        let first = crate::anim::Key {
+            frame: 0.0,
+            value: f32::from_bits(0x3EA << 6 | 1),
+            ..t.keys[0]
+        };
+        joints.tree.nodes[0] = vec![crate::anim::Track {
+            kind: TRACK_PTCL,
+            start: 0.0,
+            keys: vec![first],
+        }];
+        let s = StateAnimation {
+            joints: Some(joints),
+            script: Script::default(),
+        };
+        let e = s.emits(0);
+        assert_eq!(
+            e,
+            [ItemEmit {
+                joint: 0,
+                at: 0,
+                id: 0x3EA
+            }]
+        );
+        assert!(!s.emits(len * 3).is_empty());
+        assert!(s.emits(len * 3).iter().all(|e| e.id == 0x3EA));
     }
 
     #[test]

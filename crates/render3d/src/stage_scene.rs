@@ -315,7 +315,7 @@ impl StageScene {
             }
             let world = pose_with_paths(&p.tree, &srt, file.placement(), &paths);
             let mats = mat_set.and_then(|s| Some((s, p.mat_anims.get(s)?)));
-            for (i, mut m) in ps.model.pose(&p.tree, &world).into_iter().enumerate() {
+            for (i, mut m) in ps.model.pose_with(&p.tree, &srt, &world).into_iter().enumerate() {
                 if let (Some((si, set)), Some(Some((j, k)))) = (mats, ps.mesh_mat.get(i))
                     && let Some(ma) = set.get(*j).and_then(|l| l.get(*k))
                 {

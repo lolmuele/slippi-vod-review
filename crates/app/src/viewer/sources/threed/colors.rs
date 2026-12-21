@@ -88,7 +88,7 @@ fn one(
         };
         let before = state(n - 1);
         let lasting = |body: u8| Lasting {
-            invincible: now.hurtbox == Hurtbox::Invulnerable && body != 1,
+            invincible: now.hurtbox != Hurtbox::Vulnerable && body == 0,
         };
         spawned.clear();
         // The game runs the animations once a frame in its animation phase (`Fighter_procAnim`),
@@ -98,10 +98,11 @@ fn one(
         // gets the frame's step after its commands; one entered later in the frame (age 1 on
         // its first frame: by input, landing, a hit) gets none until the next frame.
         let changed = before.is_some_and(|b| b.state != now.state || now.state_age < b.state_age);
-        let late = changed && now.state_age > 0.0;
+        // (but for the techs and bounces, which show age 0 though the collision phase made them)
+        let late = changed && (now.state_age > 0.0 || colanim::FROM_COLLISION.contains(&now.state));
         // the invincibility ran out: its pulse ends (`Fighter_procAnim`)
-        if before.is_some_and(|b| b.hurtbox == Hurtbox::Invulnerable)
-            && now.hurtbox != Hurtbox::Invulnerable
+        if before.is_some_and(|b| b.hurtbox != Hurtbox::Vulnerable)
+            && now.hurtbox == Hurtbox::Vulnerable
             && anim.slots[0].id == id::INVINCIBLE
         {
             anim.end(table, id::INVINCIBLE, Lasting { invincible: false });
@@ -143,11 +144,15 @@ fn one(
             body = state;
             set_body(&mut anim, state);
         }
-        // invincible by a timer (respawn, ledge, getting up from a wall, ...): the game starts
-        // the pulse when it sets the timer
-        if now.hurtbox == Hurtbox::Invulnerable
-            && body != 1
-            && before.is_some_and(|b| b.hurtbox != Hurtbox::Invulnerable)
+        if changed && let Some(id) = colanim::on_entry(now.state, before.map(|b| b.state)) {
+            anim.start(table, id, 0);
+        }
+        // invincible (a respawn, a throw) or intangible (the ledge, a tech on a wall, bouncing off
+        // one) by a timer, not by the body state: the game starts the pulse when it sets the
+        // timer, the same for both (`ftColl_8007B7A4`, `ftColl_8007B760`)
+        if lasting(body).invincible
+            && (before.is_some_and(|b| b.hurtbox != now.hurtbox)
+                || changed && colanim::TIMED.contains(&now.state))
         {
             anim.start(table, id::INVINCIBLE, 0);
         }

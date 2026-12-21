@@ -16,6 +16,7 @@
 //! from the fighter's path, a script's flag commands from its script).
 
 use super::dispatch::Thing;
+use crate::hsd::archive::Archive;
 
 /// A joint the code hands an effect.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -234,8 +235,9 @@ pub fn pieces(id: u32) -> Vec<Piece> {
         0x41C => vec![piece(Thing::Generator(0x5D), Fixed)],
         0x41D => vec![piece(model(0xF), Fixed)],
         0x1B => vec![piece(Thing::Generator(0x1B), Fixed)],
-        0x415 => vec![piece(model(0x25), FollowTurning).scaled()],
-        0x443 => vec![piece(Thing::Generator(0x1F1), Fixed).scaled()],
+        // (the ice is sized by [`ICE_SIZE`])
+        0x415 => vec![piece(model(0x25), FollowTurning)],
+        0x443 => vec![piece(Thing::Generator(0x1F1), Fixed)],
         0x447 => vec![piece(model(0x28), Fixed).scaled()],
         0x43E => vec![m(0x24).scaled()],
         // Mario's, Luigi's and Kirby's copied fireballs leaving the hand
@@ -281,6 +283,21 @@ pub fn pieces(id: u32) -> Vec<Piece> {
     }
 }
 
+/// The effect ids of the ice a fighter is frozen in and of its shards: sized by the fighter's
+/// common attribute at this byte offset, over the common data's number for all, not by its model's
+/// scale
+/// ([`ice_size`]).
+pub const ICE: [u32; 2] = [0x415, 0x443];
+pub const ICE_SIZE: u16 = 0x14C;
+const COMMON_ICE_SIZE: u32 = 0x7A0;
+
+/// `PlCo.dat`'s size of the ice ([`ICE_SIZE`] is taken over it).
+pub fn ice_size(a: &Archive) -> Option<f32> {
+    let data = a.ptr(a.public("ftLoadCommonData")?).ok()??;
+    let v = a.f32(data.checked_add(COMMON_ICE_SIZE)?).ok()?;
+    (v.is_finite() && v > 0.0).then_some(v)
+}
+
 /// The effect id of an egg's shell breaking: its pieces are [`super::items::shell`]'s.
 pub const SHELL: u32 = 0x4CF;
 
@@ -296,6 +313,8 @@ pub enum Start {
     /// Each raise of a flag in one of these states starts it: a flag command (`throw_flags`
     /// bit `bit`) or, for `bit` [`VAR`] + n, the script setting value n to other than zero.
     Raised { states: &'static [u16], bit: u8 },
+    /// As [`Start::Raised`], only the first time while in these states.
+    First { states: &'static [u16], bit: u8 },
     /// The fighter entering one of these states from one of `from`.
     EnterFrom {
         states: &'static [u16],
@@ -670,10 +689,12 @@ pub const MOVES: &[MoveEffect] = &[
     // Sheik vanishing (`ftSk_SpecialHi_80112FA8`, when the script sets its value 0)
     raised(&["Sk"], &[356, 359], VAR, 0x504, &[At::Raw(HIP_N)], None),
     // Thunder called, on flag 0 (`ftPk_SpecialLw_SpawnEffect`)
-    raised(
+    at_start(
         &["Pk", "Pc"],
-        &[359, 360, 363, 364],
-        0,
+        Start::First {
+            states: &[359, 360, 363, 364],
+            bit: 0,
+        },
         0x4C3,
         &[At::OverAttributes(0xD0, 0xCC)],
         None,
@@ -864,6 +885,7 @@ pub fn spans(
         Start::Enter(on)
         | Start::Toggle { states: on, .. }
         | Start::Raised { states: on, .. }
+        | Start::First { states: on, .. }
         | Start::EnterFrom { states: on, .. }
         | Start::Every { states: on, .. }
         | Start::Leave(on)
@@ -890,6 +912,10 @@ pub fn spans(
             Start::EnterFrom { from, .. } => is_on && before(n).is_some_and(|b| from.contains(&b)),
             Start::Leave(_) => !is_on && before(n).is_some_and(|b| on.contains(&b)),
             Start::Raised { .. } | Start::Toggle { .. } => is_on && s.flag,
+            Start::First { .. } => {
+                let raised = |g: i32| now(g).is_some_and(|s| s.flag);
+                is_on && s.flag && !(run_start(n)..n).any(raised)
+            }
             Start::Every { .. } => is_on && !s.airborne && (n - run_start(n)) % every.max(1) == 0,
             Start::Rebound(_) => is_on && s.turned && before(n).is_some_and(|b| on.contains(&b)),
         }

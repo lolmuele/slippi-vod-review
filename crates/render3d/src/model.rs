@@ -7,6 +7,8 @@
 //! (`RenderJObj.SetupMObj`, `LiveTObj.MakeMatrix`; MIT): up to four textures, each with its
 //! lightmap pass, colour and alpha operation, texture coordinate transform and own TEV stage.
 
+use crate::anim::Srt;
+use crate::billboard::Billboard;
 use crate::gx::dlist::{Mesh, decode_pobj};
 use crate::gx::texture::{Rgba, decode_image};
 use crate::hsd::archive::{Archive, Result};
@@ -265,6 +267,8 @@ pub struct WorldMesh {
     /// Which faces GX culls: [`Cull`] from the PObj's flags. GX's front faces wind clockwise.
     pub cull: Cull,
     pub material: Material,
+    /// It turns to the camera when drawn.
+    pub billboard: Option<Billboard>,
 }
 
 /// Face culling from a PObj's flags (bits 14 and 15).
@@ -386,6 +390,18 @@ impl PreparedModel {
         })
     }
 
+    /// [`PreparedModel::pose`] with the joints' values `srt` that made `world`: camera-facing
+    /// meshes turn with their joint's animated rotation.
+    pub fn pose_with(&self, tree: &JointTree, srt: &[Srt], world: &[Mat4]) -> Vec<WorldMesh> {
+        let mut out = self.pose(tree, world);
+        for m in &mut out {
+            if let (Some(b), Some(s)) = (&mut m.billboard, srt.get(m.joint)) {
+                b.turn = s.rot[2];
+            }
+        }
+        out
+    }
+
     /// Every mesh in world space for the joint matrices `world` (of the same `tree`).
     pub fn pose(&self, tree: &JointTree, world: &[Mat4]) -> Vec<WorldMesh> {
         self.meshes
@@ -395,6 +411,11 @@ impl PreparedModel {
                 let mats = slot_matrices(tree, world, &self.by_offset, m.joint, p);
                 let mut w = transform(&m.mesh, &mats, m.dobj, m.joint, m.material);
                 w.cull = m.cull;
+                if let (PObjKind::Rigid, Some(j), Some(at)) =
+                    (&p.kind, tree.joints.get(m.joint), world.get(m.joint))
+                {
+                    w.billboard = Billboard::of(j, *at);
+                }
                 Some(w)
             })
             .collect()
@@ -537,6 +558,7 @@ fn transform(mesh: &Mesh, mats: &[Mat4], dobj: usize, joint: usize, material: Ma
         points: mesh.points,
         cull: Cull::None,
         material,
+        billboard: None,
     }
 }
 
