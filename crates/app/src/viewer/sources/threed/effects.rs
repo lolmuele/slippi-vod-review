@@ -31,8 +31,9 @@ use svr_render3d::hsd::archive::Archive;
 use svr_render3d::iso::GameFiles;
 use svr_render3d::model::Textures;
 use svr_render3d::particles::Sprite;
+use svr_render3d::particles::place::{started_by_model, turn_of};
 use svr_render3d::particles::sim::Particle;
-use svr_render3d::particles::{ParticleBank, Rng, System, kind};
+use svr_render3d::particles::{ParticleBank, Put, Rng, Space, System, kind};
 use svr_render3d::script::{Event, Hitbox};
 use svr_render3d::shield::{self, GuardFrame};
 use svr_render3d::status::Status;
@@ -239,13 +240,6 @@ impl<'a> Joints<'a> {
     }
 }
 
-/// The turn of a placement matrix, without its scale.
-fn turn_of(m: Mat4) -> Mat3 {
-    let m = Mat3::from_mat4(m);
-    let col = |v: Vec3| v.try_normalize().unwrap_or(Vec3::ZERO);
-    Mat3::from_cols(col(m.x_axis), col(m.y_axis), col(m.z_axis))
-}
-
 /// -1 facing left, else 1.
 fn sign(facing: f32) -> f32 {
     if facing < 0.0 { -1.0 } else { 1.0 }
@@ -342,10 +336,8 @@ fn script_effects(
                     Size::FighterAttribute(o) => f.assets.scale * attribute(o),
                 };
                 let way = |t: i32| match sp.facing {
-                    Facing::None => 0.0,
-                    Facing::Facing => facing,
-                    Facing::Reversed => -facing,
                     Facing::Follow => facing_on(f0 + t).unwrap_or(facing),
+                    _ => facing,
                 };
                 // the floor's slope isn't in the replay: the stages' floors are taken as flat
                 let z = if sp.random_z {
@@ -354,7 +346,7 @@ fn script_effects(
                     0.0
                 };
                 let turn = |t: i32| {
-                    let own = Mat3::from_rotation_z(z) * Mat3::from_rotation_y(way(t) * FRAC_PI_2);
+                    let own = Mat3::from_rotation_z(z) * Mat3::from_rotation_y(sp.facing.turn(way(t)));
                     match sp.anchor {
                         Anchor::JointTurning => joints.joint(f0 + t, base).map_or(own, turn_of) * own,
                         _ => own,
@@ -377,6 +369,7 @@ fn script_effects(
                             key,
                             &placed,
                             age,
+                            0,
                             Length::Animation(sp.lifetime.map(i32::from)),
                             seed,
                             out,
@@ -384,20 +377,32 @@ fn script_effects(
                     }
                     Thing::Generator(gid) => {
                         let Some(pos) = place(0) else { continue };
-                        let follow = |t: i32| place(t - EFFECT_FIRST_AGE);
-                        // a generator put on a joint turns its particles with the joint
-                        let orient = match sp.anchor {
-                            Anchor::Joint | Anchor::TransN => {
-                                joints.joint(f0, base).map_or(Mat3::IDENTITY, turn_of)
+                        // on the joint as it is; sized or offset, in a space of its own there
+                        let whole = matches!(sp.anchor, Anchor::Joint | Anchor::TransN);
+                        let plain = sp.facing == Facing::None && sp.size == Size::One;
+                        let on = |t: i32| {
+                            if whole {
+                                joints.joint(f0 + t, base)
+                            } else {
+                                Some(Mat4::from_translation(place(t)?))
                             }
-                            _ => turn(0),
+                        };
+                        let space = Space::at(pos).turned(turn(0)).scaled(Vec3::splat(size));
+                        let put = match (sp.anchor, on(0)) {
+                            (Anchor::Point, _) if plain => Put::At(pos),
+                            (Anchor::Point, _) | (_, None) => Put::Space(space),
+                            (_, Some(joint)) if whole && plain => Put::Joint(joint),
+                            (_, Some(joint)) => Put::JointSpace {
+                                joint,
+                                space,
+                                scale: false,
+                            },
                         };
                         let run = Run {
-                            follow: (sp.anchor != Anchor::Point)
-                                .then_some(&follow as &dyn Fn(i32) -> Option<Vec3>),
-                            flip: sp.facing != Facing::None && way(0) < 0.0,
-                            lifetime: sp.lifetime.map(i32::from),
-                            ..Run::at(gid, pos, orient, size)
+                            joint: Some(&on),
+                            flip: sp.anchor == Anchor::Point && sp.facing.mirrors(way(0)),
+                            stop: sp.lifetime.map(|l| i32::from(l) - 1),
+                            ..Run::of(gid, put)
                         };
                         particles(lib, &run, seed, age, &mut out.particles);
                     }
@@ -410,20 +415,28 @@ fn script_effects(
 /// How long an effect model shows.
 #[derive(Clone, Copy)]
 enum Length {
-    /// Until its animation ends, or after this many frames.
+    /// For its own length, or as long as the code that starts it says.
     Animation(Option<i32>),
-    /// As the game keeps it ([`PreparedEffect::lifetime`]), or until this many frames when the
+    /// For its own length, if it has one, or until this many frames after it started when the
     /// code that started it ends it sooner.
     Game(Option<i32>),
 }
 
+/// How far along an effect model's animation is on the frame it starts: the game animates it
+/// once as it makes it (`efLib_AnimQueue`: its frame 0) and once more in its update later that
+/// frame (`efLib_Update`).
+const MODEL_FIRST_FRAME: i32 = 1;
+
 /// Effect model `key` started `age` frames ago, placed `t` frames after it started by
-/// `placed`, shown for `length`, with the particles its animation starts on its joints.
+/// `placed`, shown for `length`, with the particles its animation starts on its joints. Its
+/// animation is `ahead` frames further along than other effects'.
+#[allow(clippy::too_many_arguments)]
 fn show_model(
     lib: &EffectLibrary,
     key: usize,
     placed: &dyn Fn(i32) -> Option<Mat4>,
     age: i32,
+    ahead: i32,
     length: Length,
     seed: u64,
     out: &mut Shown,
@@ -431,112 +444,113 @@ fn show_model(
     let Some(model) = lib.models.get(&key) else {
         return;
     };
-    let over = |t: i32| match length {
-        Length::Animation(l) => l.is_some_and(|l| t >= l) || model.ended(t as f32),
-        Length::Game(l) => l.is_some_and(|l| t >= l) || model.lifetime().is_some_and(|l| t >= l),
+    // (the game counts a length it is given down from it, its own from one more)
+    let (life, ended) = match length {
+        Length::Animation(l) => (Some(l.map_or(model.lifetime().unwrap_or(0), |l| l - 1)), None),
+        Length::Game(l) => (model.lifetime(), l),
     };
-    if !over(age)
+    let life = life.into_iter().chain(ended).min();
+    let ahead = ahead + MODEL_FIRST_FRAME;
+    if life.is_none_or(|l| age < l)
         && let Some(pl) = placed(age)
     {
-        out.models.push((key, model.pose(age as f32, pl)));
+        out.models.push((key, model.pose((age + ahead) as f32, pl)));
     }
-    // the particles its animation starts, on its joints
-    for (j, (start, emit)) in model.model.emitted(age as f32).into_iter().enumerate() {
-        let t0 = start.ceil() as i32;
-        if over(t0) {
+    model_particles(lib, model, placed, age, ahead, life, ended, seed, out);
+}
+
+/// The particles effect model `model`'s animation starts on its joints: `ahead` frames into it
+/// on the frame it starts, shown for `life` frames, ended by the code that started it on frame
+/// `ended` (its generators then stop; when it only runs out they go on where its joints were).
+#[allow(clippy::too_many_arguments)]
+fn model_particles(
+    lib: &EffectLibrary,
+    model: &PreparedEffect,
+    placed: &dyn Fn(i32) -> Option<Mat4>,
+    age: i32,
+    ahead: i32,
+    life: Option<i32>,
+    ended: Option<i32>,
+    seed: u64,
+    out: &mut Shown,
+) {
+    for (j, (at, emit)) in model.model.emitted((age + ahead) as f32).into_iter().enumerate() {
+        // the frame its key is reached on
+        let reached = (at.ceil() as i32 - ahead).max(0);
+        if life.is_some_and(|l| reached >= l) {
             continue;
         }
+        let start = reached + i32::from(emit.still);
         let on_joint = |t: i32| {
-            let n = t0 + t;
-            model.joints(n as f32, placed(n)?).get(emit.joint).copied()
+            let n = start + t;
+            let n = life.map_or(n, |l| n.min(l - 1)).max(0);
+            let root = placed(n)?;
+            let joints = model.joints((n + ahead) as f32, root);
+            Some((*joints.get(emit.joint)?, *joints.first()?))
         };
-        let Some(m0) = on_joint(0) else { continue };
-        let follow = |t: i32| {
-            on_joint(t)
-                .map(|m| m.transform_point3(Vec3::ZERO))
-                .filter(|p| p.is_finite())
+        let Some((joint, root)) = on_joint(0) else {
+            continue;
         };
+        let follow = |t: i32| on_joint(t).map(|(m, _)| m);
         let run = Run {
-            id: emit.id,
-            pos: m0.transform_point3(Vec3::ZERO),
-            orient: turn_of(m0),
-            follow: Some(&follow),
-            ..Run::at(emit.id, Vec3::ZERO, Mat3::IDENTITY, 1.0)
+            joint: Some(&follow),
+            stop: ended.map(|e| e - start),
+            ..Run::of(emit.id, started_by_model(emit.id, joint, root, emit.still))
         };
-        particles(lib, &run, seed ^ (j as u64) << 4, age - t0, &mut out.particles);
+        particles(lib, &run, seed ^ (j as u64) << 4, age - start, &mut out.particles);
     }
 }
 
-/// A particle generator to run: where it starts, how it is turned and sized, whether its
-/// textures flip (the game's facing-left generators), how long it makes particles, and where it
-/// is `t` frames after it started when it follows something.
+/// A particle generator to run: how it is put in the world, whether its textures are mirrored,
+/// when it is stopped (frames after it started), and the joint it is on `t` frames after it
+/// started.
 struct Run<'f> {
     id: u32,
-    pos: Vec3,
-    orient: Mat3,
-    scale: f32,
+    put: Put,
     flip: bool,
-    lifetime: Option<i32>,
-    follow: Option<&'f dyn Fn(i32) -> Option<Vec3>>,
+    stop: Option<i32>,
+    joint: Option<&'f dyn Fn(i32) -> Option<Mat4>>,
 }
 
 impl Run<'_> {
-    fn at(id: u32, pos: Vec3, orient: Mat3, scale: f32) -> Run<'static> {
+    fn of(id: u32, put: Put) -> Run<'static> {
         Run {
             id,
-            pos,
-            orient,
-            scale,
+            put,
             flip: false,
-            lifetime: None,
-            follow: None,
+            stop: None,
+            joint: None,
         }
     }
 }
 
-/// Generator `run` started `age` frames ago, its live particles (scaled by its scale about
-/// where it is) added to `out`.
+/// Generator `run` started `age` frames ago (0: on this frame), its live particles added to
+/// `out`.
 fn particles(lib: &EffectLibrary, run: &Run, seed: u64, age: i32, out: &mut Vec<Vec<Particle>>) {
     let id = run.id;
     let Some(k) = lib.banks.iter().position(|b| b.holds(id)) else {
         return;
     };
-    let bank = &lib.banks[k];
     if out.len() < lib.banks.len() {
         out.resize_with(lib.banks.len(), Vec::new);
     }
-    let mut sys = System::new(bank, seed ^ u64::from(id));
-    let Some(g) = sys.spawn(id, run.pos, run.orient) else {
+    let mut sys = System::new(&lib.banks[k], seed ^ u64::from(id));
+    let Some(g) = sys.spawn(id, run.put) else {
         return;
     };
     if run.flip {
         sys.generators[g].kind |= kind::FLIP_S;
     }
-    let mut center = run.pos;
     for t in 0..=age {
-        if let Some(p) = run.follow.and_then(|f| f(t)) {
-            center = p;
-            for g in &mut sys.generators {
-                g.position = p;
-            }
+        if run.stop == Some(t) {
+            sys.stop();
         }
-        if run.lifetime.is_some_and(|l| t >= l) {
-            for g in &mut sys.generators {
-                g.dead = true;
-            }
-        }
-        sys.step();
+        sys.step(run.joint.and_then(|f| f(t)));
         if sys.is_empty() {
             return;
         }
     }
-    let scale = run.scale;
-    for mut p in sys.particles {
-        p.position = center + (p.position - center) * scale;
-        p.velocity *= scale;
-        p.size *= scale;
-        out[k].push(p);
-    }
+    out[k].extend(sys.shown());
 }
 
 /// A fighter's middle on a frame (the mean of its joints), `None` when it isn't drawn.
@@ -756,17 +770,12 @@ fn hits(lib: &EffectLibrary, fighters: &[Fighter], game: &GameFrames, frame: Fra
             let age = frame - hit;
             for (i, sp) in spawns.iter().enumerate() {
                 let seed = seed ^ (i as u64) << 4;
-                let way = match sp.facing {
-                    Facing::Reversed => -sign(now.facing),
-                    Facing::None => 0.0,
-                    _ => sign(now.facing),
-                };
                 let z = if sp.random_z {
                     Rng::new(seed ^ 0x5a).unit() * TAU
                 } else {
                     0.0
                 };
-                let turn = Mat3::from_rotation_z(z) * Mat3::from_rotation_y(way * FRAC_PI_2);
+                let turn = Mat3::from_rotation_z(z) * Mat3::from_rotation_y(sp.facing.turn(now.facing));
                 match sp.thing {
                     Thing::Model { file, index } => {
                         let Some(key) = lib.key(file, index) else { continue };
@@ -777,12 +786,17 @@ fn hits(lib: &EffectLibrary, fighters: &[Fighter], game: &GameFrames, frame: Fra
                                     * Mat4::from_scale(Vec3::splat(size)),
                             )
                         };
-                        show_model(lib, key, &placed, age, Length::Animation(None), seed, out);
+                        show_model(lib, key, &placed, age, 0, Length::Animation(None), seed, out);
                     }
                     Thing::Generator(id) => {
+                        let put = if sp.facing == Facing::None {
+                            Put::At(pos)
+                        } else {
+                            Put::Space(Space::at(pos).turned(turn))
+                        };
                         let run = Run {
-                            flip: way < 0.0,
-                            ..Run::at(id, pos, turn, size)
+                            flip: sp.facing.mirrors(now.facing),
+                            ..Run::of(id, put)
                         };
                         particles(lib, &run, seed, age, &mut out.particles);
                     }
@@ -852,9 +866,9 @@ fn shields(lib: &EffectLibrary, fighters: &[Fighter], game: &GameFrames, frame: 
                     continue;
                 };
                 let size = radius(before.shield) / f.assets.scale.max(0.01);
-                let run = Run::at(SHIELD_BREAK_BURST, at, Mat3::IDENTITY, size);
-                // started by the fighter's code: one step along on its first frame
-                particles(lib, &run, seed, frame - n + EFFECT_FIRST_AGE, &mut out.particles);
+                let space = Space::at(at).scaled(Vec3::splat(size));
+                let run = Run::of(SHIELD_BREAK_BURST, Put::Space(space));
+                particles(lib, &run, seed, frame - n, &mut out.particles);
                 continue;
             }
             let Some(power) = shield_hit(&before, &now) else {
@@ -884,7 +898,7 @@ fn shields(lib: &EffectLibrary, fighters: &[Fighter], game: &GameFrames, frame: 
             let id = if power { POWERSHIELD_SPARK } else { SHIELD_SPARK };
             for (i, sp) in dispatch::spawns(id).into_iter().enumerate() {
                 if let Thing::Generator(g) = sp.thing {
-                    let run = Run::at(g, pos, Mat3::IDENTITY, 1.0);
+                    let run = Run::of(g, Put::At(pos));
                     particles(lib, &run, seed ^ (i as u64) << 4, frame - n, &mut out.particles);
                 }
             }
@@ -894,10 +908,6 @@ fn shields(lib: &EffectLibrary, fighters: &[Fighter], game: &GameFrames, frame: 
 
 /// How far back a shield's model is looked for (it loops while the shield is held).
 const SHIELD_LOOKBACK: i32 = 600;
-
-/// How far along an effect model the fighters' code starts is on its first frame: animated once
-/// when it is spawned (`efLib_AnimQueue`) and once by its update later that frame (`efLib_Update`).
-const EFFECT_FIRST_AGE: i32 = 1;
 
 /// The trigger pressure shields are drawn at: the replay view doesn't read the triggers, and a
 /// full press is the common case.
@@ -937,7 +947,7 @@ fn shield_model(
     let size = look.scale(s.shield, f.assets.shield_size, SHIELD_PRESSURE) * f.assets.scale;
     let place = Mat4::from_translation(pos) * Mat4::from_scale(Vec3::splat(size));
     // the held shield's model loops for as long as it is held
-    let mut age = (frame - start + EFFECT_FIRST_AGE) as f32;
+    let mut age = (frame - start + MODEL_FIRST_FRAME) as f32;
     if m == shield::Model::Held && model.model.frames >= 1.0 {
         age %= model.model.frames;
     }
@@ -954,6 +964,19 @@ fn shield_model(
         );
     }
     out.models.push((key, posed));
+    // the sparkle a raised or pushed shield starts with
+    if m != shield::Model::Held {
+        let placed = |t: i32| {
+            let n = start + t;
+            let s = state(n)?;
+            let size = look.scale(s.shield, f.assets.shield_size, SHIELD_PRESSURE) * f.assets.scale;
+            let pos = shield_centre(f, track, first, &s, n)?;
+            Some(Mat4::from_translation(pos) * Mat4::from_scale(Vec3::splat(size)))
+        };
+        let seed = (f.track as u64) << 48 ^ (start as u64) << 8 ^ 0x5342;
+        let (age, ahead) = (frame - start, MODEL_FIRST_FRAME);
+        model_particles(lib, model, &placed, age, ahead, None, None, seed, out);
+    }
 }
 
 /// Where fighter `f`'s shield sits on `frame` (state `s`): on its shield joint, or the middle of
@@ -1018,12 +1041,8 @@ fn smoke(lib: &EffectLibrary, fighters: &[Fighter], game: &GameFrames, frame: Fr
         for (n, turn) in launch::puffs(times, at, frame - SMOKE_FRAMES, frame) {
             let Some(s) = state(n) else { continue };
             let seed = (f.track as u64) << 48 ^ (n as u64) << 8 ^ 0x534d;
-            let run = Run::at(
-                launch::SMOKE,
-                Vec3::new(s.x, s.y, 0.0),
-                Mat3::from_rotation_z(turn),
-                1.0,
-            );
+            let space = Space::at(Vec3::new(s.x, s.y, 0.0)).turned(Mat3::from_rotation_z(turn));
+            let run = Run::of(launch::SMOKE, Put::Space(space));
             particles(lib, &run, seed, frame - n, &mut out.particles);
         }
     }
@@ -1184,27 +1203,30 @@ fn moves(lib: &EffectLibrary, fighters: &[Fighter], game: &GameFrames, frame: Fr
                                     * Mat4::from_scale(Vec3::splat(size)),
                             )
                         };
-                        let ahead = p.ahead + EFFECT_FIRST_AGE;
-                        let ended = ended.map(|e| e + ahead);
-                        let placed = |t: i32| placed(t - ahead);
-                        show_model(lib, key, &placed, age + ahead, Length::Game(ended), seed, out);
+                        show_model(lib, key, &placed, age, p.ahead, Length::Game(ended), seed, out);
                     }
                     Thing::Generator(gid) => {
                         let Some(pos) = place(0) else { continue };
-                        let follow = |t: i32| place(t);
-                        // a generator made on a joint turns its particles with the joint
-                        let orient = match (p.turn, joint) {
-                            (Turn::None, Some(j)) => joints.joint(f0, j).map_or(Mat3::IDENTITY, turn_of),
-                            _ => turn(0),
+                        // on the joint as it is; turned or sized, in a space of its own
+                        let plain = p.turn == Turn::None && !p.fighter_scale;
+                        let on = |t: i32| joints.joint(frame_of(t), joint?);
+                        let space = Space::at(pos).turned(turn(0)).scaled(Vec3::splat(size));
+                        let put = match on(0).filter(|_| p.hold != Hold::Fixed) {
+                            Some(joint) if plain => Put::Joint(joint),
+                            Some(joint) => Put::JointSpace {
+                                joint,
+                                space,
+                                scale: false,
+                            },
+                            None if plain => Put::At(pos),
+                            None => Put::Space(space),
                         };
                         let run = Run {
-                            follow: (p.hold != Hold::Fixed)
-                                .then_some(&follow as &dyn Fn(i32) -> Option<Vec3>),
-                            flip: p.turn != Turn::None && facing0 < 0.0,
-                            lifetime: ended.map(|e| e + EFFECT_FIRST_AGE),
-                            ..Run::at(gid, pos, orient, size)
+                            joint: Some(&on),
+                            stop: ended,
+                            ..Run::of(gid, put)
                         };
-                        particles(lib, &run, seed, age + EFFECT_FIRST_AGE, &mut out.particles);
+                        particles(lib, &run, seed, age, &mut out.particles);
                     }
                 }
             }
@@ -1287,6 +1309,9 @@ pub fn pose(
     shown
 }
 
+/// How long the blast's particles may go on after its model (frames).
+const BLAST_PARTICLES: i32 = 90;
+
 /// The blast-zone explosions shown on `frame` (effect 0x42B, `ftCo_800D3680` and the other
 /// `Dead` entries): the model and the particles its animation starts, sized and tinted with the
 /// player's colours.
@@ -1294,7 +1319,7 @@ fn deaths(lib: &EffectLibrary, game: &GameFrames, frame: Frame, out: &mut Shown)
     let Some(blast) = lib.models.get(&DEATH_BLAST_MODEL) else {
         return;
     };
-    let within = blast.model.frames.ceil() as i32 + EFFECT_FIRST_AGE;
+    let within = blast.model.frames.ceil() as i32 + BLAST_PARTICLES;
     for track in &game.players {
         let at = |f: Frame| {
             let i = usize::try_from(f - game.first).ok()?;
@@ -1314,7 +1339,7 @@ fn deaths(lib: &EffectLibrary, game: &GameFrames, frame: Frame, out: &mut Shown)
         };
         let size = lib.shield.as_ref().map_or(1.0, |l| l.ko_size);
         let place = place * Mat4::from_scale(Vec3::splat(size));
-        let age = frame - death.frame + EFFECT_FIRST_AGE;
+        let age = frame - death.frame;
         let seed = (track.port as u64) << 48 ^ (death.frame as u64) << 8 ^ 0x4b4f;
         let before = out.models.len();
         show_model(
@@ -1322,6 +1347,7 @@ fn deaths(lib: &EffectLibrary, game: &GameFrames, frame: Frame, out: &mut Shown)
             DEATH_BLAST_MODEL,
             &|_| Some(place),
             age,
+            0,
             Length::Animation(None),
             seed,
             out,

@@ -244,7 +244,10 @@ pub fn effect(
         SLASH => (vec![at(model(8)).random_z()], 1.0),
         // Mario's coins: a generator of his own file's bank
         COIN => (vec![at(ptcl(0x3f2))], 1.0),
-        ICE => (vec![at(ptcl(0x50)), at(ptcl(0x54)).facing(Facing::Reversed)], 1.0),
+        ICE => (
+            vec![at(ptcl(0x50)), at(ptcl(0x54)).facing(Facing::HalfRight)],
+            1.0,
+        ),
         DARK => (vec![at(ptcl(0x196))], 1.0),
         _ => (Vec::new(), 1.0),
     }

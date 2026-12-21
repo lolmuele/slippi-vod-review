@@ -4,7 +4,7 @@
 use super::bank::ParticleBank;
 use super::kind;
 use super::sim::{Particle, Rgba8};
-use glam::{Mat4, Quat, Vec3};
+use glam::{Mat3, Mat4, Quat, Vec3};
 
 /// How a sprite is blended over what is behind it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -60,13 +60,19 @@ pub fn sprites(particles: &[Particle], bank: &ParticleBank, view: Mat4, view_pro
     let right = inv.x_axis.truncate();
     let up = inv.y_axis.truncate();
     let eye = inv.w_axis.truncate();
+    let axes = Mat3::from_cols(right, up, inv.z_axis.truncate());
     let mut sorted = Vec::new();
     let mut unsorted = Vec::new();
     for p in particles {
         if p.has(kind::POINT) || !p.position.is_finite() || !p.size.is_finite() {
             continue;
         }
-        let s = sprite(p, bank, right, up, eye, view_proj);
+        let mut p = p.clone();
+        if let Some(at) = p.camera_at {
+            p.position = at + axes * p.position;
+            p.velocity = axes * p.velocity;
+        }
+        let s = sprite(&p, bank, right, up, eye, view_proj);
         if p.has(kind::NO_SORT) {
             unsorted.push(s);
         } else {
@@ -152,9 +158,9 @@ fn sprite(p: &Particle, bank: &ParticleBank, right: Vec3, up: Vec3, eye: Vec3, v
 mod tests {
     use super::*;
     use crate::camera::look_at;
+    use crate::particles::Put;
     use crate::particles::bank::GeneratorDesc;
     use crate::particles::sim::System;
-    use glam::Mat3;
 
     #[test]
     fn a_particle_faces_the_camera_and_is_twice_its_size_wide() {
@@ -180,8 +186,8 @@ mod tests {
             ..Default::default()
         };
         let mut s = System::new(&bank, 1);
-        s.spawn(0, Vec3::new(1.0, 2.0, 0.0), Mat3::IDENTITY);
-        s.step();
+        s.spawn(0, Put::At(Vec3::new(1.0, 2.0, 0.0)));
+        s.step(None);
         let view = look_at(Vec3::new(1.0, 2.0, 50.0), Vec3::new(1.0, 2.0, 0.0), Vec3::Y);
         let out = sprites(&s.particles, &bank, view, view);
         assert_eq!(out.len(), 1);

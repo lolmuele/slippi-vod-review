@@ -9,10 +9,12 @@
 
 pub mod bank;
 pub mod draw;
+pub mod place;
 pub mod sim;
 
 pub use bank::{GeneratorDesc, ParticleBank, TexGroup};
 pub use draw::{Sprite, sprites};
+pub use place::{Put, Space};
 pub use sim::{Rng, System};
 
 /// A particle's kind bits (HSDLib's `ParticleKind`).

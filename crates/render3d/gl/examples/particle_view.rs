@@ -11,14 +11,14 @@
 
 use eframe::egui;
 use eframe::egui_glow;
-use glam::{Mat3, Mat4, Vec3};
+use glam::{Mat4, Vec3};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use svr_render3d::effects::EffectFile;
 use svr_render3d::iso::GameFiles;
-use svr_render3d::particles::{ParticleBank, Sprite, System, sprites};
+use svr_render3d::particles::{ParticleBank, Put, Sprite, System, sprites};
 use svr_render3d_gl::{Frame, ParticleRenderer};
 
 const COLS: usize = 8;
@@ -171,9 +171,9 @@ fn write_ppm(path: &Path, image: &egui::ColorImage) -> std::io::Result<()> {
 /// Generator `id` started at `at` and run `age` frames.
 fn run(bank: &ParticleBank, id: u32, at: Vec3, age: u32) -> Option<System<'_>> {
     let mut s = System::new(bank, u64::from(id));
-    s.spawn(id, at, Mat3::IDENTITY)?;
+    s.spawn(id, Put::At(at))?;
     for _ in 0..age.max(1) {
-        s.step();
+        s.step(None);
     }
     Some(s)
 }
@@ -244,7 +244,7 @@ fn main() -> ExitCode {
                 ),
             },
         ));
-        all.extend(sprites(&s.particles, &bank, view, view));
+        all.extend(sprites(&s.shown(), &bank, view, view));
     }
     let rows = args.count.div_ceil(COLS).max(1);
     let options = eframe::NativeOptions {

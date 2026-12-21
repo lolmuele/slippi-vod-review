@@ -101,6 +101,9 @@ pub struct Emit {
     pub id: u32,
     /// Whether the animation loops every `period` frames, starting it again each time.
     pub period: Option<f32>,
+    /// The joint holds it instead of a mesh: it starts as the joint is first drawn, so it runs
+    /// from the frame after, and stays where the joint was.
+    pub still: bool,
 }
 
 /// The particle track's type.
@@ -139,6 +142,7 @@ fn emits(anims: &[Option<AObj>]) -> Vec<Emit> {
                     frame: (k.frame - t.start).max(0.0),
                     id: bits >> 6,
                     period,
+                    still: false,
                 });
             }
         }
@@ -192,6 +196,7 @@ fn static_emits(a: &Archive, tree: &JointTree, anims: &[Option<AObj>], frames: f
                 frame,
                 id: (data >> 6) & 0x00FF_FFFF,
                 period: None,
+                still: true,
             });
         }
     }
