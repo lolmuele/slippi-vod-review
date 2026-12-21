@@ -33,7 +33,7 @@ use svr_render3d::effects::{EffectFile, PosedEffect, PreparedEffect};
 use svr_render3d::hsd::archive::Archive;
 use svr_render3d::iso::GameFiles;
 use svr_render3d::item::ItemLibrary;
-use svr_render3d::model::Textures;
+use svr_render3d::model::{Pass, Textures};
 use svr_render3d::particles::Sprite;
 use svr_render3d::particles::place::{started_by_model, turn_of};
 use svr_render3d::particles::sim::Particle;
@@ -42,7 +42,7 @@ use svr_render3d::script::{Event, Hitbox};
 use svr_render3d::shield::{self, GuardFrame};
 use svr_render3d::status::Status;
 use svr_render3d::trail::{self, Key, TRAIL_FRAMES};
-use svr_render3d_gl::{Frame as GlFrame, StageRenderer};
+use svr_render3d_gl::{Frame as GlFrame, StageRenderer, Style};
 
 /// How far back script effects are looked for: longer than any of them lasts.
 pub(super) const LOOKBACK: i32 = 150;
@@ -1731,13 +1731,12 @@ impl EffectGpu {
         self.pool.drain().flat_map(|(_, v)| v).collect()
     }
 
-    /// Take the newly posed effects (if any) into the renderers, then draw the current ones.
-    pub fn paint(
+    /// Take the newly posed effects, if any, into the renderers.
+    pub fn update(
         &mut self,
         gl: &eframe::glow::Context,
         lib: &EffectLibrary,
         new: Option<Vec<(usize, PosedEffect)>>,
-        f: &GlFrame,
     ) {
         if let Some(effects) = new {
             self.drawn.clear();
@@ -1767,9 +1766,13 @@ impl EffectGpu {
                 *n += 1;
             }
         }
+    }
+
+    /// Draw a pass of the current ones.
+    pub fn paint(&self, gl: &eframe::glow::Context, f: &GlFrame, pass: Pass, style: &Style) {
         for (model, i) in &self.drawn {
             if let Some(r) = self.pool.get(model).and_then(|p| p.get(*i)) {
-                r.paint(gl, f);
+                r.paint(gl, f, pass, style);
             }
         }
     }

@@ -20,16 +20,16 @@ use super::twod::frames::GameFrames;
 use crossbeam_channel::{Receiver, TryRecvError};
 use eframe::egui::{self, Align2, Color32, FontId, Painter, Rect, Sense, Ui};
 use eframe::egui_glow;
-use glam::Vec3;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use svr_core::Frame;
 use svr_render3d::camera::{Bounds, Camera};
 use svr_render3d::gamecam::{QuakeModel, StageCamera, projection_for, screen_ko_quake_delay};
 use svr_render3d::iso::GameFiles;
+use svr_render3d::model::Pass;
 use svr_render3d::stage::{StageFile, stage_file};
 use svr_render3d::stage_scene::{FIRST_FRAME, StageEvents, StagePose, StageScene, later_phase_parts};
-use svr_render3d_gl::{Frame as GlFrame, StageRenderer};
+use svr_render3d_gl::{Frame as GlFrame, StageRenderer, Style};
 
 /// What the background thread loads: the stage's meshes and every character's assets.
 pub struct Scene {
@@ -386,6 +386,9 @@ impl ThreeDSource {
             sprites.extend(s);
         }
         sprites.sort_by_key(|s| s.order);
+        // cut-out ones are drawn before the others
+        let (cut, clear): (Vec<_>, Vec<_>) = sprites.into_iter().partition(|s| s.edge);
+        let lit = scene.stage.lighting(frame);
         let trails = self.trails.clone();
 
         let (gpu, pending) = (self.gpu.clone(), self.pending.clone());
@@ -398,45 +401,73 @@ impl ThreeDSource {
             if g.stage.is_none() && g.failed.is_none() {
                 upload(gl, &mut g, &scene);
             }
-            let mut f = GlFrame {
+            let f = GlFrame {
                 view_proj,
-                light: Vec3::new(0.3, 0.7, 0.6),
-                clear: Some([0.08, 0.09, 0.12, 1.0]),
-                clear_depth: true,
+                view: camera.view(),
             };
-            let mut new = pending
+            let new = pending
                 .lock()
                 .map(|mut p| std::mem::take(&mut *p))
                 .unwrap_or_default();
-            if let Some(s) = &mut g.stage {
-                if let Some(p) = new.stage.take() {
-                    s.update_vertices(gl, &p.meshes);
-                    let mats: Vec<_> = p.meshes.iter().map(|m| m.material).collect();
-                    s.update_materials(&mats);
-                    s.set_visible(&p.visible);
-                }
-                s.paint(gl, &f);
-                f.clear = None;
-                f.clear_depth = false;
+            let g = &mut *g;
+            if let (Some(s), Some(p)) = (&mut g.stage, new.stage) {
+                s.update_vertices(gl, &p.meshes);
+                let mats: Vec<_> = p.meshes.iter().map(|m| m.material).collect();
+                s.update_materials(&mats);
+                s.set_visible(&p.visible);
             }
             if let Some(fg) = &mut g.fighters {
-                fg.paint(gl, &mut f, new.fighters);
+                fg.update(gl, new.fighters);
             }
             let new = item_pending.lock().ok().and_then(|mut p| p.take());
-            let g = &mut *g;
-            g.items.paint(gl, &scene.items, new, &f);
-            if let Some(fg) = &g.fighters {
-                fg.paint_shields(gl, &mut f);
-            }
-            // the game's order: sword trails with the fighters, then effect models, then particles
-            if let Some(p) = &g.particles {
-                p.paint(gl, &f, &trails);
-            }
+            g.items.update(gl, &scene.items, new);
             let new = effect_pending.lock().ok().and_then(|mut p| p.take());
-            g.effects.paint(gl, &scene.effects, new, &f);
-            if let Some(p) = &g.particles {
-                p.paint(gl, &f, &sprites);
-            }
+            g.effects.update(gl, &scene.effects, new);
+
+            // the game's order (`fn_800301D0`): the stage's layers 2 and 1, then 0 mixed with
+            // the fighters and items pass by pass, then the effects, without fog
+            svr_render3d_gl::clear(gl, lit.background());
+            let stage = |layer: u8, passes: &[Pass]| {
+                let style = Style {
+                    fog: lit.fog,
+                    group: Some(layer),
+                    ..Style::lit(&lit.stage)
+                };
+                for &pass in passes {
+                    if let Some(s) = &g.stage {
+                        s.paint(gl, &f, pass, &style);
+                    }
+                }
+            };
+            let actors = Style {
+                fog: lit.fog,
+                ..Style::lit(&lit.actors)
+            };
+            let actors = |pass| {
+                if let Some(fg) = &g.fighters {
+                    fg.paint(gl, &f, pass, &actors);
+                }
+                g.items.paint(gl, &f, pass, &actors);
+            };
+            let sprites = |list: &[svr_render3d::particles::Sprite]| {
+                if let Some(p) = &g.particles {
+                    p.paint(gl, &f, list);
+                }
+            };
+            stage(2, &Pass::ALL);
+            stage(1, &Pass::ALL);
+            stage(0, &[Pass::Opaque, Pass::Edge]);
+            actors(Pass::Opaque);
+            actors(Pass::Edge);
+            stage(0, &[Pass::Clear]);
+            actors(Pass::Clear);
+            sprites(&trails);
+            let style = Style::lit(&lit.actors);
+            g.effects.paint(gl, &f, Pass::Opaque, &style);
+            g.effects.paint(gl, &f, Pass::Edge, &style);
+            sprites(&cut);
+            g.effects.paint(gl, &f, Pass::Clear, &style);
+            sprites(&clear);
         });
         ui.painter().add(egui::PaintCallback {
             rect,
@@ -456,10 +487,7 @@ fn upload(gl: &eframe::glow::Context, g: &mut Gpu, scene: &Scene) {
         let start = &scene.stage_start;
         let mut stage = StageRenderer::new(gl, &start.meshes, &scene.stage.textures.images)?;
         stage.set_visible(&start.visible);
-        stage.set_groups(&start.group);
-        for (k, l) in scene.stage.lighting.iter().enumerate() {
-            stage.set_lighting(k, l.clone());
-        }
+        stage.set_groups(&start.layer);
         g.stage = Some(stage);
         g.fighters = Some(fighters::FighterGpu::new(gl, &scene.fighters)?);
         {

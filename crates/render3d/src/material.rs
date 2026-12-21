@@ -4,94 +4,104 @@
 //! Material animation follows HSDLib's viewer (`LiveMaterial.ApplyAnim`, `LiveTObj.ApplyAnim`;
 //! MIT): colour tracks replace the material's colours, the alpha track is `1 - value`, texture
 //! tracks move, scale and turn the texture, change its blending and TEV colours and swap its
-//! image (`TIMG`) and palette (`TCLT`). Lights are the stage part's own (a part's `map_head`
-//! light list), at most four besides the ambient, as HSDLib's viewer draws them.
+//! image (`TIMG`) and palette (`TCLT`).
+//!
+//! A light list lights as HSD sets GX up for it: the first ambient light (its colour only when it
+//! lights the diffuse channel), and up to eight others, each on the diffuse channel, the specular
+//! channel or both.
 
 use crate::hsd::aobj::{AObj, MatAnim, TexAnim, mtrack, ttrack};
 use crate::hsd::archive::Archive;
-use crate::hsd::light::{Fog, Light, LightKind, lflag};
+use crate::hsd::light::{Light, LightKind, lflag};
 use crate::hsd::scene::{JointTree, jflag};
 use crate::model::{MAX_TEX, Material, Textures};
+use glam::Vec3;
 
 /// Lights a shader takes besides the ambient.
-pub const MAX_LIGHTS: usize = 4;
+pub const MAX_LIGHTS: usize = 8;
 
-/// One light as the shader takes it.
+/// One light as the shader takes it, in world space.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct LightUse {
-    /// Infinite (`position` is the direction it comes from) or not (a point light; a spot light
-    /// is drawn as a point light).
+    /// Infinitely far (`position` is the way to it).
     pub infinite: bool,
     pub diffuse: bool,
     pub specular: bool,
     pub color: [f32; 3],
     pub position: [f32; 3],
-    /// Distance attenuation `k0, k1, k2`.
-    pub atten: [f32; 3],
+    /// The way it shines (unit length).
+    pub direction: [f32; 3],
+    /// GX's angle factors (`a0 + a1 cos + a2 cos²`; only spot lights have any).
+    pub angle: [f32; 3],
+    /// GX's distance factors (`1 / (k0 + k1 d + k2 d²)`).
+    pub dist: [f32; 3],
 }
 
-/// The lights and fog a group of meshes is drawn with.
+impl LightUse {
+    /// A light infinitely far in the direction `to`.
+    pub fn infinite(to: Vec3, color: [f32; 3], diffuse: bool, specular: bool) -> LightUse {
+        LightUse {
+            infinite: true,
+            diffuse,
+            specular,
+            color,
+            position: to.to_array(),
+            direction: (-to).normalize_or(Vec3::NEG_Y).to_array(),
+            angle: [1.0, 0.0, 0.0],
+            dist: [1.0, 0.0, 0.0],
+        }
+    }
+}
+
+/// The lights something is drawn with.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Lighting {
+    /// Multiplied with each material's ambient colour.
     pub ambient: [f32; 3],
     pub lights: Vec<LightUse>,
-    pub fog: Option<Fog>,
 }
 
 impl Default for Lighting {
-    /// A grey ambient and one white light from the front, above and to the right (for models
-    /// without lights of their own).
+    /// The game's own lights for a stage without any: white ambient and a white light from the
+    /// front, above and to the right.
     fn default() -> Lighting {
         Lighting {
-            ambient: [0.5; 3],
-            lights: vec![LightUse {
-                infinite: true,
-                diffuse: true,
-                specular: true,
-                color: [0.85; 3],
-                position: [0.3, 0.7, 0.6],
-                atten: [1.0, 0.0, 0.0],
-            }],
-            fog: None,
+            ambient: [1.0; 3],
+            lights: vec![LightUse::infinite(Vec3::splat(0.57), [1.0; 3], true, true)],
         }
     }
 }
 
 impl Lighting {
-    /// A light list's lighting (the ambient lights summed, the first four others), with `fog`.
-    /// An empty list is the default lighting.
-    pub fn of(lights: &[Light], fog: Option<Fog>) -> Lighting {
-        let usable: Vec<&Light> = lights.iter().filter(|l| l.lights()).collect();
-        if usable.is_empty() {
-            return Lighting {
-                fog,
-                ..Lighting::default()
-            };
+    /// A light list's lighting; without any light, the default one.
+    pub fn of(lights: &[Light]) -> Lighting {
+        if lights.is_empty() {
+            return Lighting::default();
         }
-        let mut ambient = [0.0f32; 3];
-        let mut out = Vec::new();
-        for l in usable {
-            let color = [l.color[0], l.color[1], l.color[2]];
-            if l.kind == LightKind::Ambient {
-                for (a, c) in ambient.iter_mut().zip(color) {
-                    *a += c;
-                }
-            } else if out.len() < MAX_LIGHTS {
-                out.push(LightUse {
+        let shown = || lights.iter().filter(|l| l.lights());
+        let rgb = |l: &Light| [l.color[0], l.color[1], l.color[2]];
+        let ambient = shown()
+            .find(|l| l.kind == LightKind::Ambient)
+            .filter(|l| l.flags & lflag::DIFFUSE != 0)
+            .map_or([0.0; 3], rgb);
+        let lights = shown()
+            .filter(|l| l.kind != LightKind::Ambient)
+            .take(MAX_LIGHTS)
+            .map(|l| {
+                let (angle, dist) = l.factors();
+                LightUse {
                     infinite: l.kind == LightKind::Infinite,
                     diffuse: l.flags & lflag::DIFFUSE != 0,
                     specular: l.flags & lflag::SPECULAR != 0,
-                    color,
+                    color: rgb(l),
                     position: l.position,
-                    atten: l.attenuation(),
-                });
-            }
-        }
-        Lighting {
-            ambient: ambient.map(|a| a.min(1.0)),
-            lights: out,
-            fog,
-        }
+                    direction: l.direction(),
+                    angle,
+                    dist,
+                }
+            })
+            .collect();
+        Lighting { ambient, lights }
     }
 }
 
@@ -239,7 +249,7 @@ pub fn hidden_joints(tree: &JointTree, node: &[Option<bool>], branch: &[Option<b
 mod tests {
     use super::*;
     use crate::anim::{Key, Op, Track};
-    use crate::hsd::light::LightKind;
+    use crate::hsd::light::Fade;
 
     fn track(kind: u8, v: f32) -> Track {
         Track {
@@ -268,7 +278,6 @@ mod tests {
         let m = animate(&Material::plain(), &anim, &[], 3.0, false);
         assert_eq!(m.diffuse, [1.0, 0.25, 1.0, 1.0]);
         assert_eq!(m.alpha, 0.25);
-        assert!(m.translucent());
     }
 
     #[test]
@@ -279,21 +288,22 @@ mod tests {
             color: [c, c, c, 1.0],
             position: [0.0, 1.0, 0.0],
             interest: None,
-            raw: None,
-            reference: None,
+            fade: Fade::None,
         };
-        let got = Lighting::of(
-            &[
-                l(LightKind::Ambient, 4, 0.75),
-                l(LightKind::Ambient, 4, 0.5),
-                l(LightKind::Infinite, 0xd, 1.0),
-                l(LightKind::Point, 0x20 | 4, 1.0),
-            ],
-            None,
-        );
-        assert_eq!(got.ambient, [1.0; 3]);
+        let got = Lighting::of(&[
+            l(LightKind::Ambient, 4, 0.75),
+            l(LightKind::Ambient, 4, 0.5),
+            l(LightKind::Infinite, 0xd, 1.0),
+            l(LightKind::Point, 0x20 | 4, 1.0),
+        ]);
+        // the first ambient light only
+        assert_eq!(got.ambient, [0.75; 3]);
         assert_eq!(got.lights.len(), 1);
         assert!(got.lights[0].infinite && got.lights[0].diffuse && got.lights[0].specular);
-        assert_eq!(Lighting::of(&[], None), Lighting::default());
+        assert_eq!(got.lights[0].direction, [0.0, -1.0, 0.0]);
+        // an ambient light that doesn't light the diffuse channel is still the one
+        let dark = Lighting::of(&[l(LightKind::Ambient, 0, 0.75), l(LightKind::Ambient, 4, 0.5)]);
+        assert_eq!(dark.ambient, [0.0; 3]);
+        assert_eq!(Lighting::of(&[]), Lighting::default());
     }
 }

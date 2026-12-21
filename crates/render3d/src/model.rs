@@ -25,18 +25,37 @@ pub mod rmode {
     pub const SPECULAR: u32 = 1 << 3;
     /// TEX0; TEX1..TEX3 follow.
     pub const TEX0: u32 = 1 << 4;
-    pub const DF_ALL: u32 = 1 << 28;
+    /// The depth test always passes.
+    pub const Z_ALWAYS: u32 = 1 << 27;
     pub const NO_ZUPDATE: u32 = 1 << 29;
     pub const XLU: u32 = 1 << 30;
 }
 
-/// HSD render-mode bit: the material is drawn see-through (after the opaque ones).
-pub const RENDER_XLU: u32 = rmode::XLU;
+/// When a mesh is drawn: HSD draws everything in three passes, these.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Pass {
+    Opaque,
+    /// See-through, writing depth.
+    Edge,
+    /// See-through, not writing depth.
+    Clear,
+}
 
-/// Joint flags a material looks at.
-pub mod jlight {
-    pub const LIGHTING: u32 = 1 << 7;
-    pub const SPECULAR: u32 = 1 << 16;
+impl Pass {
+    /// In the order they are drawn.
+    pub const ALL: [Pass; 3] = [Pass::Opaque, Pass::Edge, Pass::Clear];
+
+    /// The pass a DObj is drawn in, from its render mode as loaded.
+    fn of(render_mode: u32) -> Pass {
+        match (
+            render_mode & rmode::XLU != 0,
+            render_mode & rmode::NO_ZUPDATE != 0,
+        ) {
+            (false, _) => Pass::Opaque,
+            (true, false) => Pass::Edge,
+            (true, true) => Pass::Clear,
+        }
+    }
 }
 
 /// Textures a material can use at once.
@@ -52,7 +71,10 @@ pub struct Material {
     pub alpha: f32,
     pub shininess: f32,
     pub render_mode: u32,
-    pub joint_flags: u32,
+    /// When it is drawn (changing `render_mode` later doesn't change it, as in the game).
+    pub pass: Pass,
+    /// Drawn without the scene's fog.
+    pub no_fog: bool,
     pub pe: Option<PeDesc>,
     /// The PE alpha test references, 0..1 (animated).
     pub alpha_ref: [f32; 2],
@@ -61,7 +83,7 @@ pub struct Material {
 }
 
 impl Material {
-    fn of(m: Option<&MObj>, joint_flags: u32, textures: [Option<TexUse>; MAX_TEX]) -> Material {
+    fn of(m: Option<&MObj>, textures: [Option<TexUse>; MAX_TEX]) -> Material {
         match m {
             Some(m) => Material {
                 diffuse: m.diffuse,
@@ -70,7 +92,8 @@ impl Material {
                 alpha: m.alpha,
                 shininess: m.shininess,
                 render_mode: m.render_mode,
-                joint_flags,
+                pass: Pass::of(m.render_mode),
+                no_fog: false,
                 pe: m.pe,
                 alpha_ref: m.pe.map_or([0.0; 2], |p| {
                     [f32::from(p.ref0) / 255.0, f32::from(p.ref1) / 255.0]
@@ -90,21 +113,19 @@ impl Material {
             alpha: 1.0,
             shininess: 1.0,
             render_mode: rmode::DIFFUSE,
-            joint_flags: jlight::LIGHTING,
+            pass: Pass::Opaque,
+            no_fog: false,
             pe: None,
             alpha_ref: [0.0; 2],
             textures: [None; MAX_TEX],
         }
     }
 
-    /// Drawn after the opaque meshes, blended, without depth writes.
-    pub fn translucent(&self) -> bool {
-        self.render_mode & rmode::XLU != 0 || self.alpha < 1.0
-    }
-
-    /// Whether texture `i` takes part (HSDLib: its render-mode TEX bit, or DF_ALL).
-    pub fn texture_enabled(&self, i: usize) -> bool {
-        i < MAX_TEX && self.render_mode & (rmode::DF_ALL | (rmode::TEX0 << i)) != 0
+    /// The same, drawn see-through without depth writes.
+    pub fn see_through(mut self) -> Material {
+        self.render_mode |= rmode::XLU | rmode::NO_ZUPDATE;
+        self.pass = Pass::Clear;
+        self
     }
 }
 
@@ -124,12 +145,14 @@ pub struct TexUse {
     pub wrap: [u32; 2],
     /// Linear magnification (else nearest).
     pub linear: bool,
+    /// GX's minification filter (0 nearest, 1 linear, 2.. with the image's smaller levels).
+    pub min_filter: u8,
     /// The blending factor (for the blend maps).
     pub blending: f32,
     pub repeat: [u8; 2],
-    pub scale: [f32; 2],
+    pub scale: [f32; 3],
     pub rotate: [f32; 3],
-    pub translate: [f32; 2],
+    pub translate: [f32; 3],
     pub tev: Option<TevDesc>,
 }
 
@@ -142,11 +165,13 @@ impl TexUse {
             src: t.src,
             wrap: [t.wrap_s, t.wrap_t],
             linear: t.mag_filt == 1,
+            // (HSD's default is both, with the levels blended)
+            min_filter: t.lod.map_or(5, |(f, _)| f.min(5) as u8),
             blending: t.blending,
             repeat: [t.repeat_s, t.repeat_t],
-            scale: [t.scale[0], t.scale[1]],
+            scale: t.scale,
             rotate: t.rotate,
-            translate: [t.translate[0], t.translate[1]],
+            translate: t.translate,
             tev: t.tev,
         }
     }
@@ -159,11 +184,9 @@ impl TexUse {
         tflag::alpha_map(self.flags)
     }
 
-    /// The texture coordinate transform, as HSDLib's `LiveTObj.MakeMatrix` (MIT) builds it:
-    /// minus the translation (and, for a mirrored T, one more repeat), turned by minus the Z
-    /// rotation, then times repeat / scale. (X and Y rotations turn the plane out of itself;
-    /// they are left out.)
-    pub fn matrix(&self) -> Mat3 {
+    /// The texture coordinate transform: minus the translation (and, for a mirrored T, one more
+    /// repeat), turned (X, then Y, then minus the Z rotation), then times repeat / scale.
+    fn matrix4(&self) -> Mat4 {
         let k = |rep: u8, s: f32| {
             if s.abs() < f32::EPSILON {
                 0.0
@@ -177,11 +200,31 @@ impl TexUse {
         } else {
             0.0
         };
-        let t = Mat3::from_translation(Vec2::new(-self.translate[0], -(self.translate[1] + mirror)));
-        let r = Mat3::from_angle(-self.rotate[2]);
-        let s = Mat3::from_scale(Vec2::new(ks, kt));
+        let [tx, ty, tz] = self.translate;
+        let [rx, ry, rz] = self.rotate;
+        let t = Mat4::from_translation(Vec3::new(-tx, -(ty + mirror), tz));
+        let r = Mat4::from_rotation_z(-rz) * Mat4::from_rotation_y(ry) * Mat4::from_rotation_x(rx);
+        let s = Mat4::from_scale(Vec3::new(ks, kt, self.scale[2]));
         let m = s * r * t;
-        if m.is_finite() { m } else { Mat3::IDENTITY }
+        if m.is_finite() { m } else { Mat4::IDENTITY }
+    }
+
+    /// [`TexUse::matrix4`] for plane coordinates `(s, t, 1)`: GX hands the matrix `(s, t, 1, 1)`,
+    /// so its Z column adds to the translation.
+    pub fn matrix(&self) -> Mat3 {
+        let m = self.matrix4();
+        let (x, y, z) = (m.x_axis, m.y_axis, m.z_axis + m.w_axis);
+        Mat3::from_cols(
+            Vec3::new(x.x, x.y, 0.0),
+            Vec3::new(y.x, y.y, 0.0),
+            Vec3::new(z.x, z.y, 1.0),
+        )
+    }
+
+    /// The scale and translation a highlight's coordinates take (HSD uses only these two).
+    pub fn highlight(&self) -> [[f32; 2]; 2] {
+        let m = self.matrix4();
+        [[m.x_axis.x, m.w_axis.x], [m.x_axis.y, m.w_axis.y]]
     }
 
     /// `uv` through [`TexUse::matrix`].
@@ -195,6 +238,10 @@ pub mod tflag {
     pub const COORD_MASK: u32 = 0xf;
     pub const COORD_UV: u32 = 0;
     pub const COORD_REFLECTION: u32 = 1;
+    pub const COORD_HIGHLIGHT: u32 = 2;
+    /// Bump and toon textures (not drawn).
+    pub const COORD_TOON: u32 = 4;
+    pub const BUMP: u32 = 1 << 24;
     pub const LIGHTMAP_DIFFUSE: u32 = 1 << 4;
     pub const LIGHTMAP_SPECULAR: u32 = 1 << 5;
     pub const LIGHTMAP_AMBIENT: u32 = 1 << 6;
@@ -251,6 +298,8 @@ pub struct WorldMesh {
     /// The DObj it belongs to and the joint that DObj hangs off.
     pub dobj: usize,
     pub joint: usize,
+    /// Where the joint is (GX works a specular light out once per joint, from there).
+    pub origin: [f32; 3],
     /// 3 per vertex, world space.
     pub pos: Vec<f32>,
     /// 3 per vertex, world space, unit length (`0, 0, 1` where the mesh has none).
@@ -365,7 +414,7 @@ impl PreparedModel {
                 continue;
             }
             let tex = tex_uses(a, d.mobj.as_ref(), textures);
-            let material = Material::of(d.mobj.as_ref(), j.flags, tex);
+            let material = Material::of(d.mobj.as_ref(), tex);
             for (pi, p) in d.pobjs.iter().enumerate() {
                 if p.kind == PObjKind::Shape {
                     continue;
@@ -411,6 +460,9 @@ impl PreparedModel {
                 let mats = slot_matrices(tree, world, &self.by_offset, m.joint, p);
                 let mut w = transform(&m.mesh, &mats, m.dobj, m.joint, m.material);
                 w.cull = m.cull;
+                if let Some(at) = world.get(m.joint) {
+                    w.origin = at.w_axis.truncate().to_array();
+                }
                 if let (PObjKind::Rigid, Some(j), Some(at)) =
                     (&p.kind, tree.joints.get(m.joint), world.get(m.joint))
                 {
@@ -549,6 +601,7 @@ fn transform(mesh: &Mesh, mats: &[Mat4], dobj: usize, joint: usize, material: Ma
     WorldMesh {
         dobj,
         joint,
+        origin: [0.0; 3],
         pos,
         nrm,
         clr: mesh.clr.clone(),

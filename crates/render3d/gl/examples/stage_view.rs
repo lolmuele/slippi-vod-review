@@ -22,7 +22,6 @@
 
 use eframe::egui;
 use eframe::egui_glow;
-use glam::Vec3;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::{Arc, Mutex};
@@ -31,11 +30,12 @@ use svr_render3d::anim::{AnimationFile, FigaTree};
 use svr_render3d::camera::{Bounds, Camera};
 use svr_render3d::fighter::{FighterData, FighterModel, starting_parts};
 use svr_render3d::iso::GameFiles;
+use svr_render3d::material::Lighting;
 use svr_render3d::model::PreparedModel;
 use svr_render3d::model::{Textures, WorldMesh};
 use svr_render3d::stage::StageFile;
 use svr_render3d::stage_scene::{StageEvents, StageScene, later_phase_parts};
-use svr_render3d_gl::{Frame, StageRenderer};
+use svr_render3d_gl::{Frame, StageRenderer, Style};
 
 struct Args {
     file: String,
@@ -130,6 +130,7 @@ struct Animated {
 struct App {
     renderer: Arc<Mutex<Option<StageRenderer>>>,
     animated: Option<Animated>,
+    lighting: Lighting,
     /// New vertices for the renderer, handed over to the paint callback.
     pending: Arc<Mutex<Option<Vec<WorldMesh>>>>,
     camera: Camera,
@@ -171,9 +172,7 @@ impl eframe::App for App {
                 }
                 let frame = Frame {
                     view_proj: self.camera.view_projection(aspect),
-                    light: Vec3::new(0.3, 0.7, 0.6),
-                    clear: Some([0.08, 0.09, 0.12, 1.0]),
-                    clear_depth: true,
+                    view: self.camera.view(),
                 };
                 let mut label = self.title.clone();
                 if let Some(a) = &self.animated {
@@ -190,6 +189,7 @@ impl eframe::App for App {
                 }
                 let renderer = self.renderer.clone();
                 let pending = self.pending.clone();
+                let lighting = self.lighting.clone();
                 let cb = egui_glow::CallbackFn::new(move |_info, painter| {
                     if let Ok(mut r) = renderer.lock()
                         && let Some(r) = r.as_mut()
@@ -197,7 +197,8 @@ impl eframe::App for App {
                         if let Some(m) = pending.lock().ok().and_then(|mut p| p.take()) {
                             r.update_vertices(painter.gl(), &m);
                         }
-                        r.paint(painter.gl(), &frame);
+                        svr_render3d_gl::clear(painter.gl(), [0.08, 0.09, 0.12]);
+                        r.paint_all(painter.gl(), &frame, &Style::lit(&lighting));
                     }
                 });
                 ui.painter().add(egui::PaintCallback {
@@ -291,10 +292,10 @@ fn main() -> ExitCode {
                 let p = scene.pose(frame, &events);
                 let meshes = p.meshes.iter().cloned().map(|m| (0, m)).collect();
                 let mut visible = p.visible.clone();
-                for (v, g) in visible.iter_mut().zip(&p.group) {
+                for (v, g) in visible.iter_mut().zip(&p.part) {
                     *v &= args.parts.as_ref().is_none_or(|ps| ps.contains(g));
                 }
-                posed = Some((visible, p.group.clone(), scene.lighting.clone()));
+                posed = Some((visible, scene.lighting(frame).stage));
                 (meshes, scene.textures)
             })
     } else if args.model {
@@ -420,12 +421,10 @@ fn main() -> ExitCode {
         Box::new(move |cc| {
             let gl = cc.gl.as_ref().ok_or("no OpenGL context")?;
             let mut r = StageRenderer::new(gl, &meshes, &textures.images)?;
-            if let Some((visible, group, lighting)) = posed {
+            let mut lighting = Lighting::default();
+            if let Some((visible, l)) = posed {
                 r.set_visible(&visible);
-                r.set_groups(&group);
-                for (k, l) in lighting.into_iter().enumerate() {
-                    r.set_lighting(k, l);
-                }
+                lighting = l;
             }
             println!(
                 "uploaded {} meshes, {} textures",
@@ -434,6 +433,7 @@ fn main() -> ExitCode {
             );
             Ok(Box::new(App {
                 renderer: Arc::new(Mutex::new(Some(r))),
+                lighting,
                 animated,
                 pending: Arc::new(Mutex::new(None)),
                 camera: Camera::framing(&focus, &scene, 16.0 / 9.0),

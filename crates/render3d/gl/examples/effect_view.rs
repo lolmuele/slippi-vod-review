@@ -18,8 +18,9 @@ use std::time::{Duration, Instant};
 use svr_render3d::camera::Bounds;
 use svr_render3d::effects::{EffectFile, PreparedEffect};
 use svr_render3d::iso::GameFiles;
+use svr_render3d::material::Lighting;
 use svr_render3d::model::{Textures, WorldMesh};
-use svr_render3d_gl::{Frame, StageRenderer};
+use svr_render3d_gl::{Frame, StageRenderer, Style};
 
 const COLS: usize = 8;
 
@@ -92,16 +93,15 @@ impl eframe::App for App {
                     * Mat4::from_scale(Vec3::new(2.0 / w, 2.0 / h, -0.01));
                 let frame = Frame {
                     view_proj,
-                    light: Vec3::new(0.3, 0.7, 0.6),
-                    clear: Some([0.25, 0.27, 0.3, 1.0]),
-                    clear_depth: true,
+                    view: Mat4::IDENTITY,
                 };
                 let renderer = self.renderer.clone();
                 let cb = egui_glow::CallbackFn::new(move |_info, painter| {
                     if let Ok(r) = renderer.lock()
                         && let Some(r) = r.as_ref()
                     {
-                        r.paint(painter.gl(), &frame);
+                        svr_render3d_gl::clear(painter.gl(), [0.25, 0.27, 0.3]);
+                        r.paint_all(painter.gl(), &frame, &Style::lit(&Lighting::default()));
                     }
                 });
                 ui.painter().add(egui::PaintCallback {

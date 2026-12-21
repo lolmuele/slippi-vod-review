@@ -16,8 +16,8 @@ use svr_core::Frame;
 use svr_render3d::held;
 use svr_render3d::iso::GameFiles;
 use svr_render3d::item::{ItemLibrary, ItemModel};
-use svr_render3d::model::WorldMesh;
-use svr_render3d_gl::{Frame as GlFrame, StageRenderer};
+use svr_render3d::model::{Pass, WorldMesh};
+use svr_render3d_gl::{Frame as GlFrame, StageRenderer, Style};
 
 /// Every item type that appears in `game`.
 pub fn kinds(game: &GameFrames) -> Vec<u16> {
@@ -191,13 +191,12 @@ impl ItemGpu {
         self.pool.drain().flat_map(|(_, v)| v).collect()
     }
 
-    /// Take the newly posed items (if any) into the renderers, then draw the current ones.
-    pub fn paint(
+    /// Take the newly posed items, if any, into the renderers.
+    pub fn update(
         &mut self,
         gl: &eframe::glow::Context,
         lib: &ItemLibrary,
         new: Option<Vec<(u16, Vec<WorldMesh>)>>,
-        f: &GlFrame,
     ) {
         if let Some(items) = new {
             self.drawn.clear();
@@ -224,9 +223,13 @@ impl ItemGpu {
                 *n += 1;
             }
         }
+    }
+
+    /// Draw a pass of the current ones.
+    pub fn paint(&self, gl: &eframe::glow::Context, f: &GlFrame, pass: Pass, style: &Style) {
         for (kind, i) in &self.drawn {
             if let Some(r) = self.pool.get(kind).and_then(|p| p.get(*i)) {
-                r.paint(gl, f);
+                r.paint(gl, f, pass, style);
             }
         }
     }

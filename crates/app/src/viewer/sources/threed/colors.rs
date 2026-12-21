@@ -13,6 +13,7 @@ use svr_render3d::colanim::{self, Lasting, Look, Table, id};
 use svr_render3d::effects::events::{damage_frames, script_events};
 use svr_render3d::effects::hits::element;
 use svr_render3d::item::ItemLibrary;
+use svr_render3d::material::{LightUse, Lighting};
 use svr_render3d::script::Event;
 use svr_render3d_gl::Glow;
 
@@ -222,16 +223,46 @@ pub fn tint(table: Option<&Table>, shade: u8, look: &Look) -> [f32; 4] {
 
 /// The light a colour animation shines on a fighter facing `facing` (+1 right), as the game
 /// places it (`ftCo_8009F5AC`): turned by the fighter's facing around the vertical.
-pub fn glow(look: &Look, facing: f32) -> Option<Glow> {
+pub fn light(look: &Look, facing: f32) -> Option<Shine> {
     let l = look.light?;
     let [x, yz] = l.rot.map(f32::to_radians);
     let x = x * if facing < 0.0 { -1.0 } else { 1.0 };
     let dir = Vec3::new(yz.cos() * x.sin(), yz.sin(), yz.cos() * x.cos());
-    Some(Glow {
-        rgba: l.rgba,
-        dir,
-        on_top: l.on_top,
+    Some(if l.on_top {
+        Shine::OnTop(Glow { rgba: l.rgba, dir })
+    } else {
+        let [r, g, b, _] = l.rgba;
+        Shine::Alone(LightUse::infinite(dir, [r, g, b], true, false))
     })
+}
+
+/// How a colour animation's light lights a fighter.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Shine {
+    /// Added over the colours the scene's lights give.
+    OnTop(Glow),
+    /// The only light besides the scene's ambient one.
+    Alone(LightUse),
+}
+
+impl Shine {
+    /// What a fighter lit by `scene` is lit with, if this changes it.
+    pub fn lighting(&self, scene: &Lighting) -> Option<Lighting> {
+        match self {
+            Shine::OnTop(_) => None,
+            Shine::Alone(l) => Some(Lighting {
+                ambient: scene.ambient,
+                lights: vec![*l],
+            }),
+        }
+    }
+
+    pub fn glow(&self) -> Option<Glow> {
+        match self {
+            Shine::OnTop(g) => Some(*g),
+            Shine::Alone(_) => None,
+        }
+    }
 }
 
 #[cfg(test)]
@@ -248,11 +279,29 @@ mod tests {
                 on_top: true,
             }),
         };
-        let right = glow(&look, 1.0).map(|g| g.dir);
-        let left = glow(&look, -1.0).map(|g| g.dir);
+        let dir = |facing| light(&look, facing).and_then(|s| s.glow()).map(|g| g.dir);
+        let (right, left) = (dir(1.0), dir(-1.0));
         assert!(right.is_some_and(|d| (d - Vec3::X).length() < 1e-5), "{right:?}");
         assert!(left.is_some_and(|d| (d + Vec3::X).length() < 1e-5), "{left:?}");
-        assert_eq!(glow(&Look::default(), 1.0), None);
+        assert_eq!(light(&Look::default(), 1.0), None);
+    }
+
+    #[test]
+    fn a_light_not_on_top_is_the_only_one() {
+        let look = Look {
+            color: None,
+            light: Some(colanim::Light {
+                rgba: [1.0, 0.5, 0.0, 1.0],
+                rot: [0.0, 0.0],
+                on_top: false,
+            }),
+        };
+        let scene = Lighting::default();
+        let lit = light(&look, 1.0).and_then(|s| s.lighting(&scene)).unwrap();
+        assert_eq!(lit.ambient, scene.ambient);
+        assert_eq!(lit.lights.len(), 1);
+        assert_eq!(lit.lights[0].color, [1.0, 0.5, 0.0]);
+        assert!(!lit.lights[0].specular);
     }
 
     #[test]

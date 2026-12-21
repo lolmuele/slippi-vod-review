@@ -7,11 +7,16 @@
 //! and blast zones among them). Which parts a match shows and what the stage's code does with them
 //! is game logic and is not ported: every part is loaded, and the caller picks (see
 //! `stage_scene`).
+//!
+//! The lights and fog are the exception: one part's lights light the whole stage and one part's
+//! fog covers it (which ones is the game's code: [`lit_by`]); fighters, items and effects have a
+//! light list of their own (`map_plit`). A table in `map_head` picks among the lights and says
+//! what each lights, and the stage's scale moves them (`Ground_801C20E0`, `Ground_801C466C`).
 
 use crate::LoadError;
 use crate::hsd::aobj::{AObj, MatAnim, load_anim_joint, load_mat_anim_joint, pointer_array};
 use crate::hsd::archive::{Archive, HsdError, Result};
-use crate::hsd::light::{Fog, Light, load_fog, load_lights};
+use crate::hsd::light::{AnimatedLight, Fog, LightKind, lflag, load_fog, load_lights};
 use crate::hsd::scene::{JointTree, load_joint};
 use crate::iso::GameFiles;
 use crate::model::{Textures, WorldMesh, world_meshes};
@@ -47,9 +52,30 @@ pub struct Part {
     pub anims: Vec<Vec<Option<AObj>>>,
     /// Its material animation sets (+0x08): each per joint one MatAnim per DObj.
     pub mat_anims: Vec<Vec<Vec<MatAnim>>>,
-    /// Its lights (+0x18).
-    pub lights: Vec<Light>,
-    /// Its fog (+0x1c).
+}
+
+/// The parts (`map_head` indices) whose lights and whose fog the game uses for the whole stage
+/// (the flags in each stage's callback table), by stage file.
+fn lit_by(file: &str) -> Option<(usize, usize)> {
+    Some(match file {
+        "GrIz.dat" => (3, 3),
+        "GrPs.dat" => (2, 2),
+        "GrSt.dat" => (3, 3),
+        "GrOp.dat" => (5, 5),
+        "GrNBa.dat" => (6, 6),
+        "GrNLa.dat" => (3, 4),
+        _ => return None,
+    })
+}
+
+/// What lights a match's scene.
+#[derive(Clone, Debug, Default)]
+pub struct SceneLights {
+    /// The stage's own lights (empty: the game's default ones).
+    pub stage: Vec<AnimatedLight>,
+    /// The lights of fighters, items and effects (likewise).
+    pub actors: Vec<AnimatedLight>,
+    /// The fog; its colour is the background's too (black without one).
     pub fog: Option<Fog>,
 }
 
@@ -101,6 +127,8 @@ impl Rect2 {
 /// A stage file with its parts' joint trees.
 #[derive(Clone, Debug)]
 pub struct StageFile {
+    /// The file's name (empty when it wasn't read from a disc).
+    pub name: String,
     pub archive: Archive,
     /// `grGroundParam` +0 (1 when the file has none).
     pub scale: f32,
@@ -108,6 +136,7 @@ pub struct StageFile {
     pub parts: Vec<Part>,
     /// The general points (spawns, camera limits, blast zones, ...).
     pub points: Vec<Point>,
+    pub lights: SceneLights,
 }
 
 impl StageFile {
@@ -115,10 +144,15 @@ impl StageFile {
     /// modified disc image may have removed it) or isn't a stage file is an error naming it.
     pub fn load(files: &mut GameFiles, name: &str) -> std::result::Result<StageFile, LoadError> {
         let bytes = files.read(name).map_err(|e| LoadError::read(name, e))?;
-        StageFile::parse(&bytes).map_err(|source| LoadError::Damaged {
+        let mut stage = StageFile::parse(&bytes).map_err(|source| LoadError::Damaged {
             file: name.to_owned(),
             source,
-        })
+        })?;
+        // (lights that don't read leave the default ones)
+        name.clone_into(&mut stage.name);
+        let part = lit_by(name);
+        stage.lights = scene_lights(&stage.archive, stage.scale, part).unwrap_or_default();
+        Ok(stage)
     }
 
     pub fn parse(file: &[u8]) -> Result<StageFile> {
@@ -152,24 +186,18 @@ impl StageFile {
                         tree: load_joint(&archive, root)?,
                         anims: sets(&archive, entry + 0x04, load_anim_joint),
                         mat_anims: sets(&archive, entry + 0x08, load_mat_anim_joint),
-                        lights: archive
-                            .ptr(entry + 0x18)
-                            .and_then(|l| load_lights(&archive, l))
-                            .unwrap_or_default(),
-                        fog: match archive.ptr(entry + 0x1c) {
-                            Ok(Some(f)) => load_fog(&archive, f).ok().flatten(),
-                            _ => None,
-                        },
                     });
                 }
             }
         }
         let points = general_points(&archive, head, scale).unwrap_or_default();
         Ok(StageFile {
+            name: String::new(),
             archive,
             scale,
             parts,
             points,
+            lights: SceneLights::default(),
         })
     }
 
@@ -294,6 +322,82 @@ fn sets<T>(a: &Archive, at: u32, load: fn(&Archive, u32) -> Result<T>) -> Vec<T>
         Ok(list) => list.into_iter().filter_map(|o| load(a, o).ok()).collect(),
         Err(_) => Vec::new(),
     }
+}
+
+/// Entries of `map_head`'s light tables looked at (their counts can run past the tables).
+const MAX_LIGHT_ENTRIES: u32 = 256;
+
+/// The value of the entry for `key` in a table of `{pointer, bits}` at `table`: its first byte.
+fn table_bits(a: &Archive, table: Option<u32>, count: u32, key: u32) -> Option<u8> {
+    let table = table?;
+    (0..count.min(MAX_LIGHT_ENTRIES)).find_map(|i| {
+        let at = table.checked_add(i * 8)?;
+        (a.ptr(at).ok()? == Some(key)).then(|| a.u8(at + 4).ok())?
+    })
+}
+
+/// The scene's lights and fog, with the stage's `(light part, fog part)`.
+fn scene_lights(a: &Archive, scale: f32, parts: Option<(usize, usize)>) -> Result<SceneLights> {
+    let Some(head) = a.public("map_head") else {
+        return Ok(SceneLights::default());
+    };
+    a.bytes(head, 0x28)?;
+    let (arr, count) = (a.ptr(head + 0x08)?, a.u32(head + 0x0c)?);
+    let entry = |i: usize| {
+        let i = u32::try_from(i).ok().filter(|&i| i < count)?;
+        arr?.checked_add(i * PART_SIZE)
+    };
+    let picks = (a.ptr(head + 0x18)?, a.u32(head + 0x1c)?);
+    let loops = (a.ptr(head + 0x20)?, a.u32(head + 0x24)?);
+    let list = |at: Option<u32>| -> Result<Vec<AnimatedLight>> {
+        let mut lights = load_lights(a, at)?;
+        // what the table says of a light, if anything: specular, diffuse, shadows
+        let pick = |desc: u32| table_bits(a, picks.0, picks.1, desc).filter(|b| b & 0xe0 != 0);
+        if lights.iter().any(|(desc, _)| pick(*desc).is_some()) {
+            // then only the lights it names stay (and the ambient ones)
+            lights.retain_mut(|(desc, l)| {
+                let l = &mut l.light;
+                if l.kind == LightKind::Ambient {
+                    return true;
+                }
+                let Some(b) = pick(*desc) else { return false };
+                l.flags &= !(lflag::DIFFUSE | lflag::SPECULAR);
+                if b & 0x80 != 0 {
+                    l.flags |= lflag::SPECULAR;
+                }
+                if b & 0x40 != 0 {
+                    l.flags |= lflag::DIFFUSE;
+                }
+                true
+            });
+        }
+        Ok(lights
+            .into_iter()
+            .map(|(_, mut l)| {
+                let named = |n: u32| table_bits(a, loops.0, loops.1, n).is_some_and(|b| b & 0x80 != 0);
+                l.looping = l.anim.is_some_and(named);
+                l.scale = scale;
+                l
+            })
+            .collect())
+    };
+    let stage = parts.and_then(|p| entry(p.0));
+    let fog = parts.and_then(|p| entry(p.1));
+    Ok(SceneLights {
+        stage: match stage {
+            Some(e) => list(a.ptr(e + 0x18)?)?,
+            None => Vec::new(),
+        },
+        actors: list(a.public("map_plit"))?,
+        fog: match fog.map(|e| a.ptr(e + 0x1c)) {
+            Some(Ok(Some(f))) => load_fog(a, f)?.map(|f| Fog {
+                start: f.start * scale,
+                end: f.end * scale,
+                ..f
+            }),
+            _ => None,
+        },
+    })
 }
 
 /// Bytes per general-points entry and per point in it.

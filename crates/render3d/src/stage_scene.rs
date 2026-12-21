@@ -1,5 +1,5 @@
 //! A stage at a frame: its parts posed by their joint animations, their materials by their
-//! material animations, and the lights each part is lit with.
+//! material animations, and the scene's lights and fog.
 //!
 //! The file says how its parts move (AnimJoint / MatAnim sets, HSDLib's layouts); which sets a
 //! match plays and what the stage's own code adds is game logic and not ported. The choices here
@@ -18,6 +18,7 @@
 use crate::anim::{Srt, rest_pose, track};
 use crate::hsd::aobj::{AObj, jtrack};
 use crate::hsd::archive::Result;
+use crate::hsd::light::{AnimatedLight, Fog};
 use crate::hsd::scene::{JointTree, Spline};
 use crate::material::{Lighting, TexTable, animate, hidden_joints, tex_table, visibility};
 use crate::model::{PreparedModel, Textures, WorldMesh};
@@ -112,11 +113,63 @@ fn stadium_normal_form(part_index: usize) -> Form {
     }
 }
 
+/// How the stage's code has a part drawn (the flags its setup functions set).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct PartLook {
+    /// 2 is drawn first, then 1, then 0 (the only one mixed with fighters and items).
+    layer: u8,
+    no_fog: bool,
+    /// Render mode bits added to the materials of a joint and everything under it.
+    adds: Option<(usize, u32)>,
+}
+
+/// [`PartLook`] of a stage file's part, by its `map_head` index.
+fn part_look(file: &str, part: usize) -> PartLook {
+    use crate::model::rmode::{NO_ZUPDATE, Z_ALWAYS};
+    let layer = |layer| PartLook {
+        layer,
+        ..PartLook::default()
+    };
+    match (file, part) {
+        ("GrNBa.dat", 1..=5) => layer(2),
+        ("GrNLa.dat", 1 | 3) => layer(1),
+        ("GrNLa.dat", 4..=9) => layer(2),
+        ("GrSt.dat", 1) => PartLook {
+            layer: 2,
+            adds: Some((1, NO_ZUPDATE)),
+            ..PartLook::default()
+        },
+        // the sky: behind everything whatever its depth
+        ("GrOp.dat", 3) => PartLook {
+            layer: 2,
+            no_fog: true,
+            adds: Some((0, NO_ZUPDATE | Z_ALWAYS)),
+        },
+        ("GrOp.dat", 2) => layer(2),
+        ("GrOp.dat", 5 | 7) | ("GrIz.dat", 1 | 3) | ("GrPs.dat", 1 | 2) => layer(1),
+        _ => PartLook::default(),
+    }
+}
+
+/// `joint` is `top` or under it.
+fn under(tree: &JointTree, joint: usize, top: usize) -> bool {
+    let mut at = Some(joint);
+    // (parents come before their children, so this ends)
+    while let Some(j) = at {
+        if j == top {
+            return true;
+        }
+        at = tree.joints.get(j).and_then(|x| x.parent).filter(|&p| p < j);
+    }
+    false
+}
+
 struct PartScene {
     /// Index into the source's [`StageFile::parts`].
     part: usize,
     /// 0 for the stage file, `k + 1` for [`StageScene::extras`]`[k]`.
     src: usize,
+    layer: u8,
     form: Form,
     model: PreparedModel,
     anim: Option<usize>,
@@ -171,8 +224,24 @@ pub struct StageScene {
     pub extras: Vec<(u16, StageFile)>,
     pub textures: Textures,
     parts: Vec<PartScene>,
-    /// Each part's lighting, by position in the posed meshes' groups.
-    pub lighting: Vec<Lighting>,
+}
+
+/// What a frame of the scene is lit with.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct SceneLighting {
+    pub stage: Lighting,
+    /// Fighters, items and effects.
+    pub actors: Lighting,
+    /// On everything but effects.
+    pub fog: Option<Fog>,
+}
+
+impl SceneLighting {
+    /// The colour behind everything.
+    pub fn background(&self) -> [f32; 3] {
+        self.fog
+            .map_or([0.0; 3], |f| [f.color[0], f.color[1], f.color[2]])
+    }
 }
 
 /// A stage's meshes at a frame, always the same meshes in the same order.
@@ -181,8 +250,10 @@ pub struct StagePose {
     pub meshes: Vec<WorldMesh>,
     /// Hidden by a joint visibility track.
     pub visible: Vec<bool>,
-    /// The lighting group (index into [`StageScene::lighting`]) of each mesh.
-    pub group: Vec<usize>,
+    /// The layer each mesh is drawn in: 2 first, then 1, then 0 together with the fighters.
+    pub layer: Vec<u8>,
+    /// The part (its place among its file's drawn parts) each mesh belongs to.
+    pub part: Vec<usize>,
 }
 
 impl StageScene {
@@ -209,11 +280,19 @@ impl StageScene {
     fn with_extras(file: StageFile, extras: Vec<(u16, StageFile)>) -> Result<StageScene> {
         let mut textures = Textures::default();
         let mut parts = Vec::new();
-        let mut lighting = Vec::new();
         let sources = std::iter::once((None, &file)).chain(extras.iter().map(|(k, f)| (Some(*k), f)));
         for (src, (kind, file)) in sources.enumerate() {
             for (pi, p) in file.parts.iter().enumerate() {
-                let model = PreparedModel::with_hidden(&file.archive, &p.tree, &mut textures, &|_| true)?;
+                let mut model = PreparedModel::with_hidden(&file.archive, &p.tree, &mut textures, &|_| true)?;
+                let look = part_look(&file.name, p.index);
+                for m in &mut model.meshes {
+                    m.material.no_fog = look.no_fog;
+                    if let Some((top, bits)) = look.adds
+                        && under(&p.tree, m.joint, top)
+                    {
+                        m.material.render_mode |= bits;
+                    }
+                }
                 let anim = (!p.anims.is_empty()).then_some(0);
                 let mat = (!p.mat_anims.is_empty()).then_some(0);
                 let mesh_mat: Vec<Option<(usize, usize)>> = model
@@ -240,10 +319,10 @@ impl StageScene {
                         }
                     }
                 }
-                lighting.push(Lighting::of(&p.lights, p.fog));
                 parts.push(PartScene {
                     part: pi,
                     src,
+                    layer: look.layer,
                     form: kind.map_or(Form::Always, Form::Whole),
                     model,
                     anim,
@@ -263,7 +342,6 @@ impl StageScene {
             extras,
             textures,
             parts,
-            lighting,
         })
     }
 
@@ -284,12 +362,27 @@ impl StageScene {
         self
     }
 
+    /// The lights and fog at replay frame `frame`.
+    pub fn lighting(&self, frame: i32) -> SceneLighting {
+        let t = (frame - FIRST_FRAME).max(0) as f32;
+        let at = |list: &[AnimatedLight]| {
+            let lights: Vec<_> = list.iter().map(|l| l.at(t)).collect();
+            Lighting::of(&lights)
+        };
+        let l = &self.file.lights;
+        SceneLighting {
+            stage: at(&l.stage),
+            actors: at(&l.actors),
+            fog: l.fog,
+        }
+    }
+
     /// The meshes at replay frame `frame` (see [`FIRST_FRAME`]), with what the replay recorded.
     pub fn pose(&self, frame: i32, events: &StageEvents) -> StagePose {
         let t = (frame - FIRST_FRAME).max(0) as f32;
         let mut out = StagePose::default();
         let fields = events.stadium.unwrap_or_default();
-        for (g, ps) in self.parts.iter().enumerate() {
+        for ps in &self.parts {
             if ps.left_out {
                 continue;
             }
@@ -339,7 +432,8 @@ impl StageScene {
                         || (picture.is_none() && m.joint == RUN_TIME_LAYER));
                 out.visible
                     .push(shown && !hidden.get(m.joint).copied().unwrap_or(false));
-                out.group.push(g);
+                out.layer.push(ps.layer);
+                out.part.push(ps.part);
                 out.meshes.push(m);
             }
         }
@@ -732,7 +826,12 @@ mod tests {
             assert!(!a.meshes.is_empty(), "{name}");
             assert_eq!(a.meshes.len(), b.meshes.len(), "{name}");
             assert_eq!(a.visible.len(), a.meshes.len());
-            assert!(a.group.iter().all(|&g| g < scene.lighting.len()));
+            assert_eq!(a.layer.len(), a.meshes.len());
+            let lit = scene.lighting(3000);
+            assert!(
+                !lit.stage.lights.is_empty() && !lit.actors.lights.is_empty(),
+                "{name}"
+            );
         }
     }
 }

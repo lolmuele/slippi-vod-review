@@ -93,9 +93,7 @@ impl eframe::App for App {
                     * Mat4::from_scale(Vec3::new(2.0 / w, 2.0 / h, -0.001));
                 let frame = Frame {
                     view_proj,
-                    light: Vec3::new(0.3, 0.7, 0.6),
-                    clear: Some([0.1, 0.11, 0.13, 1.0]),
-                    clear_depth: true,
+                    view: Mat4::IDENTITY,
                 };
                 let (gpu, sprites) = (self.gpu.clone(), self.sprites.clone());
                 let cb = egui_glow::CallbackFn::new(move |_info, painter| {
@@ -103,12 +101,7 @@ impl eframe::App for App {
                     if let Ok(g) = gpu.lock()
                         && let Some(r) = &g.renderer
                     {
-                        use eframe::glow::HasContext;
-                        // SAFETY: clearing the current framebuffer of the callback's context.
-                        unsafe {
-                            gl.clear_color(0.1, 0.11, 0.13, 1.0);
-                            gl.clear(eframe::glow::COLOR_BUFFER_BIT | eframe::glow::DEPTH_BUFFER_BIT);
-                        }
+                        svr_render3d_gl::clear(gl, [0.1, 0.11, 0.13]);
                         r.paint(gl, &frame, &sprites);
                     }
                 });

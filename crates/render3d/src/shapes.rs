@@ -7,9 +7,15 @@ use glam::{Mat4, Vec3};
 
 fn mesh(pos: Vec<f32>, nrm: Vec<f32>, indices: Vec<u32>, cull: Cull, translucent: bool) -> WorldMesh {
     let n = pos.len() / 3;
+    let material = Material {
+        ambient: [1.0; 4],
+        render_mode: rmode::VERTEX,
+        ..Material::plain()
+    };
     WorldMesh {
         dobj: 0,
         joint: 0,
+        origin: [0.0; 3],
         pos,
         nrm,
         clr: vec![1.0; n * 4],
@@ -18,10 +24,10 @@ fn mesh(pos: Vec<f32>, nrm: Vec<f32>, indices: Vec<u32>, cull: Cull, translucent
         indices,
         points: false,
         cull,
-        material: Material {
-            ambient: [1.0; 4],
-            render_mode: rmode::DIFFUSE | rmode::VERTEX | if translucent { rmode::XLU } else { 0 },
-            ..Material::plain()
+        material: if translucent {
+            material.see_through()
+        } else {
+            material
         },
         billboard: None,
     }
@@ -123,7 +129,7 @@ mod tests {
         let m = platform(16);
         assert!(m.indices.iter().all(|&i| (i as usize) < m.pos.len() / 3));
         assert_eq!(m.indices.len(), 16 * 9);
-        assert!(!m.material.translucent());
+        assert_eq!(m.material.pass, crate::model::Pass::Opaque);
     }
 
     #[test]
