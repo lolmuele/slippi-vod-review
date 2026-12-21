@@ -2,8 +2,8 @@
 //!
 //! An item's description is an *article* (HSDLib's `SBM_Article`, MIT, Ploaj): +0 its common
 //! attributes (`SBM_ItemCommonAttr`: +0x60 the model scale), +4 its own attributes, +0xC its
-//! states (`SBM_ItemState`, 0x10 each: +0 an animation-joint tree, +4 a material animation), +0x10
-//! its model (`SBM_ItemModel`: +0 the root joint, +8 the joint it is held by). The common items'
+//! states (`SBM_ItemState`, 0x10 each: +0 an animation-joint tree, +4 a material animation,
+//! +0xC a script), +0x10 its model (`SBM_ItemModel`: +0 the root joint, +8 the joint it is held by). The common items'
 //! articles are a list in `ItCo.dat`'s `itPublicData` (+4); a fighter's projectiles and props are
 //! a list in its data file (`ftData` +0x48, HSDLib's `SBM_FighterData.Articles`). Both lists are
 //! arrays of pointers without a stored length, sized as HSDLib sizes them (up to the next thing in
@@ -21,6 +21,7 @@ use crate::hsd::scene::{JointTree, jflag, load_joint};
 use crate::iso::GameFiles;
 use crate::model::{PreparedModel, Textures, WorldMesh};
 use crate::pose::pose;
+use crate::script::{self, Script};
 use glam::{Mat4, Vec3};
 use std::collections::HashMap;
 
@@ -34,10 +35,11 @@ const TRACK_BRANCH: u8 = 12;
 const MAX_LIST: usize = 256;
 
 /// One state of an article: its joint animation, if it has one (a state without one leaves the
-/// model in its rest pose).
+/// model in its rest pose), and its script (the state's +0xC: hitboxes and values its code reads).
 #[derive(Clone, Debug, PartialEq)]
 pub struct StateAnimation {
     pub joints: Option<JointAnimation>,
+    pub script: Script,
 }
 
 /// An article: an item's model, scale and states.
@@ -110,7 +112,11 @@ impl Article {
                     Some(j) => JointAnimation::parse(a, j).ok(),
                     None => None,
                 };
-                states.push(StateAnimation { joints });
+                let script = match a.ptr(s + 0x0c)? {
+                    Some(at) => script::parse_item(a, at),
+                    None => Script::default(),
+                };
+                states.push(StateAnimation { joints, script });
             }
         }
         Ok(Some(Article {
@@ -193,8 +199,8 @@ pub fn source(kind: u16) -> Option<Source> {
         0x50 => art("Sk", 1), // and held
         0x51 => art("Pk", 0), // Pikachu's Thunder
         0x52 => art("Pc", 0), // Pichu's
-        0x53 => art("Mr", 1), // Mario's cape
-        0x54 => art("Dr", 0), // Dr. Mario's sheet
+        0x53 => art("Mr", 2), // Mario's cape
+        0x54 => art("Dr", 3), // Dr. Mario's sheet
         0x56 => art("Ys", 0), // Yoshi's egg, thrown
         0x59 => art("Pk", 1), // Thunder Jolt
         0x5a => art("Pk", 2),
@@ -298,6 +304,14 @@ impl ItemModel {
             }
         }
         v
+    }
+
+    /// Every joint's world matrix for the item in state `state`, `age` frames into it, at
+    /// `place` (as [`ItemModel::pose`] takes it).
+    pub fn joints(&self, state: u8, age: f32, place: Mat4) -> Vec<Mat4> {
+        let (srt, _) = self.srt(state, age);
+        let place = place * Mat4::from_scale(Vec3::splat(self.article.scale));
+        pose(&self.article.tree, &srt, place)
     }
 
     /// The item in state `state`, `age` frames into it, at `place` (its position and facing; the

@@ -13,6 +13,7 @@ mod colors;
 mod effects;
 mod fighters;
 mod follow;
+mod item_effects;
 mod items;
 
 use super::twod::frames::GameFrames;
@@ -139,6 +140,8 @@ pub struct ThreeDSource {
     effects_shown: Option<Frame>,
     /// The particles of the frame shown (drawn as sprites for the camera of each paint).
     particles: Vec<Vec<svr_render3d::particles::sim::Particle>>,
+    /// The colour a strong hit lays over the whole picture on the frame shown (RGBA, 0..1).
+    flash: Option<[f32; 4]>,
     /// The sword trails of the frame shown.
     trails: Vec<svr_render3d::particles::Sprite>,
     /// The side panel's "Items and projectiles" switch, and the frame and switch the items were
@@ -190,7 +193,7 @@ impl ThreeDSource {
                 let scene = load(&path, stage, &cast).map(|mut s| {
                     s.items = items::load(&path, &kinds);
                     let codes: Vec<&str> = s.fighters.iter().map(|f| f.assets.code.as_str()).collect();
-                    s.effects = effects::load(&path, &codes);
+                    s.effects = effects::load(&path, &codes, &kinds);
                     s
                 });
                 let _ = tx.send(scene);
@@ -210,6 +213,7 @@ impl ThreeDSource {
             effect_pending: Arc::default(),
             effects_shown: None,
             particles: Vec::new(),
+            flash: None,
             trails: Vec::new(),
             show_items: true,
             items_shown: None,
@@ -287,7 +291,14 @@ impl ThreeDSource {
         // the fighters' colour animations, for their looks and the effects they start
         let colors = (self.shown != Some(frame) || self.effects_shown != Some(frame)).then(|| {
             let table = scene.effects.colors.as_ref();
-            colors::run(table, &scene.fighters, game, frame, frame - effects::LOOKBACK)
+            colors::run(
+                table,
+                &scene.fighters,
+                &scene.items,
+                game,
+                frame,
+                frame - effects::LOOKBACK,
+            )
         });
         let colors = colors.unwrap_or_default();
         if self.shown != Some(frame) {
@@ -319,8 +330,16 @@ impl ThreeDSource {
         }
         if self.effects_shown != Some(frame) {
             self.effects_shown = Some(frame);
-            let shown = effects::pose(&scene.effects, &scene.fighters, game, frame, &colors);
+            let shown = effects::pose(
+                &scene.effects,
+                &scene.items,
+                &scene.fighters,
+                game,
+                frame,
+                &colors,
+            );
             self.particles = shown.particles;
+            self.flash = colors::background(scene.effects.background.as_ref(), &colors, frame);
             self.trails = shown.trails;
             if let Ok(mut p) = self.effect_pending.lock() {
                 *p = Some(shown.models);
@@ -358,6 +377,7 @@ impl ThreeDSource {
             }
             sprites.extend(s);
         }
+        sprites.sort_by_key(|s| s.order);
         let trails = self.trails.clone();
 
         let (gpu, pending) = (self.gpu.clone(), self.pending.clone());
@@ -391,11 +411,6 @@ impl ThreeDSource {
                 f.clear = None;
                 f.clear_depth = false;
             }
-            // particles before the fighters: they don't test depth (except some), and in the game
-            // a fighter covers the spark of a hit on it
-            if let Some(p) = &g.particles {
-                p.paint(gl, &f, &sprites);
-            }
             if let Some(fg) = &mut g.fighters {
                 fg.paint(gl, &mut f, new.fighters);
             }
@@ -405,17 +420,25 @@ impl ThreeDSource {
             if let Some(fg) = &g.fighters {
                 fg.paint_shields(gl, &mut f);
             }
-            let new = effect_pending.lock().ok().and_then(|mut p| p.take());
-            g.effects.paint(gl, &scene.effects, new, &f);
-            // sword trails after the fighters: depth-tested, so a swing in front of the body shows
+            // the game's order: sword trails with the fighters, then effect models, then particles
             if let Some(p) = &g.particles {
                 p.paint(gl, &f, &trails);
+            }
+            let new = effect_pending.lock().ok().and_then(|mut p| p.take());
+            g.effects.paint(gl, &scene.effects, new, &f);
+            if let Some(p) = &g.particles {
+                p.paint(gl, &f, &sprites);
             }
         });
         ui.painter().add(egui::PaintCallback {
             rect,
             callback: Arc::new(cb),
         });
+        if let Some(c) = self.flash {
+            let [r, g, b, a] = c.map(|v| (v * 255.0).round() as u8);
+            let color = egui::Color32::from_rgba_unmultiplied(r, g, b, a);
+            ui.painter().rect_filled(rect, 0.0, color);
+        }
     }
 }
 
@@ -553,12 +576,12 @@ mod tests {
         let cast: Cast = fighters::cast(&l.game);
         let mut s = load(Path::new(&iso), l.game.stage, &cast).unwrap();
         let codes: Vec<&str> = s.fighters.iter().map(|f| f.assets.code.as_str()).collect();
-        s.effects = effects::load(Path::new(&iso), &codes);
+        s.effects = effects::load(Path::new(&iso), &codes, &[]);
         let table = s.effects.colors.as_ref();
         assert!(table.is_some());
         let at = |frame: Frame, track: usize| {
             let k = s.fighters.iter().position(|f| f.track == track).unwrap();
-            colors::run(table, &s.fighters, &l.game, frame, frame)[k].look
+            colors::run(table, &s.fighters, &s.items, &l.game, frame, frame)[k].look
         };
         // Falcon Punch (hit on 4044, strongest level): yellow, orange, none, yellow
         let yellow = |frame| at(frame, 0).color.map(|c| c[1] > 0.6);

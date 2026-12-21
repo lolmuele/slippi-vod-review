@@ -1,0 +1,318 @@
+//! What items and projectiles show besides their models: the effects their own code starts (see
+//! `svr_render3d::effects::items`) and where their hitboxes land on a fighter.
+
+use super::super::twod::frames::{GameFrames, ItemState};
+use super::effects::{EffectLibrary, Length, Run, Shown, Target, particles, show_model};
+use super::items::place;
+use glam::{Mat3, Mat4, Vec3};
+use std::collections::BTreeMap;
+use std::f32::consts::FRAC_PI_2;
+use svr_core::Frame;
+use svr_render3d::effects::dispatch::Thing;
+use svr_render3d::effects::hits;
+use svr_render3d::effects::items::{self, Hold, ITEMS, ItemEffect, Now, SHELL_LIFE, What, When};
+use svr_render3d::item::ItemLibrary;
+use svr_render3d::particles::place::scale_of;
+use svr_render3d::particles::{Put, Rng, Space};
+use svr_render3d::script::Hitbox;
+
+/// How far back an item's effect is followed (longer than any projectile flies).
+const ITEM_LOOKBACK: i32 = 400;
+
+/// An effect that isn't on an item any more shows for less than this.
+const LEFT_OVER: i32 = 120;
+
+/// The items there on `frame` (none outside the replay).
+fn items_on(game: &GameFrames, frame: Frame) -> &[ItemState] {
+    if (game.first..=game.last).contains(&frame) {
+        game.items(frame)
+    } else {
+        &[]
+    }
+}
+
+/// One item's frames, oldest first.
+struct Track {
+    frames: Vec<(Frame, ItemState)>,
+}
+
+impl Track {
+    fn at(&self, f: Frame) -> Option<&ItemState> {
+        let i = self.frames.binary_search_by_key(&f, |(n, _)| *n).ok()?;
+        self.frames.get(i).map(|(_, it)| it)
+    }
+
+    /// The item on `f`, or where it last was before.
+    fn latest(&self, f: Frame) -> Option<&ItemState> {
+        let i = self.frames.partition_point(|(n, _)| *n <= f);
+        self.frames.get(i.checked_sub(1)?).map(|(_, it)| it)
+    }
+
+    fn now(&self, f: Frame) -> Option<Now> {
+        self.at(f).map(|it| Now {
+            state: it.state,
+            age: it.state_age,
+            vel: it.vel,
+            owner: it.owner,
+        })
+    }
+}
+
+/// Joint `joint` of `it` in the world: its model's, or its place when it has no model or no such
+/// joint.
+fn joint_of(lib: &ItemLibrary, it: &ItemState, joint: usize) -> Mat4 {
+    lib.models
+        .get(&it.kind)
+        .and_then(|m| {
+            let at = place(it, m.article.turns);
+            m.joints(it.state, it.state_age as f32, at).get(joint).copied()
+        })
+        .filter(|m| m.is_finite())
+        .unwrap_or_else(|| place(it, false))
+}
+
+/// Add the effects the items' code started that still show on `frame`.
+pub fn show(lib: &EffectLibrary, models: &ItemLibrary, game: &GameFrames, frame: Frame, out: &mut Shown) {
+    let mut tracks: BTreeMap<(u16, u32), Track> = BTreeMap::new();
+    let from = (frame - ITEM_LOOKBACK).max(game.first);
+    for f in from..=frame {
+        for it in items_on(game, f).iter().filter(|it| items::has(it.kind)) {
+            let t = tracks
+                .entry((it.kind, it.spawn_id))
+                .or_insert(Track { frames: Vec::new() });
+            t.frames.push((f, *it));
+        }
+    }
+    for ((kind, spawn), track) in &tracks {
+        let (Some(&(first, _)), Some(&(last, _))) = (track.frames.first(), track.frames.last()) else {
+            continue;
+        };
+        if last < frame - LEFT_OVER {
+            continue;
+        }
+        for (ei, e) in ITEMS.iter().enumerate().filter(|(_, e)| e.kinds.contains(kind)) {
+            for f0 in first..=(last + 1).min(frame) {
+                // an item already there when the search starts wasn't made then
+                if f0 == from && from > game.first {
+                    continue;
+                }
+                let (before, now) = (track.now(f0 - 1), track.now(f0));
+                if !items::starts(e.when, before.as_ref(), now.as_ref()) {
+                    continue;
+                }
+                let seed = u64::from(*spawn) << 40 ^ (f0 as u64) << 16 ^ (ei as u64) << 8 ^ 0x4954;
+                one(lib, models, track, e, f0, frame, seed, out);
+            }
+        }
+    }
+}
+
+/// Effect `e` of the item `track`, started on `f0`, as it shows on `frame`.
+#[allow(clippy::too_many_arguments)]
+fn one(
+    lib: &EffectLibrary,
+    models: &ItemLibrary,
+    track: &Track,
+    e: &ItemEffect,
+    f0: Frame,
+    frame: Frame,
+    seed: u64,
+    out: &mut Shown,
+) {
+    let Some(it) = track.latest(f0).copied() else {
+        return;
+    };
+    let age = frame - f0;
+    if std::env::var_os("SVR_FX_DEBUG").is_some() {
+        eprintln!(
+            "item: frame {frame} kind {:#x} state {} {:x?} from {f0}",
+            it.kind, it.state, e.what
+        );
+    }
+    let offset = Vec3::from(e.offset);
+    let joint = |t: i32| {
+        let it = track.latest(f0 + t)?;
+        Some(Mat4::from_translation(offset) * joint_of(models, it, e.joint))
+    };
+    let Some(m) = joint(0) else { return };
+    let mut start = m.w_axis.truncate();
+    if e.hold == Hold::FixedAlong {
+        start -= Vec3::new(it.vel[0], it.vel[1], 0.0);
+    }
+    // the item takes what is on it along when it goes, or its state's end does
+    let gone = (f0..=frame).find(|&f| match (e.when, track.at(f)) {
+        (_, None) => true,
+        (When::While(state), Some(i)) => i.state != state,
+        _ => false,
+    });
+    let fixed = matches!(e.hold, Hold::Fixed | Hold::FixedFacing | Hold::FixedAlong);
+    let stop = gone.map(|g| g - f0).filter(|_| !fixed);
+    let turn = match e.hold {
+        Hold::SpaceFacing | Hold::FixedFacing => Mat3::from_rotation_y(it.facing.signum() * FRAC_PI_2),
+        Hold::FixedAlong => {
+            Mat3::from_rotation_z(it.vel[1].atan2(it.vel[0])) * Mat3::from_rotation_y(FRAC_PI_2)
+        }
+        _ => Mat3::IDENTITY,
+    };
+    let thing = match e.what {
+        What::Thing(t) => t,
+        What::AnyOf(id, n) => {
+            let pick = (Rng::new(seed ^ 0x5a).unit() * n as f32) as u32;
+            Thing::Generator(id + pick.min(n.saturating_sub(1)))
+        }
+        What::Shell => {
+            shell(lib, start, age, seed, out);
+            return;
+        }
+    };
+    match thing {
+        Thing::Model { file, index } => {
+            let Some(key) = lib.key(file, index) else { return };
+            let placed = |_: i32| Some(Mat4::from_translation(start) * Mat4::from_mat3(turn));
+            show_model(lib, key, &placed, age, 0, Length::Animation(None), seed, out);
+        }
+        Thing::Generator(id) => {
+            let own = Space::at(start).turned(turn);
+            let put = match e.hold {
+                Hold::Joint => Put::Joint(m),
+                Hold::Fixed => Put::At(start),
+                Hold::FixedFacing | Hold::FixedAlong => Put::Space(own),
+                Hold::Space | Hold::SpaceFacing => Put::JointSpace {
+                    joint: m,
+                    space: own,
+                    scale: false,
+                },
+                Hold::SpaceSized => Put::JointSpace {
+                    joint: m,
+                    space: own.scaled(scale_of(m)),
+                    scale: false,
+                },
+            };
+            let run = Run {
+                joint: (!fixed).then_some(&joint as &dyn Fn(i32) -> Option<Mat4>),
+                stop,
+                ..Run::of(id, put)
+            };
+            particles(lib, &run, seed, age, &mut out.particles);
+        }
+    }
+}
+
+/// The pieces of an egg's shell that broke `age` frames ago at `at`.
+pub fn shell(lib: &EffectLibrary, at: Vec3, age: i32, seed: u64, out: &mut Shown) {
+    for (i, p) in items::shell(seed).into_iter().enumerate() {
+        let Some(key) = lib.key(0, p.model) else { continue };
+        let placed = |t: i32| Some(Mat4::from_translation(at + p.flown(t)) * Mat4::from_mat3(p.turn));
+        let length = Length::Animation(Some(SHELL_LIFE));
+        show_model(lib, key, &placed, age, 0, length, seed ^ i as u64, out);
+    }
+}
+
+/// Items that hurt their own thrower too: the common items, Link's and Young Link's bombs.
+fn hurts_owner(kind: u16) -> bool {
+    kind <= 0x2a || matches!(kind, 0x3a | 0x3b)
+}
+
+/// Where on `hit` an item's hitbox came nearest one of the `targets` of the fighter at `port`:
+/// how far it was off (0: it touched), the point on the target and the hitbox. The first that
+/// touches wins, as in the game.
+pub fn touching(
+    models: &ItemLibrary,
+    game: &GameFrames,
+    port: Option<u8>,
+    hit: Frame,
+    targets: &[Target],
+) -> Option<(f32, Vec3, Hitbox)> {
+    let mut best: Option<(f32, Vec3, Hitbox)> = None;
+    let (then, now) = (items_on(game, hit - 1), items_on(game, hit));
+    // each as it was the frame before, moved on (a projectile is gone or in another state once
+    // it hit), and the ones made on this frame or changed
+    let moved = then.iter().map(|b| {
+        let same = |i: &&ItemState| i.spawn_id == b.spawn_id && i.kind == b.kind;
+        let to = match now.iter().find(same) {
+            Some(n) => [n.x, n.y],
+            None => [b.x + b.vel[0], b.y + b.vel[1]],
+        };
+        let after = ItemState {
+            x: to[0],
+            y: to[1],
+            state_age: b.state_age + 1,
+            ..*b
+        };
+        (*b, after)
+    });
+    let changed = now.iter().filter(|n| n.state_age == 0).map(|n| (*n, *n));
+    for (from, to) in moved.chain(changed) {
+        if from.owner.is_some() && from.owner == port && !hurts_owner(from.kind) {
+            continue;
+        }
+        let Some(m) = models.models.get(&from.kind) else {
+            continue;
+        };
+        let Some(state) = m.article.states.get(usize::from(from.state)) else {
+            continue;
+        };
+        let on = hits::active(&state.script, to.state_age as f32);
+        if on.iter().all(Option::is_none) {
+            continue;
+        }
+        let joints = |it: &ItemState| m.joints(it.state, it.state_age as f32, place(it, m.article.turns));
+        let (a, b) = (joints(&from), joints(&to));
+        for h in on.into_iter().flatten() {
+            let bone = usize::from(h.bone);
+            let (Some(from), Some(to)) = (a.get(bone), b.get(bone)) else {
+                continue;
+            };
+            let (from, to) = (from.transform_point3(h.offset), to.transform_point3(h.offset));
+            for &(ta, tb, hr, tm) in targets {
+                let (p, overlap) = hits::touch(from, to, h.size, ta, tb, hr, tm);
+                if !p.is_finite() {
+                    continue;
+                }
+                if overlap >= 0.0 {
+                    return Some((0.0, p, h));
+                }
+                if best.is_none_or(|(g, _, _)| -overlap < g) {
+                    best = Some((-overlap, p, h));
+                }
+            }
+        }
+    }
+    best
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn item(state: u8, x: f32) -> ItemState {
+        ItemState {
+            kind: 0x5f,
+            x,
+            y: 1.0,
+            owner: Some(0),
+            state,
+            state_age: 0,
+            facing: 1.0,
+            vel: [1.0, 0.0],
+            spawn_id: 3,
+            misc: None,
+        }
+    }
+
+    #[test]
+    fn an_item_that_is_gone_stays_where_it_was() {
+        let t = Track {
+            frames: vec![(10, item(0, 1.0)), (11, item(0, 2.0))],
+        };
+        assert!(t.at(12).is_none() && t.now(9).is_none());
+        assert_eq!(t.latest(15).map(|i| i.x), Some(2.0));
+        assert!(t.latest(9).is_none());
+    }
+
+    #[test]
+    fn an_item_without_a_model_is_followed_by_its_place() {
+        let m = joint_of(&ItemLibrary::default(), &item(0, 4.0), 2);
+        assert_eq!(m.w_axis.truncate(), Vec3::new(4.0, 1.0, 0.0));
+    }
+}

@@ -10,6 +10,7 @@
 use super::super::twod::frames::{GameFrames, PlayerState, PlayerTrack};
 use super::colors::Colors;
 use super::fighters::{Fighter, shown};
+use super::item_effects;
 use glam::{Mat3, Mat4, Vec2, Vec3};
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -24,11 +25,13 @@ use svr_render3d::effects::events::{
     state_left,
 };
 use svr_render3d::effects::hits::{self, Landed, SparkLimits};
+use svr_render3d::effects::items as item_list;
 use svr_render3d::effects::launch::{self, FlyFrame, SmokeTimes};
 use svr_render3d::effects::moves::{self, At, Hold, MoveEffect, Param, Start, Turn};
 use svr_render3d::effects::{EffectFile, PosedEffect, PreparedEffect};
 use svr_render3d::hsd::archive::Archive;
 use svr_render3d::iso::GameFiles;
+use svr_render3d::item::ItemLibrary;
 use svr_render3d::model::Textures;
 use svr_render3d::particles::Sprite;
 use svr_render3d::particles::place::{started_by_model, turn_of};
@@ -64,6 +67,8 @@ pub struct EffectLibrary {
     sparks: Option<SparkLimits>,
     /// The fighters' colour animations (`None`: `PlCo.dat` didn't read).
     pub colors: Option<svr_render3d::colanim::Table>,
+    /// The background's (`None`: `LbBf.dat` didn't read).
+    pub background: Option<svr_render3d::colanim::Table>,
     /// What shields are sized and tinted by (`None`: `PlCo.dat` didn't read).
     pub shield: Option<shield::Look>,
 }
@@ -96,8 +101,9 @@ pub fn model_key(file: usize, model: usize) -> usize {
 }
 
 /// Read the effect files from the disc at `iso` (runs on the loader thread): `EfCoData.dat`, the
-/// fighters' (`codes`) own and those their action effects need. What can't be read is logged and left out.
-pub fn load(iso: &Path, codes: &[&str]) -> EffectLibrary {
+/// fighters' (`codes`) own, those their action effects need and those the items (`kinds`) do.
+/// What can't be read is logged and left out.
+pub fn load(iso: &Path, codes: &[&str], kinds: &[u16]) -> EffectLibrary {
     let mut lib = EffectLibrary::default();
     let mut files = match GameFiles::open_iso(iso) {
         Ok(f) => f,
@@ -113,7 +119,10 @@ pub fn load(iso: &Path, codes: &[&str]) -> EffectLibrary {
     let moved = moves::files_for(codes.iter().copied())
         .into_iter()
         .filter_map(dispatch::file_name);
-    for name in own.chain(moved) {
+    let thrown = item_list::files_for(kinds.iter().copied())
+        .into_iter()
+        .filter_map(dispatch::file_name);
+    for name in own.chain(moved).chain(thrown) {
         if !names.contains(&name) {
             names.push(name);
         }
@@ -133,6 +142,14 @@ pub fn load(iso: &Path, codes: &[&str]) -> EffectLibrary {
         }
         Ok(Err(e)) => eprintln!("3D view: PlCo.dat: {e}"),
         Err(e) => eprintln!("3D view: PlCo.dat: {e}"),
+    }
+    let background = files.read("LbBf.dat").map_err(|e| e.to_string());
+    let background = background.and_then(|b| Archive::parse(&b).map_err(|e| e.to_string()));
+    match background
+        .and_then(|a| svr_render3d::colanim::Table::parse_background(a).map_err(|e| e.to_string()))
+    {
+        Ok(t) => lib.background = t,
+        Err(e) => eprintln!("3D view: LbBf.dat: {e}"),
     }
     for name in names {
         let file = match EffectFile::load(&mut files, name) {
@@ -414,7 +431,7 @@ fn script_effects(
 
 /// How long an effect model shows.
 #[derive(Clone, Copy)]
-enum Length {
+pub(super) enum Length {
     /// For its own length, or as long as the code that starts it says.
     Animation(Option<i32>),
     /// For its own length, if it has one, or until this many frames after it started when the
@@ -431,7 +448,7 @@ const MODEL_FIRST_FRAME: i32 = 1;
 /// `placed`, shown for `length`, with the particles its animation starts on its joints. Its
 /// animation is `ahead` frames further along than other effects'.
 #[allow(clippy::too_many_arguments)]
-fn show_model(
+pub(super) fn show_model(
     lib: &EffectLibrary,
     key: usize,
     placed: &dyn Fn(i32) -> Option<Mat4>,
@@ -504,16 +521,16 @@ fn model_particles(
 /// A particle generator to run: how it is put in the world, whether its textures are mirrored,
 /// when it is stopped (frames after it started), and the joint it is on `t` frames after it
 /// started.
-struct Run<'f> {
-    id: u32,
-    put: Put,
-    flip: bool,
-    stop: Option<i32>,
-    joint: Option<&'f dyn Fn(i32) -> Option<Mat4>>,
+pub(super) struct Run<'f> {
+    pub id: u32,
+    pub put: Put,
+    pub flip: bool,
+    pub stop: Option<i32>,
+    pub joint: Option<&'f dyn Fn(i32) -> Option<Mat4>>,
 }
 
 impl Run<'_> {
-    fn of(id: u32, put: Put) -> Run<'static> {
+    pub fn of(id: u32, put: Put) -> Run<'static> {
         Run {
             id,
             put,
@@ -526,7 +543,7 @@ impl Run<'_> {
 
 /// Generator `run` started `age` frames ago (0: on this frame), its live particles added to
 /// `out`.
-fn particles(lib: &EffectLibrary, run: &Run, seed: u64, age: i32, out: &mut Vec<Vec<Particle>>) {
+pub(super) fn particles(lib: &EffectLibrary, run: &Run, seed: u64, age: i32, out: &mut Vec<Vec<Particle>>) {
     let id = run.id;
     let Some(k) = lib.banks.iter().position(|b| b.holds(id)) else {
         return;
@@ -574,10 +591,11 @@ const HIT_SHOWS: i32 = 60;
 const DAMAGE: std::ops::RangeInclusive<u16> = 75..=91;
 
 /// Where on `hit` a hit on fighter `k` landed and how (see `svr_render3d::effects::hits`): the
-/// first hitbox of another fighter's script that touches one of its hurtboxes. `None` when no
-/// fighter's hitbox touches it (an item or a projectile hit it).
+/// first hitbox of another fighter's or an item's script that touches one of its hurtboxes.
+/// `None` when none does.
 pub(super) fn landing(
     fighters: &[Fighter],
+    items: &ItemLibrary,
     game: &GameFrames,
     k: usize,
     hit: Frame,
@@ -614,10 +632,15 @@ pub(super) fn landing(
             Some((m.transform_point3(h.a), m.transform_point3(h.b), h.radius, m))
         })
         .collect();
-    let (p, h) = touching(fighters, game, k, hit, &hurt)?;
+    let (p, h, by_item) = touching(fighters, items, game, k, hit, &hurt)?;
     let landed = Landed {
         element: h.element,
-        damage: f32::from(h.damage),
+        // (the items' own code changes what their scripts say: a charge shot's, a turnip's)
+        damage: if by_item {
+            now.percent - before.percent
+        } else {
+            f32::from(h.damage)
+        },
         severity: h.severity,
         knockback: if DAMAGE.contains(&now.state) {
             now.misc / 0.4
@@ -629,18 +652,19 @@ pub(super) fn landing(
 }
 
 /// A capsule something can be hit on: its ends, radius and the joint it hangs from.
-type Target = (Vec3, Vec3, f32, Mat4);
+pub(super) type Target = (Vec3, Vec3, f32, Mat4);
 
-/// Where on `hit` another fighter's hitbox touched one of fighter `k`'s `targets`, and which:
-/// the first that touches, as in the game, else the nearest within [`NEAR_MISS`] (our poses can
+/// Where on `hit` another fighter's or an item's hitbox touched one of fighter `k`'s `targets`,
+/// which, and whether it was an item's: the first that touches, as in the game, else the nearest within [`NEAR_MISS`] (our poses can
 /// be a little off the game's).
 fn touching(
     fighters: &[Fighter],
+    items: &ItemLibrary,
     game: &GameFrames,
     k: usize,
     hit: Frame,
     targets: &[Target],
-) -> Option<(Vec3, Hitbox)> {
+) -> Option<(Vec3, Hitbox, bool)> {
     let models: Vec<(usize, u8)> = fighters.iter().map(|f| (f.track, f.character)).collect();
     let state = |j: usize, n: Frame| {
         let f = fighters.get(j)?;
@@ -699,7 +723,7 @@ fn touching(
                 let (p, overlap) = hits::touch(from, to, r, a, b, hr, m);
                 // the first that touches wins, as in the game
                 if overlap >= 0.0 {
-                    return Some((p, *h));
+                    return Some((p, *h, false));
                 }
                 if best.is_none_or(|(g, _, _)| -overlap < g) {
                     best = Some((-overlap, p, *h));
@@ -707,8 +731,16 @@ fn touching(
             }
         }
     }
+    let port = game.players.get(victim.track).map(|t| t.port);
+    let by_item = item_effects::touching(items, game, port, hit, targets);
+    if let Some((gap, p, h)) = by_item
+        && best.is_none_or(|(g, _, _)| gap < g)
+        && gap <= NEAR_MISS
+    {
+        return Some((p, h, true));
+    }
     best.filter(|(gap, _, _)| *gap <= NEAR_MISS)
-        .map(|(_, p, h)| (p, h))
+        .map(|(_, p, h)| (p, h, false))
 }
 
 /// How far a hitbox may miss the victim in our poses and still be taken for the one that hit
@@ -717,7 +749,14 @@ const NEAR_MISS: f32 = 3.0;
 
 /// The effects of the hits in the last [`HIT_SHOWS`] frames, where each landed and by its
 /// element (see `svr_render3d::effects::hits`).
-fn hits(lib: &EffectLibrary, fighters: &[Fighter], game: &GameFrames, frame: Frame, out: &mut Shown) {
+fn hits(
+    lib: &EffectLibrary,
+    items: &ItemLibrary,
+    fighters: &[Fighter],
+    game: &GameFrames,
+    frame: Frame,
+    out: &mut Shown,
+) {
     let Some(limits) = lib.sparks else { return };
     let models: Vec<(usize, u8)> = fighters.iter().map(|f| (f.track, f.character)).collect();
     for (k, f) in fighters.iter().enumerate() {
@@ -731,10 +770,10 @@ fn hits(lib: &EffectLibrary, fighters: &[Fighter], game: &GameFrames, frame: Fra
         let percent = |n: Frame| state(n).map(|s| s.percent);
         for hit in damage_frames(percent, frame - HIT_SHOWS, frame) {
             let Some(now) = state(hit) else { continue };
-            let (pos, landed) = match landing(fighters, game, k, hit) {
+            let (pos, landed) = match landing(fighters, items, game, k, hit) {
                 Some(l) => l,
                 None => {
-                    // not a fighter's hitbox: a normal hit near the victim
+                    // no hitbox we know of: a normal hit near the victim
                     let Some(victim) = middle(f, track, game.first, hit) else {
                         continue;
                     };
@@ -833,7 +872,14 @@ pub(super) fn shield_hit(before: &PlayerState, now: &PlayerState) -> Option<bool
 
 /// The sparks of the hits on shields, and the bursts of broken shields, of the last
 /// [`HIT_SHOWS`] frames. A hit's spark shows where the hitbox met the shield.
-fn shields(lib: &EffectLibrary, fighters: &[Fighter], game: &GameFrames, frame: Frame, out: &mut Shown) {
+fn shields(
+    lib: &EffectLibrary,
+    items: &ItemLibrary,
+    fighters: &[Fighter],
+    game: &GameFrames,
+    frame: Frame,
+    out: &mut Shown,
+) {
     let models: Vec<(usize, u8)> = fighters.iter().map(|f| (f.track, f.character)).collect();
     for (k, f) in fighters.iter().enumerate() {
         let Some(track) = game.players.get(f.track) else {
@@ -880,8 +926,8 @@ fn shields(lib: &EffectLibrary, fighters: &[Fighter], game: &GameFrames, frame: 
             };
             let radius = radius(before.shield);
             let ball = [(centre, centre, radius, Mat4::IDENTITY)];
-            let pos = match touching(fighters, game, k, n, &ball) {
-                Some((p, _)) => p,
+            let pos = match touching(fighters, items, game, k, n, &ball) {
+                Some((p, ..)) => p,
                 None => {
                     let others = fighters
                         .iter()
@@ -1083,6 +1129,66 @@ fn travel_angle(track: &PlayerTrack, first: Frame, from: Frame, n: Frame) -> f32
     FRAC_PI_2
 }
 
+/// A fighter turned round by a wall goes at least this fast before and after (world units a
+/// frame).
+const REBOUND_SPEED: f32 = 0.3;
+
+/// Whether starting `m` needs its fighter's script's flags.
+fn needs_flags(m: &MoveEffect) -> bool {
+    matches!(m.start, Start::Toggle { .. } | Start::Raised { .. })
+}
+
+/// Where fighter `f` touched the ledge, wall or ceiling `at` on frame `n` and the surface's turn.
+/// The replay has no contact points: on a ledge and as it techs, the game puts the fighter where
+/// its animation holds on to it (`TransN` away: `ftCo_CliffCatch_Phys`, `ftCo_PassiveWall`);
+/// elsewhere the contact is at its body's edge.
+fn touched(
+    f: &Fighter,
+    at: At,
+    state: &dyn Fn(Frame) -> Option<PlayerState>,
+    n: Frame,
+    start: Start,
+) -> Option<(Vec3, f32)> {
+    let s = state(n)?;
+    let b = state(n - 1).unwrap_or(s);
+    let pos = Vec3::new(s.x, s.y, 0.0);
+    let place =
+        Mat4::from_translation(Vec3::new(b.x, b.y, 0.0)) * Mat4::from_rotation_y(b.facing * FRAC_PI_2);
+    let (joints, _, _) = f.assets.pose_joints(b.state, b.state_age, b.airborne, place);
+    let points = joints
+        .iter()
+        .map(|m| m.transform_point3(Vec3::ZERO) - Vec3::new(b.x, b.y, 0.0));
+    let (lo, hi) = points
+        .filter(|p| p.is_finite())
+        .fold((Vec3::ZERO, Vec3::ZERO), |(lo, hi), p| (lo.min(p), hi.max(p)));
+    let middle = (lo.y + hi.y) / 2.0;
+    let held = f.assets.trans_offset(s.state, s.state_age);
+    // techs and wall jumps leave the fighter held to the wall by its animation, facing away
+    let holds = matches!(start, Start::Enter(on) if on.iter().any(|s| (202..=204).contains(s)));
+    Some(match at {
+        At::Ledge => {
+            let t = held?;
+            (pos - Vec3::new(t.z * sign(s.facing), t.y, 0.0), 0.0)
+        }
+        At::Ceiling if holds => (Vec3::new(b.x, s.y - held?.y, 0.0), std::f32::consts::PI),
+        At::Ceiling => (pos + Vec3::Y * hi.y, std::f32::consts::PI),
+        _ => {
+            if holds {
+                let x = s.x - held?.z * sign(s.facing);
+                return Some((Vec3::new(x, b.y + middle, 0.0), sign(-s.facing) * FRAC_PI_2));
+            }
+            // the way it was going (a launched one by its knockback)
+            let went = match start {
+                Start::Rebound(_) => b.x - state(n - 2).unwrap_or(b).x,
+                _ => b.knockback[0],
+            };
+            let way = sign(went);
+            let edge = if way > 0.0 { hi.x } else { lo.x };
+            (Vec3::new(s.x + edge, s.y + middle, 0.0), way * FRAC_PI_2)
+        }
+    })
+}
+
 /// The effects the fighters' special moves' code starts (see
 /// `svr_render3d::effects::moves`), shown on `frame`.
 fn moves(lib: &EffectLibrary, fighters: &[Fighter], game: &GameFrames, frame: Frame, out: &mut Shown) {
@@ -1100,7 +1206,7 @@ fn moves(lib: &EffectLibrary, fighters: &[Fighter], game: &GameFrames, frame: Fr
             (s.present && shown(&models, k, s.character)).then_some(*s)
         };
         // the frames the script raised each flag on
-        let flags: Vec<(i32, u8)> = if list.iter().any(|m| !matches!(m.start, Start::Enter(_))) {
+        let flags: Vec<(i32, u8)> = if list.iter().any(|m| needs_flags(m)) {
             let at = |n: Frame| state_at(fighters, &models, track, game.first, k, n);
             script_events(at, |st| f.assets.script(st), frame - MOVE_LOOKBACK, frame)
                 .into_iter()
@@ -1114,18 +1220,40 @@ fn moves(lib: &EffectLibrary, fighters: &[Fighter], game: &GameFrames, frame: Fr
             Vec::new()
         };
         let joints = Joints::new(f, track, game.first);
+        // how far it went on frame `n`, sideways
+        let went = |n: Frame| Some(state(n)?.x - state(n - 1)?.x);
+        let mut shown_now = Vec::new();
         for (mi, m) in list.into_iter().enumerate() {
             let bit = match m.start {
                 Start::Toggle { bit, .. } | Start::Raised { bit, .. } => Some(bit),
-                Start::Enter(_) => None,
+                _ => None,
             };
-            let st = |n: Frame| {
+            let now = |n: Frame| {
                 let s = state(n)?;
-                Some((s.state, bit.is_some_and(|b| flags.contains(&(n, b)))))
+                let rebound = matches!(m.start, Start::Rebound(_));
+                Some(moves::Now {
+                    state: s.state,
+                    flag: bit.is_some_and(|b| flags.contains(&(n, b))),
+                    airborne: s.airborne,
+                    turned: rebound
+                        && went(n - 1).zip(went(n)).is_some_and(|(a, b)| {
+                            a * b < 0.0 && a.abs() > REBOUND_SPEED && b.abs() > REBOUND_SPEED
+                        }),
+                })
             };
-            let Some((f0, end)) = moves::span(m, st, frame, MOVE_LOOKBACK) else {
+            let every = match m.start {
+                Start::Every { attribute, .. } => f.assets.special_attribute_int(attribute).unwrap_or(0),
+                _ => 1,
+            };
+            if every < 1 {
                 continue;
-            };
+            }
+            let back = if m.keep.is_some() { MOVE_LOOKBACK } else { LOOKBACK };
+            for (f0, end) in moves::spans(m, now, frame, back, every) {
+                shown_now.push((mi, m, f0, end));
+            }
+        }
+        for (mi, m, f0, end) in shown_now {
             let Some(s0) = state(f0) else { continue };
             // its frames by age: it stands still while the fighter is in hitlag
             let mut by_age = vec![f0];
@@ -1154,14 +1282,37 @@ fn moves(lib: &EffectLibrary, fighters: &[Fighter], game: &GameFrames, frame: Fr
             let facing0 = sign(s0.facing);
             let facing_on = |n: Frame| state(n).map_or(facing0, |s| sign(s.facing));
             let seed = (f.track as u64) << 48 ^ (f0 as u64) << 16 ^ u64::from(m.id) << 4 ^ mi as u64;
+            let feet = Vec3::new(s0.x, s0.y, 0.0);
+            let joint_of = |at: At| match at {
+                At::Raw(j) => Some(f.assets.script_bone(j, false)),
+                At::Part(j) => Some(f.assets.script_bone(j, true)),
+                At::Grip => f.assets.shield_joint,
+                _ => None,
+            };
+            // where it is when not on a joint, and the turn of the surface there
+            let spot = |at: At| match at {
+                At::Over(up) => (feet + Vec3::Y * up * f.assets.scale, 0.0),
+                At::OverAttributes(a, b) => {
+                    let up = |o| f.assets.special_attribute(o).unwrap_or(0.0);
+                    (feet + Vec3::Y * (up(a) + up(b)), 0.0)
+                }
+                At::Ledge | At::Wall | At::Ceiling => {
+                    touched(f, at, &state, f0, m.start).unwrap_or((feet, 0.0))
+                }
+                _ => (feet, 0.0),
+            };
+            if m.id == moves::SHELL {
+                if let Some(&at) = m.at.first()
+                    && let Some(p) = joint_of(at).and_then(|j| joints.point(f0, j))
+                {
+                    item_effects::shell(lib, p, age, seed, out);
+                }
+                continue;
+            }
             for (i, p) in moves::pieces(m.id).into_iter().enumerate() {
                 let Some(&at) = m.at.get(p.arg) else { continue };
-                let joint = match at {
-                    At::Raw(j) => Some(f.assets.script_bone(j, false)),
-                    At::Part(j) => Some(f.assets.script_bone(j, true)),
-                    At::Position => None,
-                };
-                let origin = Vec3::new(s0.x, s0.y, 0.0);
+                let joint = joint_of(at);
+                let (origin, surface) = spot(at);
                 // where it is `t` frames after it started
                 let place = |t: i32| -> Option<Vec3> {
                     match (p.hold, joint) {
@@ -1181,6 +1332,7 @@ fn moves(lib: &EffectLibrary, fighters: &[Fighter], game: &GameFrames, frame: Fr
                             let tilt = FRAC_PI_2 - travel_angle(track, game.first, f0, n);
                             Mat3::from_rotation_z(-way * tilt) * Mat3::from_rotation_y(way * FRAC_PI_2)
                         }
+                        Turn::Surface => Mat3::from_rotation_z(surface),
                         Turn::Tilted => {
                             let way = facing_on(n);
                             Mat3::from_rotation_z(-way * param) * Mat3::from_rotation_y(way * FRAC_PI_2)
@@ -1293,6 +1445,7 @@ fn trails(fighters: &[Fighter], game: &GameFrames, frame: Frame, out: &mut Shown
 /// The effects shown on `frame`.
 pub fn pose(
     lib: &EffectLibrary,
+    items: &ItemLibrary,
     fighters: &[Fighter],
     game: &GameFrames,
     frame: Frame,
@@ -1300,10 +1453,11 @@ pub fn pose(
 ) -> Shown {
     let mut shown = Shown::default();
     script_effects(lib, fighters, game, frame, colors, &mut shown);
-    hits(lib, fighters, game, frame, &mut shown);
-    shields(lib, fighters, game, frame, &mut shown);
+    hits(lib, items, fighters, game, frame, &mut shown);
+    shields(lib, items, fighters, game, frame, &mut shown);
     smoke(lib, fighters, game, frame, &mut shown);
     moves(lib, fighters, game, frame, &mut shown);
+    item_effects::show(lib, items, game, frame, &mut shown);
     trails(fighters, game, frame, &mut shown);
     deaths(lib, game, frame, &mut shown);
     shown

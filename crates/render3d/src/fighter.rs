@@ -659,6 +659,24 @@ impl FighterAssets {
             .filter(|v| v.is_finite())
     }
 
+    /// As [`FighterAssets::special_attribute`], read as a whole number.
+    pub fn special_attribute_int(&self, offset: u16) -> Option<i32> {
+        self.special_attributes
+            .get(usize::from(offset) / 4)
+            .map(|v| v.to_bits() as i32)
+    }
+
+    /// How far state `state`'s animation has moved the fighter from its place `frame` frames
+    /// into it, sized as the fighter (the game's `x68C_transNPos`: z is the way it faces); `None`
+    /// for a state without an animation.
+    pub fn trans_offset(&self, state: u16, frame: f32) -> Option<glam::Vec3> {
+        let (a, _) = self.actions.animation(&self.anims, state)?;
+        let f = if frame.is_finite() { frame.max(0.0) } else { 0.0 };
+        let srt = a.tree.pose(&self.model.tree, f.min(a.tree.frame_count.max(0.0)));
+        let t = glam::Vec3::from(srt.get(self.trans_n())?.trans) * self.scale;
+        t.is_finite().then_some(t)
+    }
+
     /// The common attribute at byte `offset` read as a whole number (`None` past the block).
     pub fn attribute_int(&self, offset: u16) -> Option<i32> {
         self.attributes

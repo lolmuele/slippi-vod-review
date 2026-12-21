@@ -165,10 +165,10 @@ pub fn sprites(rungs: &[Rung]) -> Vec<Sprite> {
                 image: None,
                 blend: Blend::Alpha,
                 alpha_test: (0, [7, 7], [0, 0]),
-                depth_test: true,
+                edge: false,
                 nearest: false,
                 mirror: [false; 2],
-                distance: 0.0,
+                order: Default::default(),
                 corner_prim: Some([ci0, co0, co1, ci1]),
             }
         })

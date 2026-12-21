@@ -18,7 +18,7 @@
 use super::dispatch::Thing;
 
 /// A joint the code hands an effect.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub enum At {
     /// The fighter's joint by its index (`fp->parts[n]`).
     Raw(u8),
@@ -27,6 +27,17 @@ pub enum At {
     Part(u8),
     /// The fighter's position (`fp->cur_pos`), not a joint.
     Position,
+    /// So far above the fighter's position, sized as it.
+    Over(f32),
+    /// Above the fighter's position by two of its own attributes (byte offsets).
+    OverAttributes(u16, u16),
+    /// The joint others are held by (`ft_data->x8->x11`).
+    Grip,
+    /// The ledge the fighter hangs from.
+    Ledge,
+    /// Where the fighter touches the wall at its side, or the ceiling.
+    Wall,
+    Ceiling,
 }
 
 /// How an effect stays with its joint.
@@ -56,6 +67,9 @@ pub enum Turn {
     /// As [`Turn::FacingFollow`] with a tilt about the depth axis by the move's angle ([`Param`];
     /// `SetRotYZ_FromParamZ_FighterDir`).
     Tilted,
+    /// Standing off the surface at [`At::Wall`] or [`At::Ceiling`] (`Effect_SetRotationZ`; level
+    /// elsewhere: the floor's slope isn't in the replay).
+    Surface,
 }
 
 /// One effect model or particle generator an effect id makes.
@@ -125,8 +139,8 @@ pub fn pieces(id: u32) -> Vec<Piece> {
         0x48B => vec![m(0xBBB)],
         0x48C => vec![m(0xBBC).turn(Travel)],
         0x48D => vec![g(0xBC0).turn(Facing)],
-        // Firefox hitting a floor or wall: the common landing flash at the fighter's feet
-        0x406 => vec![piece(model(4), Fixed)],
+        // Firefox hitting a floor or wall, a knockdown, ...: the common landing flash
+        0x406 => vec![piece(model(4), Fixed).turn(Surface)],
         // Captain Falcon: Falcon Punch (two models: the fist's fire and the bird), Falcon
         // Kick, Raptor Boost
         0x48F => vec![
@@ -212,9 +226,63 @@ pub fn pieces(id: u32) -> Vec<Piece> {
         // Bowser Bomb: the trail as he drops, the dust as he lands
         0x4DF => vec![g(0x143).scaled()],
         0x4D8 => vec![piece(Thing::Generator(0x61), Fixed).scaled()],
+        // what every fighter's code starts: a dash's dust, a knockdown's, a hand on something,
+        // a grab or a wall tech, a flash on a hold, an ice block and its shards, being buried,
+        // the light a fighter appears in
+        0x3FF => vec![piece(model(5), Fixed).turn(Facing)],
+        0x407 => vec![piece(Thing::Generator(0x3C), Fixed)],
+        0x41C => vec![piece(Thing::Generator(0x5D), Fixed)],
+        0x41D => vec![piece(model(0xF), Fixed)],
+        0x1B => vec![piece(Thing::Generator(0x1B), Fixed)],
+        0x415 => vec![piece(model(0x25), FollowTurning).scaled()],
+        0x443 => vec![piece(Thing::Generator(0x1F1), Fixed).scaled()],
+        0x447 => vec![piece(model(0x28), Fixed).scaled()],
+        0x43E => vec![m(0x24).scaled()],
+        // Mario's, Luigi's and Kirby's copied fireballs leaving the hand
+        0x47A => vec![m(0x3E8).turn(Facing), g(0x3E9)],
+        0x507 => vec![m(0x4650).turn(Facing), g(0x4650)],
+        0x49F => vec![m(0x7D00).turn(Facing), g(0x7D00)],
+        0x4B1 => vec![m(0x9088).turn(Facing), g(0x9088)],
+        // Sheik vanishing, Thunder called, Peach floating
+        0x504 => vec![piece(Thing::Generator(0x6D), Fixed).scaled()],
+        0x4C3 => vec![piece(Thing::Generator(0x24C), Fixed)],
+        0x4D4 => vec![g(0x11E)],
+        // Kirby: Final Cutter (the blade, its glow, the wind about him), the hammer (ground,
+        // air), the breath as he inhales, turning to stone and back
+        0x494 => vec![
+            piece(model(0x1388), FollowTurning),
+            m(0x1389).turn(FacingFollow),
+            m(0x138A).turn(FacingFollow).arg(1),
+        ],
+        0x496 => vec![m(0x138C)],
+        0x497 => vec![m(0x138D).turn(FacingFollow)],
+        0x49A => vec![g(0x138B).turn(Facing)],
+        0x49B => vec![g(0x138F)],
+        0x49C => vec![g(0x1395)],
+        // his copies of Giant Punch (ground, air), Falcon Punch, Warlock Punch, Shield Breaker's
+        // and Flare Blade's swings (ground, air), Nayru's Love (ground, air)
+        0x4A9 => vec![m(0x9858).scaled().turn(Facing).animated_once()],
+        0x4AA => vec![m(0x9859).scaled().turn(Facing).animated_once()],
+        0x4AB => vec![
+            m(0x9471).scaled().turn(FacingFollow),
+            m(0x9470).scaled().turn(FacingFollow).arg(1),
+        ],
+        0x4B3 => vec![
+            m(0xB799).scaled().turn(FacingFollow),
+            m(0xB798).scaled().turn(FacingFollow).arg(1),
+        ],
+        0x4B4 => vec![m(0x4E20).scaled().turn(FacingFollow)],
+        0x4B5 => vec![m(0x4E21).scaled().turn(FacingFollow)],
+        0x4B8 => vec![m(0xBB80).scaled().turn(FacingFollow)],
+        0x4B9 => vec![m(0xBB81).scaled().turn(FacingFollow)],
+        0x4B6 => vec![piece(model(0x5208), FollowTurning).scaled()],
+        0x4B7 => vec![piece(model(0x5209), FollowTurning).scaled()],
         _ => Vec::new(),
     }
 }
+
+/// The effect id of an egg's shell breaking: its pieces are [`super::items::shell`]'s.
+pub const SHELL: u32 = 0x4CF;
 
 /// What starts an effect.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -228,6 +296,29 @@ pub enum Start {
     /// Each raise of a flag in one of these states starts it: a flag command (`throw_flags`
     /// bit `bit`) or, for `bit` [`VAR`] + n, the script setting value n to other than zero.
     Raised { states: &'static [u16], bit: u8 },
+    /// The fighter entering one of these states from one of `from`.
+    EnterFrom {
+        states: &'static [u16],
+        from: &'static [u16],
+    },
+    /// The fighter leaving these states.
+    Leave(&'static [u16]),
+    /// Every so many frames of these states on the ground, from their first: one of the
+    /// fighter's own attributes (a whole number) by its byte offset.
+    Every { states: &'static [u16], attribute: u16 },
+    /// The fighter turned round by a wall in one of these states.
+    Rebound(&'static [u16]),
+}
+
+/// What of a fighter's frame starts and ends its effects.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Now {
+    pub state: u16,
+    /// Its script raised the effect's flag.
+    pub flag: bool,
+    pub airborne: bool,
+    /// It goes the other way than the frame before.
+    pub turned: bool,
 }
 
 /// The flag number [`Start::Raised`] gives the script's values (`cmd_vars`): `VAR` + index.
@@ -242,9 +333,9 @@ pub enum Param {
 }
 
 /// An effect a move's code starts.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct MoveEffect {
-    /// The fighters (codes) it is for.
+    /// The fighters (codes) it is for; [`ALL`]: every one.
     pub fighters: &'static [&'static str],
     pub start: Start,
     /// The effect id ([`pieces`]).
@@ -257,6 +348,8 @@ pub struct MoveEffect {
     pub param: Param,
 }
 
+/// Effects of the code all fighters share.
+const ALL: &[&str] = &["*"];
 const SPACIES: &[&str] = &["Fx", "Fc"];
 const FALCON: &[&str] = &["Ca"];
 const GANON: &[&str] = &["Gn"];
@@ -275,6 +368,8 @@ const L_3RD_NA: u8 = 26;
 const HEAD_N: u8 = 34;
 const R_SHOULDER_N: u8 = 38;
 const R_2ND_NB: u8 = 43;
+const R_3RD_NA: u8 = 44;
+const L_HAND_N: u8 = 21;
 const L_1ST_NB: u8 = 23;
 const L_4TH_NB: u8 = 29;
 
@@ -306,6 +401,23 @@ const fn raised(
     MoveEffect {
         fighters,
         start: Start::Raised { states, bit },
+        id,
+        at,
+        keep,
+        param: Param::Zero,
+    }
+}
+
+const fn at_start(
+    fighters: &'static [&'static str],
+    start: Start,
+    id: u32,
+    at: &'static [At],
+    keep: Option<&'static [u16]>,
+) -> MoveEffect {
+    MoveEffect {
+        fighters,
+        start,
         id,
         at,
         keep,
@@ -469,11 +581,29 @@ pub const MOVES: &[MoveEffect] = &[
     on(&["Sk"], &[357, 360], 0x505, &[At::Raw(HIP_N)], None),
     // Pikachu. Skull Bash: the charge (its hold states, ground and air), the launch at full
     // charge (`ftPk_SpecialN_SpawnEffect0/1`)
-    on(&["Pk"], &[344, 349], 0x4BE, &[At::Part(HIP_N)], Some(&[344, 349])),
-    on(&["Pk"], &[347, 352], 0x4BF, &[At::Part(HIP_N)], Some(&[347, 352])),
+    on(
+        &["Pk", "Pc"],
+        &[344, 349],
+        0x4BE,
+        &[At::Part(HIP_N)],
+        Some(&[344, 349]),
+    ),
+    on(
+        &["Pk", "Pc"],
+        &[347, 352],
+        0x4BF,
+        &[At::Part(HIP_N)],
+        Some(&[347, 352]),
+    ),
     // Thunder striking him (`ftPk_SpecialLwLoop0_Anim`), Quick Attack's last zip ending
-    on(&["Pk"], &[361, 365], 0x4C0, &[At::Raw(0)], Some(&[361, 365])),
-    on(&["Pk"], &[355, 358], 0x3F4, &[At::Part(X_ROT_N)], None),
+    on(
+        &["Pk", "Pc"],
+        &[361, 365],
+        0x4C0,
+        &[At::Raw(0)],
+        Some(&[361, 365]),
+    ),
+    on(&["Pk", "Pc"], &[355, 358], 0x3F4, &[At::Part(X_ROT_N)], None),
     // Luigi: Green Missile launched or misfired (ground, air), Luigi Cyclone (ground, air)
     on(
         &["Lg"],
@@ -534,6 +664,149 @@ pub const MOVES: &[MoveEffect] = &[
         Some(&[361, 362]),
     ),
     on(&["Kp"], &[363], 0x4D8, &[At::Position], Some(&[363])),
+    // Mario's and Luigi's fireballs leaving the hand, on the script's flag 0
+    raised(&["Mr"], &[343, 344], 0, 0x47A, &[At::Part(L_1ST_NB)], None),
+    raised(&["Lg"], &[341, 342], 0, 0x507, &[At::Part(L_1ST_NB)], None),
+    // Sheik vanishing (`ftSk_SpecialHi_80112FA8`, when the script sets its value 0)
+    raised(&["Sk"], &[356, 359], VAR, 0x504, &[At::Raw(HIP_N)], None),
+    // Thunder called, on flag 0 (`ftPk_SpecialLw_SpawnEffect`)
+    raised(
+        &["Pk", "Pc"],
+        &[359, 360, 363, 364],
+        0,
+        0x4C3,
+        &[At::OverAttributes(0xD0, 0xCC)],
+        None,
+    ),
+    // Peach floating
+    on(&["Pe"], &[341], 0x4D4, &[At::Part(TRANS_N)], Some(&[341])),
+    // Mewtwo's Shadow Ball fully charged
+    on(&["Mt"], &[343, 348], 0x1B, &[At::Over(7.0)], None),
+    // Jigglypuff's Rollout: the dust, a wall turning her round
+    at_start(
+        &["Pr"],
+        Start::Every {
+            states: &[350, 351],
+            attribute: 0x70,
+        },
+        0x3FF,
+        &[At::Position],
+        None,
+    ),
+    at_start(
+        &["Pr"],
+        Start::Rebound(&[350, 351, 358, 359]),
+        0x406,
+        &[At::Wall],
+        None,
+    ),
+    // Yoshi's Egg Roll: the dust, a wall turning him round, the egg breaking as it ends; his
+    // shield's egg breaking
+    at_start(
+        &["Ys"],
+        Start::Every {
+            states: &[357, 358],
+            attribute: 0xA4,
+        },
+        0x3FF,
+        &[At::Position],
+        None,
+    ),
+    at_start(
+        &["Ys"],
+        Start::Rebound(&[357, 358, 361, 362]),
+        0x406,
+        &[At::Wall],
+        None,
+    ),
+    raised(&["Ys"], &[359, 363], VAR + 1, SHELL, &[At::Raw(HIP_N)], None),
+    on(&["Ys"], &[343], SHELL, &[At::Part(HIP_N)], None),
+    // Kirby. Final Cutter, the hammer (ground, air), inhaling (when the script sets value 0),
+    // turning to stone and back
+    on(
+        &["Kb"],
+        &[385, 389],
+        0x494,
+        &[At::Raw(R_3RD_NA), At::Raw(TRANS_N)],
+        Some(&[385, 386, 387, 388, 389, 390, 391, 392]),
+    ),
+    on(&["Kb"], &[383], 0x496, &[At::Raw(HIP_N)], Some(&[383])),
+    on(&["Kb"], &[384], 0x497, &[At::Raw(HIP_N)], Some(&[384])),
+    raised(
+        &["Kb"],
+        &[353, 371],
+        VAR,
+        0x49A,
+        &[At::Raw(Y_ROT_N)],
+        Some(&[353, 354, 371, 372]),
+    ),
+    on(&["Kb"], &[393, 396], 0x49B, &[At::Raw(Y_ROT_N)], None),
+    on(&["Kb"], &[395, 398], 0x49C, &[At::Raw(Y_ROT_N)], None),
+    // his copies: the fireballs, Giant Punch, Falcon Punch, Warlock Punch, Shield Breaker, Flare
+    // Blade, Nayru's Love, Shadow Ball at full charge
+    raised(&["Kb"], &[399, 400], 0, 0x49F, &[At::Part(L_1ST_NB)], None),
+    raised(&["Kb"], &[431, 432], 0, 0x4B1, &[At::Part(L_HAND_N)], None),
+    raised(&["Kb"], &[458, 459], VAR, 0x4A9, &[At::Raw(0)], None),
+    raised(&["Kb"], &[463, 464], VAR, 0x4AA, &[At::Raw(0)], None),
+    toggle(
+        &["Kb"],
+        &[433, 434],
+        0x4AB,
+        &[At::Raw(0), At::Raw(R_3RD_NA)],
+        Param::Zero,
+    ),
+    toggle(
+        &["Kb"],
+        &[528, 529],
+        0x4B3,
+        &[At::Raw(0), At::Raw(R_3RD_NA)],
+        Param::Zero,
+    ),
+    on(&["Kb"], &[494, 495], 0x4B4, &[At::Raw(0)], Some(&[494, 495])),
+    on(&["Kb"], &[498, 499], 0x4B5, &[At::Raw(0)], Some(&[498, 499])),
+    on(&["Kb"], &[532, 533], 0x4B8, &[At::Raw(0)], Some(&[532, 533])),
+    on(&["Kb"], &[536, 537], 0x4B9, &[At::Raw(0)], Some(&[536, 537])),
+    on(&["Kb"], &[465], 0x4B6, &[At::Raw(TRANS_N)], Some(&[465])),
+    on(&["Kb"], &[466], 0x4B7, &[At::Raw(TRANS_N)], Some(&[466])),
+    on(&["Kb"], &[502, 507], 0x1B, &[At::Over(7.0)], None),
+    at_start(
+        &["Kb"],
+        Start::Rebound(&[479, 480, 487]),
+        0x406,
+        &[At::Wall],
+        None,
+    ),
+    // Every fighter. A ledge caught
+    on(ALL, &[252], 0x41C, &[At::Ledge], None),
+    // a grab holding (`fn_800DA1D8`)
+    at_start(
+        ALL,
+        Start::EnterFrom {
+            states: &[216],
+            from: &[212, 213, 214, 215],
+        },
+        0x41D,
+        &[At::Grip],
+        None,
+    ),
+    // knocked down on the floor (`ftCo_DownBound`)
+    on(ALL, &[183, 191], 0x406, &[At::Position], None),
+    on(ALL, &[183, 191], 0x407, &[At::Position], None),
+    // thrown against a wall or a ceiling (`ftCo_800C18A8`)
+    on(ALL, &[247, 249], 0x406, &[At::Wall], None),
+    on(ALL, &[248, 250], 0x406, &[At::Ceiling], None),
+    // teched there, or jumped off a wall
+    on(ALL, &[202, 203], 0x41D, &[At::Wall], None),
+    on(ALL, &[204], 0x41D, &[At::Ceiling], None),
+    // frozen in ice, and free of it
+    on(ALL, &[325], 0x415, &[At::Part(X_ROT_N)], Some(&[325])),
+    on(ALL, &[326], 0x443, &[At::Part(X_ROT_N)], None),
+    // buried
+    on(ALL, &[294], 0x447, &[At::Position], Some(&[294, 295])),
+    // out of Yoshi's or Kirby's egg
+    at_start(ALL, Start::Leave(&[277, 332]), SHELL, &[At::Raw(0)], None),
+    // appearing at the start
+    on(ALL, &[323], 0x43E, &[At::Raw(0)], None),
 ];
 
 /// The common part Firefox's code turns ([`body_turn`]).
@@ -548,7 +821,9 @@ pub fn body_turn(code: &str, state: u16, angle: f32) -> Option<f32> {
 
 /// The move effects of fighter `code`.
 pub fn moves_of(code: &str) -> impl Iterator<Item = &'static MoveEffect> + '_ {
-    MOVES.iter().filter(move |m| m.fighters.contains(&code))
+    MOVES
+        .iter()
+        .filter(move |m| m.fighters.contains(&code) || m.fighters == ALL)
 }
 
 /// The effect files the move effects of the fighters `codes` need beyond the fighters' own
@@ -571,53 +846,78 @@ pub fn files_for<'a>(codes: impl IntoIterator<Item = &'a str>) -> Vec<usize> {
     out
 }
 
-/// Where a move's effect starts and ends, from the fighter's states.
+/// Where a move's effects start and end, from the fighter's frames, oldest first.
 ///
-/// `state(n)`: the fighter's state on frame `n` and whether its script raised the effect's flag
-/// then (`None`: not in the game). A state that starts again (its looping animation's age going
-/// back) is taken as kept, not entered again. Looks back from `frame` at most `lookback` frames
-/// for the last start; returns it and the frame it ended (`None`: still on on `frame`).
-pub fn span(
+/// `now(n)`: the fighter on frame `n` (`None`: not in the game). A state that starts again (its
+/// looping animation's age going back) is taken as kept, not entered again. Looks back from
+/// `frame` at most `lookback` frames; each start comes with the frame it ended on (`None`: still
+/// on on `frame`). An effect that lasts through its states gives only its last start, one of its
+/// own length every start. `every`: the frames between two of a [`Start::Every`].
+pub fn spans(
     m: &MoveEffect,
-    state: impl Fn(i32) -> Option<(u16, bool)>,
+    now: impl Fn(i32) -> Option<Now>,
     frame: i32,
     lookback: i32,
-) -> Option<(i32, Option<i32>)> {
+    every: i32,
+) -> Vec<(i32, Option<i32>)> {
     let on = match m.start {
-        Start::Enter(on) | Start::Toggle { states: on, .. } | Start::Raised { states: on, .. } => on,
+        Start::Enter(on)
+        | Start::Toggle { states: on, .. }
+        | Start::Raised { states: on, .. }
+        | Start::EnterFrom { states: on, .. }
+        | Start::Every { states: on, .. }
+        | Start::Leave(on)
+        | Start::Rebound(on) => on,
     };
     let keep = |s: u16| m.keep.unwrap_or(on).contains(&s);
     let from = frame - lookback;
-    let start = match m.start {
-        Start::Enter(on) => (from..=frame).rev().find(|&n| {
-            let Some((s, _)) = state(n) else { return false };
-            let before = state(n - 1).map(|(b, _)| b);
-            on.contains(&s) && before.is_none_or(|b| b != s && (m.keep.is_none() || !keep(b)))
-        })?,
-        Start::Toggle { states, .. } => {
-            let raised = |n: i32| state(n).is_some_and(|(s, f)| f && states.contains(&s));
-            let last = (from..=frame).rev().find(|&n| raised(n))?;
-            // the flag's raises in this run of the states alternate starting and ending it
-            let mut first = last;
-            while first > from && state(first - 1).is_some_and(|(s, _)| states.contains(&s)) {
-                first -= 1;
-            }
-            let raises: Vec<i32> = (first..=last).filter(|&n| raised(n)).collect();
-            if raises.len().is_multiple_of(2) {
-                let started = raises.get(raises.len().wrapping_sub(2)).copied()?;
-                return Some((started, Some(last)));
-            }
-            last
+    let before = |n: i32| now(n - 1).map(|b| b.state);
+    // the first frame of the run of its states `n` is in
+    let run_start = |n: i32| {
+        let mut first = n;
+        while first > from && before(first).is_some_and(|s| on.contains(&s)) {
+            first -= 1;
         }
-        Start::Raised { states, .. } => (from..=frame)
-            .rev()
-            .find(|&n| state(n).is_some_and(|(s, f)| f && states.contains(&s)))?,
+        first
     };
-    let end = (start + 1..=frame).find(|&n| match state(n) {
-        None => true,
-        Some((s, _)) => m.keep.is_some() && !keep(s),
-    });
-    Some((start, end))
+    let starts = |n: i32| -> bool {
+        let Some(s) = now(n) else { return false };
+        let is_on = on.contains(&s.state);
+        match m.start {
+            Start::Enter(_) => {
+                is_on && before(n).is_none_or(|b| b != s.state && (m.keep.is_none() || !keep(b)))
+            }
+            Start::EnterFrom { from, .. } => is_on && before(n).is_some_and(|b| from.contains(&b)),
+            Start::Leave(_) => !is_on && before(n).is_some_and(|b| on.contains(&b)),
+            Start::Raised { .. } | Start::Toggle { .. } => is_on && s.flag,
+            Start::Every { .. } => is_on && !s.airborne && (n - run_start(n)) % every.max(1) == 0,
+            Start::Rebound(_) => is_on && s.turned && before(n).is_some_and(|b| on.contains(&b)),
+        }
+    };
+    let last = || (from..=frame).rev().find(|&n| starts(n));
+    let started: Vec<i32> = if let Start::Toggle { .. } = m.start {
+        let Some(last) = last() else {
+            return Vec::new();
+        };
+        // the flag's raises in this run of the states alternate starting and ending it
+        let raises: Vec<i32> = (run_start(last)..=last).filter(|&n| starts(n)).collect();
+        if raises.len().is_multiple_of(2) {
+            let started = raises.get(raises.len().wrapping_sub(2)).copied();
+            return started.map(|n| (n, Some(last))).into_iter().collect();
+        }
+        vec![last]
+    } else if m.keep.is_some() {
+        last().into_iter().collect()
+    } else {
+        (from..=frame).filter(|&n| starts(n)).collect()
+    };
+    let end = |start: i32| {
+        (start + 1..=frame).find(|&n| match now(n) {
+            None => true,
+            Some(s) => m.keep.is_some() && !keep(s.state),
+        })
+    };
+    started.into_iter().map(|n| (n, end(n))).collect()
 }
 
 #[cfg(test)]
@@ -638,7 +938,7 @@ mod tests {
         assert_eq!(p[1].arg, 1);
         assert_eq!(pieces(0x48D)[0].thing, Thing::Generator(3008));
         // every id the table uses makes something
-        for m in MOVES {
+        for m in MOVES.iter().filter(|m| m.id != SHELL) {
             assert!(!pieces(m.id).is_empty(), "{:#x}", m.id);
             assert!(pieces(m.id).iter().all(|p| p.arg < m.at.len()), "{:#x}", m.id);
         }
@@ -656,8 +956,69 @@ mod tests {
     #[test]
     fn files_needed() {
         assert_eq!(files_for(["Fx", "Fc"]), vec![3, 0]);
-        assert_eq!(files_for(["Ca"]), vec![4]);
-        assert!(files_for(["Gw"]).is_empty());
+        assert_eq!(files_for(["Ca"]), vec![4, 0]);
+        assert_eq!(files_for(["Gw"]), vec![0]);
+    }
+
+    /// The last span, from the fighter's state and flag.
+    fn span(
+        m: &MoveEffect,
+        st: impl Fn(i32) -> Option<(u16, bool)>,
+        frame: i32,
+        lookback: i32,
+    ) -> Option<(i32, Option<i32>)> {
+        spans(m, |n| st(n).map(|(s, f)| on_frame(s, f)), frame, lookback, 1)
+            .last()
+            .copied()
+    }
+
+    fn on_frame(state: u16, flag: bool) -> Now {
+        Now {
+            state,
+            flag,
+            airborne: false,
+            turned: false,
+        }
+    }
+
+    #[test]
+    fn effects_all_fighters_share_start_where_the_game_starts_them() {
+        let find = |id: u32, at: At| *moves_of("Gw").find(|m| m.id == id && m.at[0] == at).unwrap();
+        // a grab: from the pull, not after a pummel
+        let grab = find(0x41D, At::Grip);
+        let st = |n: i32| {
+            Some(match n {
+                0..=5 => (213, false),
+                6..=9 => (216, false),
+                10..=14 => (217, false),
+                15.. => (216, false),
+                _ => (14, false),
+            })
+        };
+        assert_eq!(span(&grab, st, 30, 100), Some((6, None)));
+        // the egg breaks as its captive gets out
+        let egg = find(SHELL, At::Raw(0));
+        let st = |n: i32| Some((if n < 20 { 277 } else { 29 }, false));
+        assert_eq!(span(&egg, st, 19, 15), None);
+        assert_eq!(span(&egg, st, 25, 15), Some((20, None)));
+    }
+
+    #[test]
+    fn a_roll_leaves_dust_and_turns_at_walls() {
+        let find = |f: fn(&Start) -> bool| *moves_of("Pr").find(|m| f(&m.start)).unwrap();
+        let dust = find(|s| matches!(s, Start::Every { .. }));
+        // rolling on 10.., in the air on 18..=22, turned round on 26
+        let now = |n: i32| {
+            Some(Now {
+                airborne: (18..=22).contains(&n),
+                turned: n == 26,
+                ..on_frame(if n >= 10 { 350 } else { 349 }, false)
+            })
+        };
+        let starts: Vec<i32> = spans(&dust, now, 30, 100, 5).iter().map(|s| s.0).collect();
+        assert_eq!(starts, [10, 15, 25, 30]);
+        let wall = find(|s| matches!(s, Start::Rebound(_)));
+        assert_eq!(spans(&wall, now, 30, 100, 1), [(26, None)]);
     }
 
     fn shine(n: i32) -> MoveEffect {

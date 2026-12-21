@@ -12,6 +12,7 @@ use super::bank::{GeneratorDesc, ParticleBank};
 use super::kind;
 use super::place::{Put, Space, scale_of, turn_of};
 use glam::{Mat3, Mat4, Vec3};
+use std::cmp::Reverse;
 use std::f32::consts::{FRAC_PI_2, PI, TAU};
 
 /// Generator shapes (`HSDLib`'s `ParticleType`).
@@ -29,6 +30,10 @@ mod shape {
 
 /// A generator's flag: its particles end with it.
 const ENDS_PARTICLES: u16 = 0x80;
+
+/// The generator whose particles are drawn after the others (`efLib_CreateGenerator`: a list of
+/// its own).
+const DRAWN_LATE: u32 = 0x121;
 
 /// Common generators whose particles each keep the space they were born in
 /// (`efLib_Cb_PtclAppSRTHook`).
@@ -282,6 +287,14 @@ pub struct Particle {
     loop_count: u8,
     /// The space it is in (an index into [`System::spaces`]).
     space: Option<usize>,
+    /// Frames since it was made (one made by another particle: since that one was). The game
+    /// draws newer particles first.
+    pub age: u32,
+    /// Drawn after the others (the game's third particle list).
+    pub late: bool,
+    /// Where it comes in the game's list among those of its age: the number of the particle
+    /// that made it (its own if a generator did), then its own.
+    serial: [u32; 2],
     /// Its place and velocity are along the camera's axes from this point of the world
     /// (particles from [`System::shown`]).
     pub camera_at: Option<Vec3>,
@@ -353,6 +366,9 @@ pub struct System<'a> {
     rng: Rng,
     /// How deep particles spawning particles has gone this frame.
     depth: u32,
+    late: bool,
+    /// Particles made so far.
+    made: u32,
 }
 
 impl<'a> System<'a> {
@@ -364,6 +380,8 @@ impl<'a> System<'a> {
             spaces: Vec::new(),
             rng: Rng::new(seed),
             depth: 0,
+            late: false,
+            made: 0,
         }
     }
 
@@ -375,6 +393,7 @@ impl<'a> System<'a> {
     /// index, or `None` when the bank has no such generator.
     pub fn spawn(&mut self, id: u32, put: Put) -> Option<usize> {
         let camera = self.bank.generator(id)?.kind & kind::BILLBOARD_A != 0;
+        self.late = id == DRAWN_LATE;
         let point = |m: Mat4| m.w_axis.truncate();
         let mut follow = Follow::default();
         let mut space = None;
@@ -466,6 +485,7 @@ impl<'a> System<'a> {
     /// (`efLib_particles_proc_main`).
     pub fn step(&mut self, joint: Option<Mat4>) {
         for i in (0..self.particles.len()).rev() {
+            self.particles[i].age += 1;
             self.process(i);
         }
         // (those started by a new particle run this frame too: the game's list has them next)
@@ -529,10 +549,15 @@ impl<'a> System<'a> {
     }
 
     /// The live particles in the world: those in a space of their own placed, turned and sized
-    /// by it (those facing the camera only know their point: see [`Particle::camera_at`]).
+    /// by it (those facing the camera only know their point: see [`Particle::camera_at`]). In the
+    /// order of the game's list: the newest first, each followed by those it made.
     pub fn shown(&self) -> Vec<Particle> {
-        self.particles
-            .iter()
+        let mut list: Vec<&Particle> = self.particles.iter().collect();
+        list.sort_by_key(|p| {
+            let [maker, own] = p.serial;
+            (p.age, Reverse(maker), maker != own, Reverse(own))
+        });
+        list.into_iter()
             .map(|p| {
                 let mut p = p.clone();
                 if let Some(s) = p.space.take().and_then(|s| self.spaces.get(s)) {
@@ -782,8 +807,12 @@ impl<'a> System<'a> {
             return None;
         }
         let space = self.generators.get(gi).and_then(|g| g.space);
+        self.made += 1;
         self.particles.push(Particle {
             space,
+            age: 0,
+            late: self.late,
+            serial: [self.made; 2],
             camera_at: None,
             kind,
             generator: gi,
@@ -830,6 +859,7 @@ impl<'a> System<'a> {
             return;
         };
         let (gi, pos, space) = (p.generator, p.position, p.space);
+        let (age, maker) = (p.age, p.serial[0]);
         match what {
             Spawn::Particle { id, vel_from_gen } => {
                 // ids within the bank (the game's `id % 1000`)
@@ -859,7 +889,10 @@ impl<'a> System<'a> {
                     desc.gravity,
                     desc.friction,
                 ) {
-                    self.particles[i].space = space;
+                    let new = &mut self.particles[i];
+                    new.space = space;
+                    new.age = age;
+                    new.serial[0] = maker;
                     self.process(i);
                 }
             }
@@ -1274,7 +1307,7 @@ impl<'a> System<'a> {
                 })(),
                 0xe1 => c.u8().map(|_| ()),
                 0xe2 => {
-                    p.kind |= kind::NO_SORT;
+                    p.kind |= kind::TEX_EDGE;
                     Some(())
                 }
                 0xe3 => c.u8().map(|_| ()),
@@ -1578,6 +1611,21 @@ mod tests {
             generators: vec![Some(d)],
             ..Default::default()
         }
+    }
+
+    #[test]
+    fn newer_particles_are_drawn_first() {
+        let b = bank(desc(shape::DISC, -2.0, &[0x14, 0xff]));
+        let mut s = System::new(&b, 1);
+        s.spawn(0, Put::At(Vec3::ZERO)).expect("spawns");
+        s.step(None);
+        s.step(None);
+        let shown = s.shown();
+        let ages: Vec<u32> = shown.iter().map(|p| p.age).collect();
+        assert_eq!(ages, [0, 0, 1, 1]);
+        // of one frame's, the last one made
+        let made: Vec<u32> = shown.iter().map(|p| p.serial[1]).collect();
+        assert_eq!(made, [4, 3, 2, 1]);
     }
 
     #[test]

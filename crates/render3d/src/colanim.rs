@@ -22,6 +22,12 @@ const ENTRY_SIZE: u32 = 8;
 /// `ftCommonData` +0x154: a hit's knockback is scaled by this, then sorted by the three steps
 /// after it (`ftCo_8008D8E8`).
 const LEVELS_AT: u32 = 0x154;
+/// `ftCommonData` +0x178: the knockback over which a hit flashes the background, for a normal
+/// hit, fire, electricity, ice and darkness (`ftCo_8008DB10`).
+const FLASH_LIMITS_AT: u32 = 0x178;
+const FLASH_LIMITS: usize = 5;
+/// The background's own colour animations in `LbBf.dat` (`lbBgFlashColAnimData`): how many.
+const BACKGROUND_COUNT: u32 = 16;
 /// `ftCommonData` +0x6DC: the team shades' colours (`sub_colors`, five RGBA).
 const SHADES_AT: u32 = 0x6DC;
 const SHADES: usize = 5;
@@ -98,6 +104,7 @@ pub struct Table {
     pub levels: Option<HitLevels>,
     /// The team shades' colours (RGBA, 0–255), by shade number less one.
     pub shades: Vec<[u8; 4]>,
+    flash_limits: Option<[f32; FLASH_LIMITS]>,
 }
 
 impl Table {
@@ -109,16 +116,7 @@ impl Table {
         let Some(table) = a.ptr(root + TABLE_AT)? else {
             return Ok(None);
         };
-        let mut entries = Vec::with_capacity(COUNT);
-        for i in 0..COUNT as u32 {
-            let at = table + i * ENTRY_SIZE;
-            let b = a.bytes(at + 4, 2)?;
-            entries.push(Entry {
-                script: a.ptr(at)?,
-                priority: b[0],
-                slot: b[1],
-            });
-        }
+        let entries = read_entries(&a, table, COUNT as u32)?;
         let data = a.ptr(root)?;
         let levels = data.and_then(|d| {
             let f = |o: u32| a.f32(d + o).ok().filter(|v| v.is_finite());
@@ -131,18 +129,91 @@ impl Table {
             .and_then(|d| a.bytes(d + SHADES_AT, SHADES * 4).ok())
             .map(|b| b.as_chunks::<4>().0.to_vec())
             .unwrap_or_default();
+        let flash_limits = data.and_then(|d| {
+            let mut limits = [0.0; FLASH_LIMITS];
+            for (i, l) in limits.iter_mut().enumerate() {
+                *l = a
+                    .f32(d + FLASH_LIMITS_AT + 4 * i as u32)
+                    .ok()
+                    .filter(|v| v.is_finite())?;
+            }
+            Some(limits)
+        });
         Ok(Some(Table {
             archive: a,
             entries,
             levels,
             shades,
+            flash_limits,
         }))
+    }
+
+    /// Read the background's colour animations from `LbBf.dat` (`None`: it has none).
+    pub fn parse_background(a: Archive) -> Result<Option<Table>> {
+        let Some(table) = a.public("lbBgFlashColAnimData") else {
+            return Ok(None);
+        };
+        Ok(Some(Table {
+            entries: read_entries(&a, table, BACKGROUND_COUNT)?,
+            archive: a,
+            levels: None,
+            shades: Vec::new(),
+            flash_limits: None,
+        }))
+    }
+
+    /// The background's colour animation a hit of element `element` and `knockback` starts
+    /// (`ftCo_8008DB10`): only the strongest hits do.
+    pub fn background_for_hit(&self, element: u8, knockback: f32) -> Option<u8> {
+        let (limit, id) = match element {
+            1 => (1, 3),
+            2 => (2, 4),
+            5 => (3, 5),
+            13 => (4, 6),
+            _ => (0, 2),
+        };
+        (knockback > self.flash_limits?[limit]).then_some(id)
     }
 
     /// Entry `id` (an empty one past the table).
     pub fn entry(&self, id: u8) -> Entry {
         self.entries.get(usize::from(id)).copied().unwrap_or_default()
     }
+}
+
+fn read_entries(a: &Archive, table: u32, count: u32) -> Result<Vec<Entry>> {
+    (0..count)
+        .map(|i| {
+            let at = table + i * ENTRY_SIZE;
+            let b = a.bytes(at + 4, 2)?;
+            Ok(Entry {
+                script: a.ptr(at)?,
+                priority: b[0],
+                slot: b[1],
+            })
+        })
+        .collect()
+}
+
+/// The background's colour (RGBA, 0..1) on `frame`, drawn over the whole picture (`lb_0219.c`):
+/// `started` are the animations started and when, in order. One started on a frame first shows on
+/// the next.
+pub fn background(t: &Table, started: &[(i32, u8)], frame: i32) -> Option<[f32; 4]> {
+    let mut overlay = Overlay::default();
+    let mut started = started.iter().filter(|(f, _)| *f < frame).peekable();
+    let mut effects = Vec::new();
+    for f in started.peek()?.0..=frame {
+        for _ in 0..4 {
+            if !overlay.step(t, false, &mut effects) {
+                break;
+            }
+            overlay.reset();
+        }
+        while let Some((_, id)) = started.next_if(|(s, _)| *s <= f) {
+            overlay.start(t, *id, 0);
+        }
+    }
+    overlay.look().color
 }
 
 /// A colour that fades: the game keeps it as floats and shows their whole parts.
@@ -566,6 +637,9 @@ mod tests {
         b.put_f32(data + LEVELS_AT + 4, 10.0);
         b.put_f32(data + LEVELS_AT + 8, 21.0);
         b.put_f32(data + LEVELS_AT + 12, 32.0);
+        for i in 0..FLASH_LIMITS as u32 {
+            b.put_f32(data + FLASH_LIMITS_AT + 4 * i, 160.0 + i as f32);
+        }
         let t = b.alloc(COUNT * ENTRY_SIZE as usize);
         b.put_ptr(root + TABLE_AT, t);
         for (i, (priority, slot, words)) in scripts.iter().enumerate() {
@@ -592,6 +666,31 @@ mod tests {
 
     fn cmd(code: u32, low: u32) -> u32 {
         code << 26 | low
+    }
+
+    #[test]
+    fn the_strongest_hits_flash_the_background_by_element() {
+        let t = table(&[]);
+        assert_eq!(t.background_for_hit(0, 160.0), None);
+        assert_eq!(t.background_for_hit(3, 160.5), Some(2));
+        assert_eq!(t.background_for_hit(1, 161.0), None);
+        assert_eq!(t.background_for_hit(1, 162.0), Some(3));
+        assert_eq!(t.background_for_hit(13, 170.0), Some(6));
+        // green at once, faded out over two frames, from the frame after the hit
+        let words = [
+            cmd(0x12, 0),
+            0x00ff_0014,
+            cmd(0x13, 2),
+            0x00ff_0000,
+            cmd(0xB, 2),
+            cmd(0xA, 0),
+        ];
+        let t = table(&[(0, 0, &[]), (60, 0, &words)]);
+        let alpha = |f| background(&t, &[(10, 1)], f).map(|c| (c[3] * 255.0).round() as i32);
+        assert_eq!(
+            [9, 10, 11, 12, 13].map(alpha),
+            [None, None, Some(10), Some(0), None]
+        );
     }
 
     #[test]

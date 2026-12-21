@@ -10,11 +10,13 @@
 //! Which effect the game plays on which occasion, where and how it is placed is game logic; what
 //! this module knows of it, and where that knowledge comes from, is in [`dispatch`] (the effects
 //! the fighters' scripts start), [`events`], [`hits`] (where hits land and the sparks they
-//! make), [`launch`] and [`moves`] (the effects the special moves' code starts).
+//! make), [`launch`], [`moves`] (the effects the special moves' code starts) and [`items`] (those
+//! the items' code starts).
 
 pub mod dispatch;
 pub mod events;
 pub mod hits;
+pub mod items;
 pub mod launch;
 pub mod moves;
 

@@ -194,7 +194,7 @@ impl Look {
     /// (`ftCo_800D3680` and the other `Dead` entries).
     pub fn ko_tint(&self, index: u8) -> Option<([f32; 3], [f32; 3])> {
         let i = usize::from(index);
-        Some((self.colors.get(i)?.map(unit), self.ko_colors.get(i)?.map(unit)))
+        Some((self.ko_colors.get(i)?.map(unit), self.colors.get(i)?.map(unit)))
     }
 }
 
@@ -407,7 +407,7 @@ mod tests {
         );
         assert_eq!(look.tint(5), None);
         assert_eq!(look.ko_size, 1.25);
-        assert_eq!(look.ko_tint(1), Some(([0.0, 0.0, 1.0], [4, 5, 6].map(unit))));
+        assert_eq!(look.ko_tint(1), Some(([4, 5, 6].map(unit), [0.0, 0.0, 1.0])));
     }
 
     #[test]

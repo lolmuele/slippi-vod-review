@@ -22,6 +22,14 @@ const SIZES: [u32; 59] = [
     4, 4, 4, 4, 12, 12, 8, 4, 16, // 50-58: ..., footstep, sound + graphic, smash charge, ...
 ];
 
+/// The items' commands' sizes (the game's `itanimlist.c`): the flow commands and the graphic
+/// effect are the fighters', a hitbox takes six words and a sound three.
+const ITEM_SIZES: [u32; 26] = [
+    4, 4, 4, 4, 4, 8, 4, 8, 4, 4, // 0-9: end, timers, loop, subroutine, return, goto, ...
+    20, 24, 4, 4, 4, 4, 12, 4, 4, 4, // 10-19: graphic effect, hitbox, ..., sound, values
+    4, 4, 4, 4, 4, 4, // 20-25
+];
+
 /// Commands one script may run before it is cut off (a damaged one can't run forever).
 const MAX_COMMANDS: usize = 2048;
 /// How deep subroutines may nest.
@@ -166,9 +174,19 @@ pub fn gfx(a: &Archive, w: u32, at: u32) -> Option<Event> {
 
 /// Read the script at `at`.
 pub fn parse(a: &Archive, at: u32) -> Script {
+    read(a, at, false)
+}
+
+/// Read the item script at `at` (an item state's, see [`crate::item`]).
+pub fn parse_item(a: &Archive, at: u32) -> Script {
+    read(a, at, true)
+}
+
+fn read(a: &Archive, at: u32, item: bool) -> Script {
     let mut s = Script::default();
     let mut run = Run {
         a,
+        item,
         script: &mut s,
         commands: 0,
         entered: Vec::new(),
@@ -181,6 +199,8 @@ pub fn parse(a: &Archive, at: u32) -> Script {
 
 struct Run<'a, 's> {
     a: &'a Archive,
+    /// An item's script, not a fighter's.
+    item: bool,
     script: &'s mut Script,
     commands: usize,
     /// Each script start entered and the time it was entered at.
@@ -211,7 +231,8 @@ impl Run<'_, '_> {
                 return End::Stop;
             };
             let code = (w >> 26) as usize;
-            let Some(&size) = SIZES.get(code) else {
+            let sizes: &[u32] = if self.item { &ITEM_SIZES } else { &SIZES };
+            let Some(&size) = sizes.get(code) else {
                 return End::Stop;
             };
             let low = w & 0x03ff_ffff;
@@ -252,13 +273,55 @@ impl Run<'_, '_> {
                 }
                 6 => return End::Return,
                 _ => {
-                    if let Some(e) = self.event(code, w, at) {
+                    let e = if self.item {
+                        self.item_event(code, w, at)
+                    } else {
+                        self.event(code, w, at)
+                    };
+                    if let Some(e) = e {
                         self.script.events.push((*time, e));
                     }
                 }
             }
             at += size;
         }
+    }
+
+    /// An item's command (`it_802790C0` and the ones after it).
+    fn item_event(&self, code: usize, w: u32, at: u32) -> Option<Event> {
+        let a = self.a;
+        let f = |o: u32| a.i16(at + o).map(|v| f32::from(v) / 256.0);
+        Some(match code {
+            10 => gfx(a, w, at)?,
+            11 => {
+                let w3 = a.u32(at + 12).ok()?;
+                let w4 = a.u32(at + 16).ok()?;
+                Event::Hitbox(Hitbox {
+                    id: ((w >> 23) & 7) as u8,
+                    bone: ((w >> 13) & 0x7f) as u8,
+                    common_bone: false,
+                    damage: (w & 0x1fff) as u16,
+                    size: f32::from(a.u16(at + 4).ok()?) / 256.0,
+                    offset: Vec3::new(f(6).ok()?, f(8).ok()?, f(10).ok()?),
+                    angle: (w3 >> 23) as u16,
+                    growth: ((w3 >> 14) & 0x1ff) as u16,
+                    set_knockback: ((w3 >> 5) & 0x1ff) as u16,
+                    ignore_scale: false,
+                    base_knockback: (w4 >> 23) as u16,
+                    element: ((w4 >> 18) & 0x1f) as u8,
+                    severity: ((w4 >> 6) & 7) as u8,
+                })
+            }
+            14 => Event::HitboxOff {
+                id: (w & 0x03ff_ffff).min(255) as u8,
+            },
+            15 => Event::HitboxesOff,
+            17..=19 => Event::Var {
+                idx: code as u8 - 17,
+                value: w & 0x03ff_ffff,
+            },
+            _ => return None,
+        })
     }
 
     fn event(&self, code: usize, w: u32, at: u32) -> Option<Event> {
@@ -346,6 +409,45 @@ mod tests {
             b.put_u32(at + i as u32 * 4, *w);
         }
         at
+    }
+
+    #[test]
+    fn items_have_their_own_commands() {
+        let mut b = Builder::default();
+        // a hitbox (six words), a sound (three), value 1 set at 8, the hitboxes off at 12
+        let at = script(
+            &mut b,
+            &[
+                cmd(11, 1 << 23 | 5 << 13 | 12),
+                512 << 16 | 256,
+                0,
+                361 << 23,
+                30 << 23 | 2 << 18,
+                0,
+                cmd(16, 0),
+                0,
+                0,
+                cmd(2, 8),
+                cmd(18, 1),
+                cmd(2, 12),
+                cmd(15, 0),
+                0,
+            ],
+        );
+        b.public("x", at);
+        let a = Archive::parse(&b.build()).unwrap();
+        let s = parse_item(&a, at);
+        assert_eq!(s.events.len(), 3, "{s:?}");
+        let (0.0, Event::Hitbox(h)) = s.events[0] else {
+            panic!("{:?}", s.events[0]);
+        };
+        assert_eq!((h.id, h.bone, h.damage, h.element), (1, 5, 12, 2));
+        assert_eq!(
+            (h.size, h.offset.x, h.angle, h.base_knockback),
+            (2.0, 1.0, 361, 30)
+        );
+        assert_eq!(s.events[1], (8.0, Event::Var { idx: 1, value: 1 }));
+        assert_eq!(s.events[2], (12.0, Event::HitboxesOff));
     }
 
     #[test]

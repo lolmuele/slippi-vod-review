@@ -44,13 +44,14 @@ pub fn load(iso: &Path, kinds: &[u16]) -> ItemLibrary {
     lib
 }
 
-/// Items that point the way they fly: arrows, Sheik's thrown needles, Samus's missile (as
-/// melee-3d-viewer, MIT, draws them).
-const TILTS: [u16; 4] = [0x40, 0x41, 0x4f, 0x5f];
+/// Items that point the way they fly: Fox's and Falco's lasers, arrows, Sheik's thrown needles,
+/// Samus's missile (as melee-3d-viewer, MIT, draws them; the lasers as `itfoxlaser.c` turns
+/// them).
+const TILTS: [u16; 6] = [0x36, 0x37, 0x40, 0x41, 0x4f, 0x5f];
 
 /// Where an item is drawn: its position, turned to face the way it faces when its model turns,
 /// and for [`TILTS`] tipped to point along its velocity.
-fn place(it: &ItemState, turns: bool) -> Mat4 {
+pub(super) fn place(it: &ItemState, turns: bool) -> Mat4 {
     let mut at = Mat4::from_translation(Vec3::new(it.x, it.y, 0.0));
     let f = it.facing.signum();
     let [vx, vy] = it.vel;

@@ -11,6 +11,7 @@ use svr_core::Frame;
 use svr_render3d::colanim::{self, Lasting, Look, Table, id};
 use svr_render3d::effects::events::{damage_frames, script_events};
 use svr_render3d::effects::hits::element;
+use svr_render3d::item::ItemLibrary;
 use svr_render3d::script::Event;
 use svr_render3d_gl::Glow;
 
@@ -27,6 +28,8 @@ pub struct Colors {
     pub look: Look,
     /// The effects its animations started since `from` (frame, the script's effect).
     pub effects: Vec<(Frame, Event)>,
+    /// The background's colour animations its hits started (see [`colanim::background`]).
+    pub background: Vec<(Frame, u8)>,
 }
 
 /// The colour animations of every fighter (as `fighters`) on `frame`, with the effects they
@@ -34,6 +37,7 @@ pub struct Colors {
 pub fn run(
     table: Option<&Table>,
     fighters: &[Fighter],
+    items: &ItemLibrary,
     game: &GameFrames,
     frame: Frame,
     effects_from: Frame,
@@ -42,13 +46,14 @@ pub fn run(
         return vec![Colors::default(); fighters.len()];
     };
     (0..fighters.len())
-        .map(|k| one(table, fighters, game, k, frame, effects_from))
+        .map(|k| one(table, fighters, items, game, k, frame, effects_from))
         .collect()
 }
 
 fn one(
     table: &Table,
     fighters: &[Fighter],
+    items: &ItemLibrary,
     game: &GameFrames,
     k: usize,
     frame: Frame,
@@ -156,7 +161,7 @@ fn one(
         }
         if hits.contains(&n) {
             // the hit's flash, by its element and strength, run once at once (`ftCo_8008DA4C`)
-            let (elem, knockback) = match landing(fighters, game, k, n) {
+            let (elem, knockback) = match landing(fighters, items, game, k, n) {
                 Some((_, l)) => (l.element, l.knockback),
                 None => (
                     element::NORMAL,
@@ -167,6 +172,9 @@ fn one(
                     },
                 ),
             };
+            if let Some(id) = table.background_for_hit(elem, knockback) {
+                out.background.push((n, id));
+            }
             let level = table.levels.map_or(0, |l| l.level(knockback));
             if anim.start(table, colanim::for_hit(elem, level), 0) {
                 anim.step(table, lasting(body), &mut spawned);
@@ -187,6 +195,13 @@ fn one(
         );
     }
     out
+}
+
+/// The colour (RGBA, 0..1) the strong hits in `colors` lay over the picture on `frame`.
+pub fn background(table: Option<&Table>, colors: &[Colors], frame: Frame) -> Option<[f32; 4]> {
+    let mut started: Vec<(Frame, u8)> = colors.iter().flat_map(|c| c.background.iter().copied()).collect();
+    started.sort_by_key(|(f, _)| *f);
+    colanim::background(table?, &started, frame)
 }
 
 /// The colour a fighter is mixed toward: its team shade (`1` light, `2` dark) with its colour
