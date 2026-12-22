@@ -71,7 +71,7 @@ impl Font {
                 'a'..='z' => (0x8200 + c as u16 + 0x20, false),
                 '&' => (0x8195, false),
                 // (wide characters stay as they are)
-                _ => match wide().find(|w| w.1 == c) {
+                _ => match wide().find(|w| w.1 == c || ascii(w.1) == Some(c)) {
                     Some((sjis, _)) => (sjis, false),
                     None => continue,
                 },
@@ -552,11 +552,52 @@ fn wide() -> impl Iterator<Item = (u16, char)> {
         (0x8166, '\u{2019}'),
         (0x817C, '\u{ff0d}'),
         (0x8195, '\u{ff06}'),
+        (0x8141, '\u{3001}'),
+        (0x8142, '\u{3002}'),
+        (0x8143, '\u{ff0c}'),
+        (0x8145, '\u{30fb}'),
+        (0x8146, '\u{ff1a}'),
+        (0x8147, '\u{ff1b}'),
+        (0x8148, '\u{ff1f}'),
+        (0x8149, '\u{ff01}'),
+        (0x814F, '\u{ff3e}'),
+        (0x8151, '\u{ff3f}'),
+        (0x815B, '\u{30fc}'),
+        (0x815E, '\u{ff0f}'),
+        (0x815F, '\u{ff3c}'),
+        (0x8160, '\u{ff5e}'),
+        (0x8162, '\u{ff5c}'),
+        (0x8165, '\u{ff40}'),
+        (0x8169, '\u{ff08}'),
+        (0x816A, '\u{ff09}'),
+        (0x816D, '\u{ff3b}'),
+        (0x816E, '\u{ff3d}'),
+        (0x816F, '\u{ff5b}'),
+        (0x8170, '\u{ff5d}'),
+        (0x817B, '\u{ff0b}'),
+        (0x8181, '\u{ff1d}'),
+        (0x8183, '\u{ff1c}'),
+        (0x8184, '\u{ff1e}'),
+        (0x8190, '\u{ff04}'),
+        (0x8193, '\u{ff05}'),
+        (0x8194, '\u{ff03}'),
+        (0x8196, '\u{ff0a}'),
+        (0x8197, '\u{ff20}'),
     ];
     run(0x824F, 0xFF10, 10)
         .chain(run(0x8260, 0xFF21, 26))
         .chain(run(0x8281, 0xFF41, 26))
+        // (hiragana, and katakana in two runs)
+        .chain(run(0x829F, 0x3041, 83))
+        .chain(run(0x8340, 0x30A1, 63))
+        .chain(run(0x8380, 0x30E0, 23))
         .chain(signs)
+}
+
+/// The ASCII character the wide one `c` is a form of.
+fn ascii(c: char) -> Option<char> {
+    let c = u32::from(c).checked_sub(0xFEE0)?;
+    char::from_u32(c).filter(char::is_ascii_graphic)
 }
 
 /// The zero-ended string (ASCII or wide characters) a pointer in the executable leads to.
@@ -708,5 +749,8 @@ mod tests {
         assert_eq!(f.encode("Az").len(), 4);
         assert_eq!(f.encode("Ａｚ"), f.encode("Az"));
         assert_eq!(f.encode("08:00 00").len(), 5 + 16 + 1);
+        // what players' names have besides
+        assert_eq!(f.encode("!"), f.encode("！"));
+        assert_eq!(f.encode("!#ぁンー").len(), 10);
     }
 }

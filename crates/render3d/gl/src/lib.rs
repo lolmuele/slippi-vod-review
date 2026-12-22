@@ -130,6 +130,16 @@ pub fn clear(gl: &glow::Context, color: [f32; 3]) {
     }
 }
 
+/// Clear the viewport's depth buffer: what is drawn next is before everything there.
+pub fn clear_depth(gl: &glow::Context) {
+    // SAFETY: clearing the bound framebuffer is always valid.
+    unsafe {
+        gl.depth_mask(true);
+        gl.clear_depth_f32(1.0);
+        gl.clear(glow::DEPTH_BUFFER_BIT);
+    }
+}
+
 macro_rules! uniforms {
     ($($name:ident),* $(,)?) => {
         #[derive(Default)]
@@ -402,6 +412,15 @@ impl StageRenderer {
             gl.active_texture(glow::TEXTURE0);
             gl.use_program(None);
         }
+    }
+
+    /// Every pass of the meshes of one group ([`StageRenderer::set_groups`]).
+    pub fn paint_group(&self, gl: &glow::Context, frame: &Frame, style: &Style, group: u8) {
+        let style = Style {
+            group: Some(group),
+            ..*style
+        };
+        self.paint_all(gl, frame, &style);
     }
 
     /// Every pass in order: all there is to draw of a scene of one renderer.

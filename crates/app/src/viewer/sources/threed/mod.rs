@@ -16,6 +16,7 @@ mod effects;
 mod fighters;
 mod follow;
 mod hang;
+mod hud;
 mod item_effects;
 mod items;
 mod puppets;
@@ -31,7 +32,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use svr_core::Frame;
 use svr_render3d::camera::{Bounds, Camera};
-use svr_render3d::gamecam::{QuakeModel, StageCamera, projection_for, screen_ko_quake_delay};
+use svr_render3d::gamecam::{GameCamera, QuakeModel, StageCamera, projection_for, screen_ko_quake_delay};
 use svr_render3d::ground::Ground;
 use svr_render3d::iso::GameFiles;
 use svr_render3d::model::Pass;
@@ -63,6 +64,8 @@ pub struct Scene {
     effects: effects::EffectLibrary,
     /// What Pokémon Stadium's big screen shows.
     screen: Option<screen::Program>,
+    /// The game's HUD (`None`: the disc has none we can show).
+    hud: Option<hud::Program>,
 }
 
 impl Scene {
@@ -75,6 +78,13 @@ impl Scene {
             fighters: &self.fighters,
             items: &self.items,
         }
+    }
+
+    /// Get the game's HUD for the match.
+    fn plan_hud(&mut self, iso: &Path, game: &GameFrames) {
+        let files = GameFiles::open_iso(iso).ok();
+        self.hud =
+            files.and_then(|mut f| hud::Program::load(&mut f, game, &self.stage.file, self.camera.limits));
     }
 
     /// Plan the big screen of a match on Pokémon Stadium.
@@ -129,6 +139,7 @@ pub fn load(iso: &Path, stage: u16, cast: &Cast) -> Result<Scene, String> {
         effects: Default::default(),
         winds: Default::default(),
         screen: None,
+        hud: None,
     })
 }
 
@@ -160,6 +171,7 @@ struct Gpu {
     particles: Option<svr_render3d_gl::ParticleRenderer>,
     shade: shade::ShadeGpu,
     screen: screen::ScreenGpu,
+    hud: hud::HudGpu,
     failed: Option<String>,
 }
 
@@ -184,6 +196,8 @@ pub struct ThreeDSource {
     particles: Vec<Vec<svr_render3d::particles::sim::Particle>>,
     /// Where the ports' camera bones are on the frame shown.
     bones: Vec<(u8, glam::Vec3)>,
+    /// The models shown on it and where they are.
+    casters: Vec<(usize, shade::Caster)>,
     /// The colour a strong hit lays over the whole picture on the frame shown (RGBA, 0..1).
     flash: Option<[f32; 4]>,
     /// The sword trails of the frame shown.
@@ -191,6 +205,9 @@ pub struct ThreeDSource {
     /// The side panel's "Items and projectiles" switch, and the frame and switch the items were
     /// last posed for.
     show_items: bool,
+    /// The side panel's "HUD" switch, and the pictures of the players' names.
+    show_hud: bool,
+    names: Vec<Option<egui::TextureHandle>>,
     items_shown: Option<(Frame, bool)>,
     /// The user's turn, tilt and zoom on top of the follow camera.
     yaw: f32,
@@ -215,11 +232,21 @@ impl Drop for ThreeDSource {
             cleanup::bury_particles(old.particles.take());
             cleanup::bury_canvases(old.shade.take());
             cleanup::bury_pictures(old.screen.take());
+            let (hud, canvas, lenses) = old.hud.take();
+            cleanup::bury_canvases(canvas.into_iter().collect());
+            cleanup::bury_pictures(lenses);
             let fighters = old
                 .fighters
                 .into_iter()
                 .flat_map(fighters::FighterGpu::into_renderers);
-            cleanup::bury(old.stage.into_iter().chain(fighters).chain(items).chain(effects));
+            cleanup::bury(
+                old.stage
+                    .into_iter()
+                    .chain(hud)
+                    .chain(fighters)
+                    .chain(items)
+                    .chain(effects),
+            );
         }
     }
 }
@@ -234,7 +261,7 @@ impl ThreeDSource {
         let frames = wear::Frames::of(game);
         let stars = copying::stars(game);
         let air = hang::Air::of(game);
-        let stadium = (stage == 3).then(|| game.clone());
+        let game = game.clone();
         let (tx, rx) = crossbeam_channel::bounded(1);
         let path = iso.clone();
         let spawned = std::thread::Builder::new()
@@ -248,9 +275,10 @@ impl ThreeDSource {
                     let codes: Vec<&str> = s.fighters.iter().map(|f| f.assets.code.as_str()).collect();
                     s.effects = effects::load(&path, &codes, &kinds, &s.items);
                     s.effects.add_particles(&s.stage.file);
-                    if let Some(game) = &stadium {
-                        s.plan_screen(&path, game);
+                    if stage == 3 {
+                        s.plan_screen(&path, &game);
                     }
+                    s.plan_hud(&path, &game);
                     s
                 });
                 let _ = tx.send(scene);
@@ -271,9 +299,12 @@ impl ThreeDSource {
             effects_shown: None,
             particles: Vec::new(),
             bones: Vec::new(),
+            casters: Vec::new(),
             flash: None,
             trails: Vec::new(),
             show_items: true,
+            show_hud: true,
+            names: Vec::new(),
             items_shown: None,
             yaw: 0.0,
             pitch: 0.0,
@@ -289,6 +320,16 @@ impl ThreeDSource {
     /// Follow the side panel's "Items and projectiles" switch.
     pub fn set_show_items(&mut self, on: bool) {
         self.show_items = on;
+    }
+
+    /// Follow the side panel's "HUD" switch.
+    pub fn set_show_hud(&mut self, on: bool) {
+        self.show_hud = on;
+    }
+
+    /// Whether the view shows the game's own HUD when asked to.
+    pub fn has_hud(&self) -> bool {
+        matches!(&self.load, Load::Ready(s) if s.hud.is_some())
     }
 
     pub fn is_loading(&self) -> bool {
@@ -392,6 +433,8 @@ impl ThreeDSource {
             self.bones = std::iter::zip(&scene.fighters, &posed)
                 .filter_map(|(f, l)| Some((game.players.get(f.track)?.port, l.caster?.at)))
                 .collect();
+            let shown = posed.iter().enumerate();
+            self.casters = shown.filter_map(|(k, l)| Some((k, l.caster?))).collect();
             let stage = scene.stage.pose(frame, &self.stage_events(&scene, game, frame));
             if let Ok(mut p) = self.pending.lock() {
                 *p = Posed {
@@ -437,18 +480,17 @@ impl ThreeDSource {
             }
         }
         // the game's camera, its picture shown 4:3 as big as fits
-        let game_cam = follow::camera_at(&scene.camera(), game, i);
-        let (fov_y, aspect) = projection_for(game_cam.fov, rect.width() / rect.height().max(1.0));
-        let mut camera = Camera::looking(
-            game_cam.shown_eye(),
-            game_cam.shown_interest(),
-            fov_y,
-            &scene.bounds,
-        );
-        camera.yaw += self.yaw;
-        camera.pitch += self.pitch;
-        camera.zoom(self.zoom);
-        camera.fit_planes(&scene.bounds);
+        let [before, game_cam] = follow::cameras_at(&scene.camera(), game, i);
+        let aim = |cam: &GameCamera| {
+            let (fov_y, aspect) = projection_for(cam.fov, rect.width() / rect.height().max(1.0));
+            let mut camera = Camera::looking(cam.shown_eye(), cam.shown_interest(), fov_y, &scene.bounds);
+            camera.yaw += self.yaw;
+            camera.pitch += self.pitch;
+            camera.zoom(self.zoom);
+            camera.fit_planes(&scene.bounds);
+            (camera, aspect)
+        };
+        let (camera, aspect) = aim(&game_cam);
         let view_proj = camera.view_projection(aspect);
         let mirrored = (game.stage == 2)
             .then(|| shade::Mirrored::new(camera.eye(), camera.target, camera.projection(aspect)));
@@ -456,19 +498,23 @@ impl ThreeDSource {
             let seen = (view_proj, rect.width() / rect.height().max(1.0));
             s.view(&scene.stage.file.archive, game, frame, seen, &self.bones)
         });
-        let lib = &scene.effects;
-        let mut sprites = Vec::new();
-        for (k, particles) in self.particles.iter().enumerate() {
-            let (Some(bank), Some(&base)) = (lib.banks.get(k), lib.image_base.get(k)) else {
-                continue;
+        let aspect_shown = rect.width() / rect.height().max(1.0);
+        let program = scene.hud.as_ref().filter(|_| self.show_hud);
+        let hud = program.map(|h| {
+            let (last, aspect) = aim(&before);
+            let seen = hud::Seen {
+                now: view_proj,
+                last: last.view_projection(aspect),
+                aspect: aspect_shown,
             };
-            let mut s = svr_render3d::particles::sprites(particles, bank, camera.view(), view_proj);
-            for sp in &mut s {
-                sp.image = sp.image.map(|i| i + base);
-            }
-            sprites.extend(s);
-        }
-        sprites.sort_by_key(|s| s.order);
+            let view = h.view(&scene.fighters, game, frame, seen, &self.casters);
+            (
+                view,
+                ThreeDSource::hud_sparks(&scene, h, game, frame, screen::fit(aspect_shown)),
+            )
+        });
+        let lib = &scene.effects;
+        let sprites = sprites(lib, &self.particles, camera.view(), view_proj);
         // cut-out ones are drawn before the others
         let (cut, clear): (Vec<_>, Vec<_>) = sprites.into_iter().partition(|s| s.edge);
         let lit = scene.stage.lighting(frame);
@@ -477,6 +523,7 @@ impl ThreeDSource {
         let (gpu, pending) = (self.gpu.clone(), self.pending.clone());
         let item_pending = self.item_pending.clone();
         let effect_pending = self.effect_pending.clone();
+        let shown = scene.clone();
         let cb = egui_glow::CallbackFn::new(move |info, painter| {
             let gl = painter.gl();
             cleanup::free(gl);
@@ -596,14 +643,26 @@ impl ThreeDSource {
                 g.effects.paint(gl, &f, Pass::Clear, &style);
                 sprites(&clear);
             };
-            let Some(view) = &big_screen else {
-                return draw(None);
-            };
-            let v = info.viewport_in_pixels();
-            let viewport = [v.left_px, v.from_bottom_px, v.width_px, v.height_px];
-            g.screen.prepare(gl, view, viewport, draw);
-            draw(g.screen.screen(view));
-            g.screen.keep(gl, view, viewport);
+            match &big_screen {
+                None => draw(None),
+                Some(view) => {
+                    let v = info.viewport_in_pixels();
+                    let viewport = [v.left_px, v.from_bottom_px, v.width_px, v.height_px];
+                    g.screen.prepare(gl, view, viewport, draw);
+                    draw(g.screen.screen(view));
+                    g.screen.keep(gl, view, viewport);
+                }
+            }
+            if let (Some(program), Some((view, sparks))) = (&scene.hud, &hud) {
+                let particles = &g.particles;
+                let lit = Style::lit(&lit.actors);
+                g.hud
+                    .draw(gl, program, view, (g.fighters.as_ref(), &lit), f.height, |f| {
+                        if let Some(p) = particles {
+                            p.paint(gl, f, sparks);
+                        }
+                    });
+            }
         });
         ui.painter().add(egui::PaintCallback {
             rect,
@@ -614,6 +673,29 @@ impl ThreeDSource {
             let color = egui::Color32::from_rgba_unmultiplied(r, g, b, a);
             ui.painter().rect_filled(rect, 0.0, color);
         }
+        if let Some(h) = shown.hud.as_ref().filter(|_| self.show_hud) {
+            h.write_names(&painter, rect, &mut self.names);
+        }
+    }
+
+    /// What bursts out of the stock icons lost lately.
+    fn hud_sparks(
+        scene: &Scene,
+        hud: &hud::Program,
+        game: &GameFrames,
+        frame: Frame,
+        fit: [f32; 2],
+    ) -> Vec<svr_render3d::particles::Sprite> {
+        use svr_render3d::hud::{LOST_SPARKS, view};
+        let lib = &scene.effects;
+        let mut particles = Vec::new();
+        for (at, age) in hud.sparks(game, frame) {
+            let run = effects::Run::of(LOST_SPARKS, svr_render3d::particles::Put::At(at));
+            let seed = u64::from((frame - age).unsigned_abs());
+            effects::particles(lib, &run, seed, age, &mut particles);
+        }
+        let (view, view_proj) = view(fit);
+        sprites(lib, &particles, view, view_proj)
     }
 }
 
@@ -660,6 +742,28 @@ impl ThreeDSource {
             _ => StageEvents::default(),
         }
     }
+}
+
+/// The particles of each bank of `lib` as `view_proj` sees them, in the order they are drawn.
+fn sprites(
+    lib: &effects::EffectLibrary,
+    particles: &[Vec<svr_render3d::particles::sim::Particle>],
+    view: glam::Mat4,
+    view_proj: glam::Mat4,
+) -> Vec<svr_render3d::particles::Sprite> {
+    let mut sprites = Vec::new();
+    for (k, particles) in particles.iter().enumerate() {
+        let (Some(bank), Some(&base)) = (lib.banks.get(k), lib.image_base.get(k)) else {
+            continue;
+        };
+        let mut s = svr_render3d::particles::sprites(particles, bank, view, view_proj);
+        for sp in &mut s {
+            sp.image = sp.image.map(|i| i + base);
+        }
+        sprites.extend(s);
+    }
+    sprites.sort_by_key(|s| s.order);
+    sprites
 }
 
 /// Make the GL objects for `scene` (on the GL thread).

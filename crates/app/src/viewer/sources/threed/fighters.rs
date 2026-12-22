@@ -576,23 +576,29 @@ impl FighterGpu {
     /// Draw a pass of the fighters, what is beside them and (see-through) our shields, lit as
     /// `scene` says.
     pub fn paint(&self, gl: &glow::Context, f: &GlFrame, pass: Pass, scene: &Style) {
-        for (k, now) in self.now.iter().enumerate() {
-            if let Some(r) = self.prop(k) {
-                r.paint(gl, f, pass, scene);
-            }
-            if let (true, Some(r)) = (now.body, self.bodies.get(k)) {
-                let lighting = now.shine.and_then(|s| s.lighting(scene.lighting));
-                let style = Style {
-                    lighting: lighting.as_ref().unwrap_or(scene.lighting),
-                    tint: now.tint,
-                    glow: now.shine.and_then(|s| s.glow()),
-                    ..*scene
-                };
-                r.paint(gl, f, pass, &style);
-            }
-            if let (true, Some(r)) = (now.shield, self.shields.get(k)) {
-                r.paint(gl, f, pass, scene);
-            }
+        for k in 0..self.now.len() {
+            self.paint_one(gl, f, pass, scene, k);
+        }
+    }
+
+    /// [`FighterGpu::paint`] for fighter `k` alone.
+    pub fn paint_one(&self, gl: &glow::Context, f: &GlFrame, pass: Pass, scene: &Style, k: usize) {
+        let Some(now) = self.now.get(k) else { return };
+        if let Some(r) = self.prop(k) {
+            r.paint(gl, f, pass, scene);
+        }
+        if let (true, Some(r)) = (now.body, self.bodies.get(k)) {
+            let lighting = now.shine.and_then(|s| s.lighting(scene.lighting));
+            let style = Style {
+                lighting: lighting.as_ref().unwrap_or(scene.lighting),
+                tint: now.tint,
+                glow: now.shine.and_then(|s| s.glow()),
+                ..*scene
+            };
+            r.paint(gl, f, pass, &style);
+        }
+        if let (true, Some(r)) = (now.shield, self.shields.get(k)) {
+            r.paint(gl, f, pass, scene);
         }
     }
 }

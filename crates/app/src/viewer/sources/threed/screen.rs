@@ -178,7 +178,7 @@ fn camera_bone(fighters: &[fighters::Fighter], game: &GameFrames, track: usize, 
 
 /// Where `at` is in the game's picture (640 by 480, from the top left), which is as big as fits
 /// in the middle of a viewport of `aspect`.
-fn place(view_proj: Mat4, aspect: f32, at: Vec3) -> Option<[f32; 2]> {
+pub(super) fn place(view_proj: Mat4, aspect: f32, at: Vec3) -> Option<[f32; 2]> {
     let p = view_proj * at.extend(1.0);
     if p.w <= 0.0 {
         return None;
@@ -188,7 +188,7 @@ fn place(view_proj: Mat4, aspect: f32, at: Vec3) -> Option<[f32; 2]> {
 }
 
 /// How much of a viewport of `aspect` the game's 4:3 picture takes, across and down.
-fn fit(aspect: f32) -> [f32; 2] {
+pub(super) fn fit(aspect: f32) -> [f32; 2] {
     let r = aspect.max(0.01) / SCREEN_ASPECT;
     [(1.0 / r).min(1.0), r.min(1.0)]
 }

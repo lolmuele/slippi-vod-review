@@ -469,7 +469,11 @@ fn script_effects(
             }
             // a model goes then, a generator on a joint stops; its particles live on
             let end = gone.iter().copied().find(|&g| g > f0 || parting && g == f0);
-            let joint = f.assets.script_bone(bone, common);
+            let mut turn = f0.unsigned_abs();
+            let joint = match f.assets.spread.part(bone, &mut turn) {
+                Some(part) => f.assets.script_bone(part, false),
+                None => f.assets.script_bone(bone, common),
+            };
             // (in the pose the old action left it in)
             let posed = f0 - i32::from(parting);
             let (Some(m), Some(facing)) = (joints.joint(posed, joint), faced_on(posed)) else {
@@ -855,13 +859,7 @@ fn hurt_places(
     now: &PlayerState,
     hit: Frame,
 ) -> Vec<Target> {
-    let age = before.state_age + if before.hitlag > 0.0 { 0.0 } else { 1.0 };
-    let turned = attitude_on(victim, game, hit - 1)
-        .unwrap_or_else(|| Mat4::from_rotation_y(before.facing * FRAC_PI_2));
-    let place = Mat4::from_translation(Vec3::new(now.x, now.y, 0.0)) * turned;
-    let (body, _, _) = victim
-        .assets
-        .pose_joints(before.state, age, before.airborne, place);
+    let body = struck_joints(victim, game, before, now, hit);
     let boxes = victim.assets.hurtboxes.iter();
     boxes
         .filter_map(|h| {
@@ -869,6 +867,38 @@ fn hurt_places(
             Some((m.transform_point3(h.a), m.transform_point3(h.b), h.radius, m))
         })
         .collect()
+}
+
+/// The joints of `f` as a hit on it on frame `hit` found them: its last frame's action
+/// (`before`) one frame on, where it is `now`.
+fn struck_joints(
+    f: &Fighter,
+    game: &GameFrames,
+    before: &PlayerState,
+    now: &PlayerState,
+    hit: Frame,
+) -> Vec<Mat4> {
+    let turned =
+        attitude_on(f, game, hit - 1).unwrap_or_else(|| Mat4::from_rotation_y(before.facing * FRAC_PI_2));
+    let place = Mat4::from_translation(Vec3::new(now.x, now.y, 0.0)) * turned;
+    f.assets
+        .pose_joints(before.state, next_age(before), before.airborne, place)
+        .0
+}
+
+/// How far a fighter's action is a frame after `s`, if nothing happens to it.
+fn next_age(s: &PlayerState) -> f32 {
+    s.state_age + if s.hitlag > 0.0 { 0.0 } else { 1.0 }
+}
+
+/// What a fighter that is `now` in one action and was in another a frame `before` was doing when
+/// the frame's hits were looked for: hit itself just then, both attacks land (a trade), and its
+/// own went on until then.
+fn attacking(before: Option<&PlayerState>, now: &PlayerState) -> (u16, f32, bool) {
+    match before.filter(|b| b.state != now.state && DAMAGE.contains(&now.state)) {
+        Some(b) => (b.state, next_age(b), true),
+        None => (now.state, now.state_age, false),
+    }
 }
 
 /// How `f`'s whole body is turned on frame `n`.
@@ -919,24 +949,30 @@ fn touching(
             continue;
         }
         let Some(s) = state(j, hit) else { continue };
-        let Some(script) = o.assets.script(s.state) else {
+        let before = state(j, hit - 1);
+        let (action, age, traded) = attacking(before.as_ref(), &s);
+        let Some(script) = o.assets.script(action) else {
             continue;
         };
-        let on = hits::active(script, s.state_age);
+        let on = hits::active(script, age);
         if on.iter().all(Option::is_none) {
             continue;
         }
         let Some(track) = game.players.get(o.track) else {
             continue;
         };
-        let Some(joints) = puppets::joints(o, track, game.first, hit) else {
-            continue;
+        let joints = match &before {
+            Some(b) if traded => struck_joints(o, game, b, &s, hit),
+            _ => match puppets::joints(o, track, game.first, hit) {
+                Some(joints) => joints,
+                None => continue,
+            },
         };
         // last frame's hitboxes, where the same action ran on
-        let last = state(j, hit - 1).filter(|p| p.state == s.state && p.state_age <= s.state_age);
+        let last = before.filter(|p| p.state == action && p.state_age <= age);
         let last_on = last.map(|p| hits::active(script, p.state_age));
         let last_joints = last.and_then(|_| puppets::joints(o, track, game.first, hit - 1));
-        let could = |h: &Hitbox| dealt.is_none_or(|d| hits::could_deal(f32::from(h.damage), d, s.state));
+        let could = |h: &Hitbox| dealt.is_none_or(|d| hits::could_deal(f32::from(h.damage), d, action));
         let any = on.iter().flatten().any(could);
         for (id, h) in on.iter().enumerate() {
             let Some(h) = h.as_ref().filter(|h| !any || could(h)) else {
@@ -2190,6 +2226,26 @@ mod tests {
         assert_eq!([0, 1, 2, 3].map(|a| c.frames(a)), [0, 1, 5, 6]);
         let running = Clock::running(9);
         assert_eq!((running.age(7), running.frames(7)), (7, 7));
+    }
+
+    #[test]
+    fn a_traded_attack_still_lands() {
+        let s = |state, state_age, hitlag| PlayerState {
+            state,
+            state_age,
+            hitlag,
+            ..PlayerState::default()
+        };
+        let smash = s(60, 18.0, 0.0);
+        // hit on the very frame, its attack got that far
+        assert_eq!(attacking(Some(&smash), &s(79, 1.0, 5.0)), (60, 19.0, true));
+        assert_eq!(attacking(Some(&s(60, 18.0, 3.0)), &s(79, 1.0, 5.0)).1, 18.0);
+        // not when it went on to something else itself, or was being hit already
+        assert_eq!(attacking(Some(&smash), &s(14, 0.0, 0.0)), (14, 0.0, false));
+        assert_eq!(
+            attacking(Some(&s(79, 4.0, 0.0)), &s(79, 5.0, 0.0)),
+            (79, 5.0, false)
+        );
     }
 
     #[test]

@@ -77,6 +77,17 @@ pub fn camera_at(setup: &CameraSetup, game: &GameFrames, i: usize) -> GameCamera
     run(setup, game, i.saturating_sub(RUN), i, |_, _| {})
 }
 
+/// As [`camera_at`], with the camera a frame earlier before it (at the start: the same).
+pub fn cameras_at(setup: &CameraSetup, game: &GameFrames, i: usize) -> [GameCamera; 2] {
+    let mut last = None;
+    let now = run(setup, game, i.saturating_sub(RUN), i, |k, cam| {
+        if k + 1 == i {
+            last = Some(cam.clone());
+        }
+    });
+    [last.unwrap_or_else(|| now.clone()), now]
+}
+
 /// Run the game camera over the frame indices `start` to `i`; `each` sees it after every one.
 pub fn run(
     setup: &CameraSetup,
@@ -112,8 +123,12 @@ pub fn run(
                 boxes[t] = camera_box(setup.fighters, t, s.character);
             }
         }
-        cam.step(&spawn, &boxes, &[]);
-        cam.settle();
+        // (twice: how much is shown below the fighters depends on the camera's distance, which
+        // the first jump changes; measured, the game's stands still from its first frame)
+        for _ in 0..2 {
+            cam.step(&spawn, &boxes, &[]);
+            cam.settle();
+        }
     }
     for k in start..=i {
         quakes.clear();

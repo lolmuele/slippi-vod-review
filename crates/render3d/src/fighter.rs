@@ -522,6 +522,8 @@ pub struct FighterAssets {
     pub chain_poses: Option<[Vec<Srt>; 2]>,
     /// The joints its footsteps splash at (`ftData` +8: +0x13, +0x14).
     pub soles: [u8; 2],
+    /// The parts effects that burn, shock or freeze the whole body start at.
+    pub spread: Spread,
     /// Its legs, for standing on floors that lean.
     pub legs: Option<crate::stand::Legs>,
     /// The frames the shield takes to go up.
@@ -787,6 +789,7 @@ impl FighterAssets {
             shield_pose,
             chain_poses,
             soles: soles(&data.archive, data.root()).unwrap_or_default(),
+            spread: Spread::read(&data.archive, data.root()).unwrap_or_default(),
             legs: crate::stand::Legs::parse(&data.archive, data.root()),
             shield_raise: 0.0,
             posing,
@@ -1102,10 +1105,70 @@ fn soles(a: &Archive, root: u32) -> Option<[u8; 2]> {
     Some([a.u8(at + 0x13).ok()?, a.u8(at + 0x14).ok()?])
 }
 
+/// The parts of the body that scripts' effects take when they name none of their own
+/// (`ftCo_8009F834`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Spread {
+    /// Five all over the body, taken one after the other (`ftData` +0x54).
+    pub turns: [u8; 5],
+    /// One in its middle (`ftData` +8: +0x10).
+    pub middle: u8,
+}
+
+impl Spread {
+    /// The bones a script names for them.
+    pub const TURNS: u8 = 0x8D;
+    pub const MIDDLE: u8 = 0x8E;
+
+    fn read(a: &Archive, root: u32) -> Option<Spread> {
+        let part = |at: u32| u8::try_from(a.u32(at).ok()?).ok();
+        let list = a.ptr(root.checked_add(0x54)?).ok()??;
+        let mut turns = [0; 5];
+        for (i, t) in (0u32..).zip(&mut turns) {
+            *t = part(list.checked_add(4 * i)?)?;
+        }
+        let at = a.ptr(root.checked_add(8)?).ok()??;
+        Some(Spread {
+            turns,
+            middle: a.u8(at.checked_add(0x10)?).ok()?,
+        })
+    }
+
+    /// The part a script's `bone` is, when it is one of these: `turn` counts how many of the five
+    /// were taken.
+    pub fn part(&self, bone: u8, turn: &mut u32) -> Option<u8> {
+        match bone {
+            Spread::TURNS => {
+                let part = self.turns[*turn as usize % self.turns.len()];
+                *turn = turn.wrapping_add(1);
+                Some(part)
+            }
+            Spread::MIDDLE => Some(self.middle),
+            _ => None,
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::hsd::archive::tests::{Builder, fuzz};
+
+    #[test]
+    fn effects_spread_over_the_body_in_turn() {
+        let s = Spread {
+            turns: [4, 9, 13, 20, 27],
+            middle: 6,
+        };
+        let mut turn = 3;
+        let parts: Vec<_> = (0..4).map(|_| s.part(Spread::TURNS, &mut turn)).collect();
+        assert_eq!(parts, [Some(20), Some(27), Some(4), Some(9)]);
+        assert_eq!(
+            (s.part(Spread::MIDDLE, &mut turn), s.part(12, &mut turn)),
+            (Some(6), None)
+        );
+        assert_eq!(turn, 7);
+    }
 
     #[test]
     fn finds_the_model_root() {

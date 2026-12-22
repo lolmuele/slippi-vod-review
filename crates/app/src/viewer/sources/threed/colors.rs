@@ -112,6 +112,9 @@ fn one(
     let mut body = 0u8;
     let mut out = Colors::default();
     let mut spawned = Vec::new();
+    // which of the body's parts the next effect starts at (the game counts from the start of a
+    // life, here from the last hit that burns, shocks or freezes)
+    let mut turn = 0;
     // the last hit it took, and the smash attack it holds: since when, for how long, its colours
     let mut hit: Option<(Frame, Shaking)> = None;
     let mut charge: Option<(Frame, i32, u8)> = None;
@@ -132,6 +135,9 @@ fn one(
             invincible: now.hurtbox != Hurtbox::Vulnerable && body == 0,
         };
         spawned.clear();
+        if hits.contains(&n) {
+            turn = 0;
+        }
         // The game runs the animations once a frame in its animation phase (`Fighter_procAnim`),
         // before input, physics and hits. A change of action state steps them once more
         // (`Fighter_ChangeMotionState`), then runs the new state's first script commands. So a
@@ -317,6 +323,15 @@ fn one(
                 if changed && now.hitlag <= 0.0 && now.state_age >= 2.0 {
                     anim.step(table, lasting(body), &mut spawned);
                 }
+            }
+        }
+        for e in &mut spawned {
+            if let Event::Gfx {
+                bone, common_bone, ..
+            } = e
+                && let Some(part) = f.assets.spread.part(*bone, &mut turn)
+            {
+                (*bone, *common_bone) = (part, false);
             }
         }
         if n >= effects_from {

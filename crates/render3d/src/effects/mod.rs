@@ -379,13 +379,23 @@ impl PreparedEffect {
     /// The effect `age` frames after it started, placed by `place`. Its animations play once
     /// from the start (their own loop flag decides whether they start over).
     pub fn pose(&self, age: f32, place: Mat4) -> PosedEffect {
+        self.pose_with(age, place, &Changes::default())
+    }
+
+    /// [`PreparedEffect::pose`] with what code changes about its joints.
+    pub fn pose_with(&self, age: f32, place: Mat4, changes: &Changes) -> PosedEffect {
         let t = age.max(0.0);
-        let (srt, hidden) = joint_values(&self.model.tree, &self.model.anims, t);
-        let world = pose(&self.model.tree, &srt, place);
+        let tree = &self.model.tree;
+        let (mut srt, hidden) =
+            joint_values_at(tree, &self.model.anims, &|j| (changes.clocks)(j).unwrap_or(t));
+        for (j, s) in srt.iter_mut().enumerate() {
+            (changes.joints)(j, s);
+        }
+        let world = pose(tree, &srt, place);
         let mut out = PosedEffect::default();
         for (i, mut m) in self
             .prepared
-            .pose_with(&self.model.tree, &srt, &world)
+            .pose_with(tree, &srt, &world)
             .into_iter()
             .enumerate()
         {
@@ -393,6 +403,7 @@ impl PreparedEffect {
                 && let Some(ma) = self.model.mat_anims.get(*j).and_then(|l| l.get(*k))
             {
                 let tables = self.tables.get(&(*j, *k)).map_or(&[][..], Vec::as_slice);
+                let t = (changes.materials)(*j).unwrap_or(t);
                 m.material = animate(&m.material, ma, tables, t, false);
             }
             if self.over_everything() {
@@ -400,10 +411,34 @@ impl PreparedEffect {
             }
             let rm = m.material.render_mode;
             m.material.pe.get_or_insert_with(|| default_pe(rm));
-            out.visible.push(!hidden.get(m.joint).copied().unwrap_or(false));
+            let shown = !hidden.get(m.joint).copied().unwrap_or(false);
+            out.visible.push((changes.shown)(m.joint, shown));
             out.meshes.push(m);
         }
         out
+    }
+}
+
+/// What code changes about a model's joints, by their number, on top of its animations.
+pub struct Changes<'a> {
+    /// Changes a joint's values.
+    pub joints: &'a dyn Fn(usize, &mut Srt),
+    /// Whether a joint's meshes show, given whether they do by the animation.
+    pub shown: &'a dyn Fn(usize, bool) -> bool,
+    /// The frame a joint's materials and textures are at, if not the model's.
+    pub materials: &'a dyn Fn(usize) -> Option<f32>,
+    /// The frame a joint's own animation is at, if not the model's.
+    pub clocks: &'a dyn Fn(usize) -> Option<f32>,
+}
+
+impl Default for Changes<'_> {
+    fn default() -> Self {
+        Changes {
+            joints: &|_, _| {},
+            shown: &|_, shown| shown,
+            materials: &|_| None,
+            clocks: &|_| None,
+        }
     }
 }
 
@@ -412,6 +447,15 @@ impl PreparedEffect {
 /// hides or shows it and everything under it, its node track only it, the tracks applied from
 /// the root down (a joint's own tracks after its parents').
 fn joint_values(tree: &JointTree, anims: &[Option<AObj>], t: f32) -> (Vec<Srt>, Vec<bool>) {
+    joint_values_at(tree, anims, &|_| t)
+}
+
+/// [`joint_values`] with each joint at a frame of its own.
+fn joint_values_at(
+    tree: &JointTree,
+    anims: &[Option<AObj>],
+    t: &dyn Fn(usize) -> f32,
+) -> (Vec<Srt>, Vec<bool>) {
     let mut srt = rest_pose(tree);
     let n = tree.joints.len();
     // each joint's own visibility values at `t` (shown?): node, branch
@@ -421,7 +465,7 @@ fn joint_values(tree: &JointTree, anims: &[Option<AObj>], t: f32) -> (Vec<Srt>, 
         let (Some(a), Some(s)) = (a, srt.get_mut(j)) else {
             continue;
         };
-        let at = a.clock(t, false);
+        let at = a.clock(t(j), false);
         for (kind, v) in a.values(at) {
             match kind {
                 track::ROT_X..=track::ROT_Z => s.rot[usize::from(kind - track::ROT_X)] = v,

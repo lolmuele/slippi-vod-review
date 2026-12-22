@@ -28,6 +28,7 @@ pub mod fighter;
 pub mod gamecam;
 pub mod gx;
 pub mod hsd;
+pub mod hud;
 pub mod model;
 pub mod pose;
 pub mod shake;
