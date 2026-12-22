@@ -13,6 +13,7 @@
 use std::ops::Range;
 
 use crate::hsd::aobj::AObj;
+use crate::particles::Rng;
 use crate::stage::{Part, StageFile};
 
 /// The joints an animation set is played on.
@@ -26,6 +27,15 @@ pub enum Reach {
     Under(usize),
 }
 
+/// What an animation does past its end.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Past {
+    /// Holds its last frame.
+    Hold,
+    /// Starts over.
+    Loop,
+}
+
 /// An animation set playing.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Run {
@@ -33,8 +43,8 @@ pub struct Run {
     pub set: usize,
     /// Frames since it started.
     pub t: f32,
-    /// It holds its last frame, even if the file says it loops.
-    pub once: bool,
+    /// What it does at its end, if not what the file says.
+    pub past: Option<Past>,
 }
 
 impl Run {
@@ -43,16 +53,16 @@ impl Run {
             reach: Reach::All,
             set,
             t,
-            once: false,
+            past: None,
         }
     }
 
     /// The time on `a`'s clock; `looped`: the part's own list says the set loops.
     pub fn clock(&self, a: &AObj, looped: bool) -> f32 {
-        if self.once {
-            self.t.clamp(0.0, a.end.max(0.0))
-        } else {
-            a.clock(self.t, looped)
+        match self.past {
+            Some(Past::Hold) => self.t.clamp(0.0, a.end.max(0.0)),
+            Some(Past::Loop) => a.clock(self.t, true),
+            None => a.clock(self.t, looped),
         }
     }
 }
@@ -68,6 +78,10 @@ pub struct Playing {
     pub before: Vec<Run>,
     /// A colour over its materials (`[r, g, b, amount]`).
     pub tint: [f32; 4],
+    /// Its root's turn about x and y, on top of its own.
+    pub tilt: [f32; 2],
+    /// A joint its code turns about its own depth axis, and how far (Stadium's windmill).
+    pub spin: Option<(usize, f32)>,
 }
 
 impl Playing {
@@ -77,6 +91,8 @@ impl Playing {
             runs: Vec::new(),
             before: Vec::new(),
             tint: [0.0; 4],
+            tilt: [0.0; 2],
+            spin: None,
         }
     }
 
@@ -86,6 +102,8 @@ impl Playing {
             runs,
             before: Vec::new(),
             tint: [0.0; 4],
+            tilt: [0.0; 2],
+            spin: None,
         }
     }
 }
@@ -232,6 +250,45 @@ fn last_step(file: &StageFile, t: i32) -> (u8, i32, i32) {
         .map_or((1, 0, 0), |s| (s.step, t - s.at, t - s.start))
 }
 
+/// The frames (after the match's start) Final Destination's black hole was last open from and
+/// until: its ninth step.
+pub(crate) fn last_hole(file: &StageFile, t: i32) -> Option<(i32, i32)> {
+    let hole = last_steps(file)
+        .take_while(|s| s.at <= t)
+        .filter(|s| s.step == 9)
+        .last()?;
+    Some((hole.at, hole.at + hole.frames))
+}
+
+/// How the part with the black hole leans about x and y (`grLast_8021ADD0`), `since` frames after
+/// the backgrounds started: slowly to and fro, each way with a random pull (ours aren't the
+/// game's), more and more in the ninth step and back in the tenth.
+fn hole_tilt(since: i32, step: u8, age: i32) -> [f32; 2] {
+    let much = match step {
+        9 => ((age + 1) as f32 / 180.0).min(1.0),
+        10 => (1.0 - (age + 1) as f32 / 58.0).max(0.0),
+        _ => return [0.0; 2],
+    };
+    let deg = f32::to_radians(1.0);
+    let mut rng = Rng::new(9);
+    let mut pull = |way: f32| way * (rng.unit() * deg / 250.0 + deg / 1000.0);
+    let furthest = [15.0 * deg, 10.0 * deg];
+    let (mut at, mut speed, mut pulls) = ([0.0f32; 2], [0.0f32; 2], [pull(1.0), pull(-1.0)]);
+    for _ in 0..since.clamp(0, 100_000) {
+        for i in 0..2 {
+            speed[i] = ((speed[i] + pulls[i]) * 0.99).clamp(-deg / 20.0, deg / 20.0);
+            at[i] += speed[i];
+            if at[i].abs() > furthest[i] {
+                let back = -at[i].signum();
+                at[i] = furthest[i].copysign(at[i]);
+                speed[i] = back * speed[i].abs();
+                pulls[i] = pull(back);
+            }
+        }
+    }
+    at.map(|a| a * much)
+}
+
 /// Final Destination's background colour (its fog's too) in the steps that change it, and whether
 /// there is fog at all (not while the tunnel is the background).
 pub fn last_background(file: &StageFile, t: i32) -> (Option<[f32; 3]>, bool) {
@@ -309,7 +366,7 @@ fn last(file: &StageFile, part: usize, t: i32) -> Playing {
                 },
                 Run {
                     reach: Reach::Only(1),
-                    once: true,
+                    past: Some(Past::Hold),
                     ..Run::all(set, t as f32)
                 },
             ]);
@@ -319,7 +376,7 @@ fn last(file: &StageFile, part: usize, t: i32) -> Playing {
                 .filter(|&&s| s < set)
                 .map(|&s| Run {
                     reach: Reach::Only(1),
-                    once: true,
+                    past: Some(Past::Hold),
                     // (every step lasts until its sets have ended)
                     ..Run::all(s, f32::MAX)
                 })
@@ -331,6 +388,9 @@ fn last(file: &StageFile, part: usize, t: i32) -> Playing {
                     reach: Reach::Only(16),
                     ..Run::all(0, first as f32)
                 });
+            }
+            if part == 7 {
+                p.tilt = hole_tilt(since, step, age);
             }
             p.tint = match step {
                 13 => fade(0),
@@ -547,6 +607,16 @@ pub fn playing(
                 ..Run::all(1, t as f32)
             },
         ]),
+        // the big screen (`grAnime_801C77FC`)
+        "GrPs.dat" if part == 1 => Playing::runs(vec![Run {
+            past: Some(Past::Loop),
+            ..Run::all(0, t as f32)
+        }]),
+        // the windmill's sails (`grStadium_801D1B48`)
+        "GrPs3.dat" if part == 9 => Playing {
+            spin: Some((7, (-0.5 * t as f32).to_radians())),
+            ..Playing::runs(vec![Run::all(0, t as f32)])
+        },
         _ => Playing::runs(vec![Run::all(0, t as f32)]),
     }
 }
@@ -584,7 +654,22 @@ mod tests {
         let r = Run::all(0, 25.0);
         assert_eq!(r.clock(&a, true), 5.0);
         assert_eq!(r.clock(&a, false), 10.0);
-        assert_eq!(Run { once: true, ..r }.clock(&a, true), 10.0);
+        assert_eq!(
+            Run {
+                past: Some(Past::Hold),
+                ..r
+            }
+            .clock(&a, true),
+            10.0
+        );
+        assert_eq!(
+            Run {
+                past: Some(Past::Loop),
+                ..r
+            }
+            .clock(&a, false),
+            5.0
+        );
     }
 
     /// The real files' steps and changes; skipped (passes) without `SVR_MELEE_ISO`.

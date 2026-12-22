@@ -211,6 +211,7 @@ impl ThreeDSource {
                     s.winds = hang::Winds::new(&s.fighters, &frames.players, air, &s.stage.file);
                     let codes: Vec<&str> = s.fighters.iter().map(|f| f.assets.code.as_str()).collect();
                     s.effects = effects::load(&path, &codes, &kinds, &s.items);
+                    s.effects.add_particles(&s.stage.file);
                     s
                 });
                 let _ = tx.send(scene);
@@ -367,6 +368,14 @@ impl ThreeDSource {
                 &colors,
             );
             self.particles = shown.particles;
+            let lib = &scene.effects;
+            let events = self.stage_events(&scene, game, frame);
+            self.particles.resize_with(lib.banks.len(), Vec::new);
+            for g in scene.stage.particles(frame, &events, &|id| lib.bank(id)) {
+                if let Some(k) = lib.banks.iter().position(|b| b.holds(g.id)) {
+                    self.particles[k].extend(g.particles);
+                }
+            }
             self.flash = colors::background(scene.effects.background.as_ref(), &colors, frame);
             self.trails = shown.trails;
             if let Ok(mut p) = self.effect_pending.lock() {
@@ -580,6 +589,7 @@ impl ThreeDSource {
                 StageEvents {
                     stadium: Some(svr_render3d::stadium::fields_at(&events, frame)),
                     screen: svr_render3d::stadium::screen_at(&events, frame),
+                    stadium_moves: svr_render3d::stadium::moves(&events, game.last),
                     ..StageEvents::default()
                 }
             }

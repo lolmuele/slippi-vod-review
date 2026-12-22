@@ -14,7 +14,8 @@
 //! - Raising (from event 5): `scale` goes from 0.05 up to 1 in 120 frames, evenly; `lift` starts
 //!   at -10 and goes up to 0 in the first 60 frames, evenly.
 //!
-//! The old field stays (lowered) while the new one rises and goes when event 6 is recorded.
+//! The old field stays (lowered) while the new one rises, sinks out of the way in the second half
+//! of that, and goes when event 6 is recorded.
 //!
 //! The big screen (the display part, `map_head` part 1) has layers on top of each other at one
 //! place: joint 2 shows what the game draws at run time (text, or a copy of the picture around a
@@ -23,6 +24,10 @@
 //! can't reproduce), except the announcement of a transformation: from event 3 its type's picture
 //! for [`ANNOUNCE_FRAMES`]. We show that and leave every other layer out (the screen's dark
 //! grid shows).
+
+use std::ops::Range;
+
+use crate::stage_scene::FIRST_FRAME;
 
 /// The normal field's type.
 pub const NORMAL: u16 = 5;
@@ -50,14 +55,17 @@ pub struct Field {
     pub scale: f32,
     /// ... and then moved up by this (0 in place).
     pub lift: f32,
+    /// The frame it was made on: its animations run from there.
+    pub born: i32,
 }
 
 impl Field {
-    fn up(kind: u16) -> Field {
+    fn up(kind: u16, born: i32) -> Field {
         Field {
             kind,
             scale: 1.0,
             lift: 0.0,
+            born,
         }
     }
 
@@ -78,7 +86,7 @@ pub struct Fields {
 impl Default for Fields {
     fn default() -> Fields {
         Fields {
-            up: Field::up(NORMAL),
+            up: Field::up(NORMAL, FIRST_FRAME),
             old: None,
         }
     }
@@ -138,6 +146,22 @@ pub fn shaking(events: &[Event], frame: i32) -> bool {
     from.is_some_and(|f| f < frame)
 }
 
+/// The frames on which a field goes down or comes up: each time from event 4 to event 6 (or
+/// `until` when it isn't recorded).
+pub fn moves(events: &[Event], until: i32) -> Vec<Range<i32>> {
+    let mut out: Vec<Range<i32>> = Vec::new();
+    let mut from = None;
+    for &(at, step, _) in events {
+        match step {
+            4 => from = from.or(Some(at)),
+            6 => out.extend(from.take().map(|f| f..at + 1)),
+            _ => {}
+        }
+    }
+    out.extend(from.map(|f| f..until));
+    out
+}
+
 /// Frames a field takes to go down or up.
 const MOVE_FRAMES: f32 = 120.0;
 /// How far a lowered field is squashed.
@@ -146,17 +170,22 @@ const LOWERED: f32 = 0.05;
 const LIFT_FROM: f32 = -10.0;
 const LIFT_FRAMES: f32 = 60.0;
 
-fn lowered(kind: u16, t: f32) -> Field {
+/// Field `kind`, `t` frames after it started going down; `under`: frames since the next one
+/// started coming up over it (it sinks out of the way in the second half).
+fn lowered((kind, born): (u16, i32), t: f32, under: Option<f32>) -> Field {
+    let sunk = under.map_or(0.0, |t| (t / LIFT_FRAMES - 1.0).clamp(0.0, 1.0));
     Field {
         kind,
         scale: 1.0 - (1.0 - LOWERED) * (t / MOVE_FRAMES).clamp(0.0, 1.0),
-        lift: 0.0,
+        lift: LIFT_FROM * sunk,
+        born,
     }
 }
 
-fn rising(kind: u16, t: f32) -> Field {
+fn rising(kind: u16, born: i32, t: f32) -> Field {
     Field {
         kind,
+        born,
         scale: LOWERED + (1.0 - LOWERED) * (t / MOVE_FRAMES).clamp(0.0, 1.0),
         lift: LIFT_FROM * (1.0 - t / LIFT_FRAMES).clamp(0.0, 1.0),
     }
@@ -165,43 +194,36 @@ fn rising(kind: u16, t: f32) -> Field {
 /// The fields shown at `frame`, from the replay's events in frame order.
 pub fn fields_at(events: &[Event], frame: i32) -> Fields {
     // the field that was up before the latest transformation, and when it started lowering
-    let mut shown = NORMAL;
+    let mut shown = (NORMAL, FIRST_FRAME);
     let mut lowering: Option<i32> = None;
     let mut last: Option<Event> = None;
+    let mut born = FIRST_FRAME;
     for &e in events.iter().take_while(|e| e.0 <= frame) {
-        if let Some((_, step, kind)) = last
-            && matches!(step, 6 | 0)
-        {
-            shown = kind;
+        if let Some((_, 6 | 0, kind)) = last {
+            shown = (kind, born);
             lowering = None;
         }
-        if e.1 == 4 {
-            lowering = Some(e.0);
+        match e.1 {
+            4 => lowering = Some(e.0),
+            5 => born = e.0,
+            _ => {}
         }
         last = Some(e);
     }
     let Some((at, step, kind)) = last else {
         return Fields::default();
     };
-    let old = |frame: i32| lowering.map(|l| lowered(shown, (frame - l) as f32));
-    match step {
-        4 => Fields {
-            up: lowered(shown, (frame - at) as f32),
-            old: None,
-        },
-        5 => Fields {
-            up: rising(kind, (frame - at) as f32),
-            old: old(frame).filter(|o| o.kind != kind),
-        },
-        6 | 0 => Fields {
-            up: Field::up(kind),
-            old: None,
-        },
-        _ => Fields {
-            up: Field::up(shown),
-            old: None,
-        },
-    }
+    let since = |n: i32| (frame - n) as f32;
+    let (up, old) = match step {
+        4 => (lowered(shown, since(at), None), None),
+        5 => {
+            let old = lowering.map(|l| lowered(shown, since(l), Some(since(at))));
+            (rising(kind, at, since(at)), old.filter(|o| o.kind != kind))
+        }
+        6 | 0 => (Field::up(kind, born), None),
+        _ => (Field::up(shown.0, shown.1), None),
+    };
+    Fields { up, old }
 }
 
 #[cfg(test)]
@@ -226,7 +248,7 @@ mod tests {
         assert_eq!(fields_at(&[], 100), Fields::default());
         assert_eq!(fields_at(&GRASS, 3000), Fields::default());
         assert_eq!(fields_at(&GRASS, 4034), Fields::default());
-        assert_eq!(fields_at(&GRASS, 5000).up, Field::up(4));
+        assert_eq!(fields_at(&GRASS, 5000).up, Field::up(4, 4215));
         assert_eq!(fields_at(&GRASS, 5000).old, None);
     }
 
@@ -245,7 +267,9 @@ mod tests {
         assert!(close(grass(4293).unwrap_or(0.0), 20.5085));
         assert!(close(grass(4335).unwrap_or(0.0), 30.7242));
         // the lowered normal field stays under the rising one until the end
-        assert!(fields_at(&GRASS, 4300).old.is_some());
+        let under = |f| fields_at(&GRASS, f).old.map(|o| o.lift);
+        assert_eq!(under(4275), Some(0.0));
+        assert_eq!(under(4305), Some(-5.0));
         assert!(fields_at(&GRASS, 4336).old.is_none());
     }
 
@@ -260,12 +284,12 @@ mod tests {
             (6490, 6, 5),
             (6491, 0, 5),
         ]);
-        assert_eq!(fields_at(&ev, 6000).up, Field::up(4));
+        assert_eq!(fields_at(&ev, 6000).up, Field::up(4, 4215));
         assert!(close(fields_at(&ev, 6248).up.place(30.7242), 16.1302));
         let f = fields_at(&ev, 6429);
         assert_eq!(f.old.map(|o| o.kind), Some(4));
         assert!(close(f.up.place(25.0), 13.1251));
-        assert_eq!(fields_at(&ev, 9000), Fields::default());
+        assert_eq!(fields_at(&ev, 9000).up, Field::up(NORMAL, 6369));
     }
 
     #[test]
@@ -290,6 +314,25 @@ mod tests {
         assert!(shaking(&GRASS, 4336));
         assert!(!shaking(&GRASS, 4337));
         assert!(!shaking(&[], 4100));
+    }
+
+    #[test]
+    fn fields_move_from_one_event_to_another() {
+        assert_eq!(
+            moves(&GRASS, 9000),
+            vec![Range {
+                start: 4034,
+                end: 4337
+            }]
+        );
+        assert_eq!(
+            moves(&GRASS[..3], 9000),
+            vec![Range {
+                start: 4034,
+                end: 9000
+            }]
+        );
+        assert!(moves(&[], 9000).is_empty());
     }
 
     #[test]

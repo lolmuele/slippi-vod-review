@@ -107,6 +107,7 @@ fn parse_args() -> Result<Args, String> {
                         kind: k.parse().map_err(|_| "--stadium needs an event type")?,
                         scale: d.parse().map_err(|_| "--stadium's scale isn't a number")?,
                         lift: 0.0,
+                        born: svr_render3d::stage_scene::FIRST_FRAME,
                     },
                     old: None,
                 });

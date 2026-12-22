@@ -26,11 +26,15 @@ use crate::hsd::scene::{JointTree, Spline};
 use crate::material::{Lighting, TexTable, animate_with, hidden_joints, tex_table, visibility};
 use crate::model::{PreparedModel, Textures, WorldMesh};
 use crate::pose::{pose, srt_matrix};
-use crate::stadium::{Fields, NORMAL, SCREEN_JOINTS, screen_joint};
+use crate::stadium::{Field, Fields, NORMAL, SCREEN_JOINTS, screen_joint};
 use crate::stage::{Part, STARS, StageFile};
 use crate::stage_play::{Playing, Reach, Run, last_background, playing};
 use glam::{Mat4, Vec3};
 use std::collections::HashMap;
+use std::ops::Range;
+
+mod particles;
+pub use particles::Grown;
 
 /// The replay's frame index the stage's clock starts at (the first frame of a match).
 pub const FIRST_FRAME: i32 = -123;
@@ -51,38 +55,14 @@ pub struct StageEvents {
     /// Pokémon Stadium: the type whose picture the big screen shows (see
     /// [`crate::stadium::screen_at`]); `None` leaves the screen dark.
     pub screen: Option<u16>,
+    /// Pokémon Stadium: when a field goes down or comes up (see [`crate::stadium::moves`]).
+    pub stadium_moves: Vec<Range<i32>>,
 }
 
-/// Which of Pokémon Stadium's fields a part (or some of its joints) belongs to.
-#[derive(Clone, Debug, PartialEq)]
-enum Form {
-    Always,
-    /// The whole part is the field of this type.
-    Whole(u16),
-    /// These joints are the field of this type.
-    Joints(u16, Vec<usize>),
-}
-
-impl Form {
-    /// The field `joint` belongs to, if any.
-    fn of(&self, joint: usize) -> Option<u16> {
-        match self {
-            Form::Always => None,
-            Form::Whole(k) => Some(*k),
-            Form::Joints(k, js) => js.contains(&joint).then_some(*k),
-        }
-    }
-}
-
-/// The normal field in `GrPs.dat` (found by looking at the parts, see the decision log): part 2's
-/// joint 2 (the block under the floor; joint 1 is the stands, which stay) and all of part 5 (the
-/// floor and the platforms).
-fn stadium_normal_form(part_index: usize) -> Form {
-    match part_index {
-        2 => Form::Joints(NORMAL, vec![2]),
-        5 => Form::Whole(NORMAL),
-        _ => Form::Always,
-    }
+/// The normal field in `GrPs.dat`: part 5 (the floor and the platforms). The rim round it and the
+/// stands (part 2) stay.
+fn normal_field(part_index: usize) -> Option<u16> {
+    (part_index == 5).then_some(NORMAL)
 }
 
 /// The layer of what only shows mirrored in Fountain of Dreams' water.
@@ -170,7 +150,7 @@ struct PartScene {
     /// 0 for the stage file, `k + 1` for [`StageScene::extras`]`[k]`.
     src: usize,
     layer: u8,
-    form: Form,
+    form: Option<u16>,
     model: PreparedModel,
     /// Per mesh of `model`: its DObj's place in its joint's MatAnim list.
     mesh_mat: Vec<Option<(usize, usize)>>,
@@ -183,6 +163,60 @@ struct PartScene {
     jet: Option<u8>,
     /// Pokémon Stadium's big screen: one of its layers shows at a time.
     screen: bool,
+}
+
+impl PartScene {
+    /// The joints' values, which are hidden, and where they are, in a part put in the world at
+    /// `place` and stretched across and up by `stretch`; `covers`: [`runs_by_joint`].
+    /// Pokémon Stadium's field it is, where it is now (`None`: no field, or not up).
+    fn field(&self, events: &StageEvents) -> Option<Field> {
+        self.form.and_then(|k| events.stadium.unwrap_or_default().get(k))
+    }
+
+    /// The frame it was made on: its animations run from there.
+    fn born(&self, events: &StageEvents) -> i32 {
+        self.field(events).map_or(FIRST_FRAME, |f| f.born)
+    }
+
+    /// What it does (it is part `index` of `file`) at replay frame `frame`.
+    fn playing(&self, file: &StageFile, index: usize, frame: i32, events: &StageEvents) -> Playing {
+        let t = (frame - self.born(events)).max(0);
+        let mut play = playing(file, index, frame, t, &events.whispy, &events.backgrounds);
+        play.shown &= self.form.is_none() || self.field(events).is_some();
+        play
+    }
+
+    fn joints(
+        &self,
+        p: &Part,
+        play: &Playing,
+        covers: &[Option<usize>],
+        events: &StageEvents,
+        place: Mat4,
+        stretch: Option<[f32; 2]>,
+    ) -> (Vec<Srt>, Vec<bool>, Vec<Mat4>) {
+        let (mut srt, paths, hidden) = joint_values(p, play, covers, &self.by_offset);
+        for &(j, platform) in &self.platforms {
+            let height = events.platforms.iter().find(|e| e.0 == platform).map(|e| e.1);
+            if let (Some(s), Some(h)) = (srt.get_mut(j), height) {
+                s.trans[1] = h;
+            }
+        }
+        if let Some(root) = srt.first_mut() {
+            if let Some([x, y]) = stretch {
+                (root.scale[0], root.scale[1]) = (x, y);
+            }
+            root.rot[0] += play.tilt[0];
+            root.rot[1] += play.tilt[1];
+        }
+        if let Some((joint, by)) = play.spin
+            && let Some(s) = srt.get_mut(joint)
+        {
+            s.rot[2] += by;
+        }
+        let world = pose_with_paths(&p.tree, &srt, place, &paths);
+        (srt, hidden, world)
+    }
 }
 
 /// Fountain of Dreams' side platforms: joints right under the part's root at x = ±47, y = -1.5
@@ -248,7 +282,7 @@ impl StageScene {
             if ps.src == 0
                 && let Some(p) = scene.file.parts.get(ps.part)
             {
-                ps.form = stadium_normal_form(p.index);
+                ps.form = normal_field(p.index);
                 ps.screen = p.index == 1;
             }
         }
@@ -309,7 +343,7 @@ impl StageScene {
                     part: pi,
                     src,
                     layer: look.layer,
-                    form: kind.map_or(Form::Always, Form::Whole),
+                    form: kind,
                     model,
                     mesh_mat,
                     tables,
@@ -406,22 +440,23 @@ impl StageScene {
         (place, [0.5 * k + 0.5, k], height >= 0.0)
     }
 
+    /// The file a part is from.
+    fn file_of(&self, ps: &PartScene) -> Option<&StageFile> {
+        match ps.src.checked_sub(1) {
+            None => Some(&self.file),
+            Some(k) => self.extras.get(k).map(|(_, f)| f),
+        }
+    }
+
     fn pose_with(&self, frame: i32, events: &StageEvents, all: bool) -> StagePose {
-        let t = (frame - FIRST_FRAME).max(0);
         let mut out = StagePose::default();
-        let fields = events.stadium.unwrap_or_default();
         for ps in &self.parts {
-            let file = match ps.src.checked_sub(1) {
-                None => &self.file,
-                Some(k) => match self.extras.get(k) {
-                    Some((_, f)) => f,
-                    None => continue,
-                },
-            };
+            let Some(file) = self.file_of(ps) else { continue };
             let Some(p) = file.parts.get(ps.part) else {
                 continue;
             };
-            let mut play = playing(file, p.index, frame, t, &events.whispy, &events.backgrounds);
+            let up = ps.field(events);
+            let mut play = ps.playing(file, p.index, frame, events);
             let mut place = file.placement();
             let mut stretch = None;
             if let Some(n) = ps.jet {
@@ -439,23 +474,18 @@ impl StageScene {
                 continue;
             }
             let covers = runs_by_joint(&p.tree, &play.runs);
-            let (mut srt, paths, mut hidden) = joint_values(p, &play, &covers, &ps.by_offset);
-            for &(j, platform) in &ps.platforms {
-                let height = events.platforms.iter().find(|e| e.0 == platform).map(|e| e.1);
-                if let (Some(s), Some(h)) = (srt.get_mut(j), height) {
-                    s.trans[1] = h;
-                }
-                // the mirrored ones don't show from under the water
-                if ps.layer == MIRROR_LAYER && height.is_none_or(|h| h < 0.0) {
-                    for (k, h) in hidden.iter_mut().enumerate() {
-                        *h |= under(&p.tree, k, j);
+            let (srt, mut hidden, world) = ps.joints(p, &play, &covers, events, place, stretch);
+            if ps.layer == MIRROR_LAYER {
+                // what is mirrored doesn't show from under the water
+                for &(j, platform) in &ps.platforms {
+                    let height = events.platforms.iter().find(|e| e.0 == platform).map(|e| e.1);
+                    if height.is_none_or(|h| h < 0.0) {
+                        for (k, h) in hidden.iter_mut().enumerate() {
+                            *h |= under(&p.tree, k, j);
+                        }
                     }
                 }
             }
-            if let (Some([x, y]), Some(root)) = (stretch, srt.first_mut()) {
-                (root.scale[0], root.scale[1]) = (x, y);
-            }
-            let world = pose_with_paths(&p.tree, &srt, place, &paths);
             for (i, mut m) in ps.model.pose_with(&p.tree, &srt, &world).into_iter().enumerate() {
                 if let Some(Some((j, k))) = ps.mesh_mat.get(i)
                     && let Some(run) = covers.get(*j).copied().flatten().and_then(|r| play.runs.get(r))
@@ -475,8 +505,7 @@ impl StageScene {
                     }
                 }
                 m.material.tint = play.tint;
-                let field = ps.form.of(m.joint).map(|k| fields.get(k));
-                if let Some(Some(f)) = field
+                if let Some(f) = up
                     && (f.scale != 1.0 || f.lift != 0.0)
                 {
                     squash(&mut m, f.scale, f.lift);
@@ -487,7 +516,6 @@ impl StageScene {
                     blacken(&mut m);
                 }
                 let shown = play.shown
-                    && !matches!(field, Some(None))
                     && (!screen_layer
                         || picture == Some(m.joint)
                         || (picture.is_none() && m.joint == RUN_TIME_LAYER));

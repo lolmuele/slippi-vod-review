@@ -41,6 +41,7 @@ use svr_render3d::particles::sim::Particle;
 use svr_render3d::particles::{ParticleBank, Put, Rng, Space, System, kind};
 use svr_render3d::script::{Event, Hitbox};
 use svr_render3d::shield::{self, GuardFrame};
+use svr_render3d::stage::StageFile;
 use svr_render3d::status::Status;
 use svr_render3d::trail::{self, Key, TRAIL_FRAMES};
 use svr_render3d_gl::{Frame as GlFrame, StageRenderer, Style};
@@ -180,17 +181,36 @@ pub fn load(iso: &Path, codes: &[&str], kinds: &[u16], items: &ItemLibrary) -> E
             }
         }
         if let Some(group) = file.particles {
-            match ParticleBank::parse(&file.archive, group, file.textures) {
-                Ok(b) => {
-                    lib.image_base.push(lib.images.len());
-                    lib.images.extend(b.images.iter().cloned());
-                    lib.banks.push(b);
-                }
-                Err(e) => eprintln!("3D view: no particles from {name}: {e}"),
-            }
+            lib.add_bank(name, ParticleBank::parse(&file.archive, group, file.textures));
         }
     }
     lib
+}
+
+impl EffectLibrary {
+    fn add_bank(&mut self, name: &str, bank: svr_render3d::hsd::archive::Result<ParticleBank>) {
+        match bank {
+            Ok(b) => {
+                self.image_base.push(self.images.len());
+                self.images.extend(b.images.iter().cloned());
+                self.banks.push(b);
+            }
+            Err(e) => eprintln!("3D view: no particles from {name}: {e}"),
+        }
+    }
+
+    /// The stage's own particle bank too.
+    pub fn add_particles(&mut self, stage: &StageFile) {
+        let a = &stage.archive;
+        if let Some(group) = a.public("map_ptcl") {
+            self.add_bank(&stage.name, ParticleBank::parse(a, group, a.public("map_texg")));
+        }
+    }
+
+    /// The bank holding generator `id`.
+    pub fn bank(&self, id: u32) -> Option<&ParticleBank> {
+        self.banks.iter().find(|b| b.holds(id))
+    }
 }
 
 /// The effects on one frame: posed models (by model index), live particles and sword trails.
@@ -644,6 +664,10 @@ const HIT_SHOWS: i32 = 60;
 /// The damage actions (`DamageHi1` to `DamageFlyRoll`): their value is the hitstun left.
 const DAMAGE: std::ops::RangeInclusive<u16> = 75..=91;
 
+/// The states of being thrown: the common throws, Donkey Kong's cargo throws, the Falcon Dive,
+/// Bowser's Klaw and Mewtwo's Confusion.
+const THROWN: [std::ops::RangeInclusive<u16>; 5] = [239..=243, 271..=275, 281..=282, 286..=287, 303..=304];
+
 /// Where on `hit` a hit on fighter `k` landed and how (see `svr_render3d::effects::hits`): the
 /// first hitbox of another fighter's or an item's script that touches one of its hurtboxes.
 /// `None` when none does.
@@ -822,6 +846,12 @@ fn hits(
         let percent = |n: Frame| state(n).map(|s| s.percent);
         for hit in damage_frames(percent, frame - HIT_SHOWS, frame) {
             let Some(now) = state(hit) else { continue };
+            // a throw's own damage, as it lets go, has no spark (`ftCo_800DDDE4`)
+            if state(hit - 1)
+                .is_some_and(|b| b.state != now.state && THROWN.iter().any(|r| r.contains(&b.state)))
+            {
+                continue;
+            }
             let (pos, landed) = match landing(fighters, places, game, k, hit) {
                 Some(l) => l,
                 None => {

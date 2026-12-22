@@ -109,7 +109,7 @@ pub struct Emit {
 }
 
 /// The particle track's type.
-const PTCL_TRACK: u8 = 0x28;
+pub(crate) const PTCL_TRACK: u8 = 0x28;
 
 impl EffectModel {
     /// The generators started up to `age` frames after the effect started: each with the frame

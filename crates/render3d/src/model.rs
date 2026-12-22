@@ -273,13 +273,15 @@ pub mod tflag {
 #[derive(Clone, Debug, Default)]
 pub struct Textures {
     pub images: Vec<Rgba>,
-    by_key: HashMap<(u32, Option<u32>), usize>,
+    /// By the archive it is in (where its bytes are in memory: they all stay loaded while one of
+    /// these is filled) and the offsets of the picture and its palette there.
+    by_key: HashMap<(usize, u32, Option<u32>), usize>,
 }
 
 impl Textures {
     /// The index of `img` (with its palette) in [`Textures::images`], decoding it the first time.
     pub fn image(&mut self, a: &Archive, img: &Image, tlut: Option<&Tlut>) -> Result<usize> {
-        let key = (img.offset, tlut.map(|p| p.offset));
+        let key = (a.data().as_ptr().addr(), img.offset, tlut.map(|p| p.offset));
         if let Some(&i) = self.by_key.get(&key) {
             return Ok(i);
         }
@@ -655,6 +657,33 @@ fn transform(mesh: &Mesh, mats: &[Mat4], dobj: usize, joint: usize, material: Ma
 mod tests {
     use super::*;
     use crate::hsd::scene::{DObj, JObj, VtxAttr};
+
+    #[test]
+    fn pictures_at_one_place_in_two_files_are_two() {
+        let file = |v: u8| {
+            let mut b = crate::hsd::archive::tests::Builder::default();
+            let at = b.alloc(32);
+            b.put_bytes(at, &[v; 32]);
+            (Archive::parse(&b.build()).unwrap(), at)
+        };
+        let ((a, at), (b, same)) = (file(10), file(200));
+        assert_eq!(at, same);
+        let img = Image {
+            offset: 0,
+            data_off: at,
+            width: 8,
+            height: 4,
+            format: 1,
+            mipmap: false,
+            min_lod: 0.0,
+            max_lod: 0.0,
+        };
+        let mut t = Textures::default();
+        assert_eq!(t.image(&a, &img, None).unwrap(), 0);
+        assert_eq!(t.image(&b, &img, None).unwrap(), 1);
+        assert_eq!(t.image(&a, &img, None).unwrap(), 0);
+        assert_eq!(t.images[1].pixels[0], 200);
+    }
 
     fn joint(index: usize, parent: Option<usize>, flags: u32) -> JObj {
         JObj {
