@@ -23,8 +23,8 @@ use std::sync::{Arc, Mutex};
 use svr_core::Frame;
 use svr_render3d::effects::dispatch::{self, Anchor, Facing, Size, Thing};
 use svr_render3d::effects::events::{
-    Begins, DEATH_BLAST_MODEL, DeathKind, FighterFrame, STAR_KO_TWINKLE, StarKo, StateFrame, begins,
-    damage_frames, hit_point, keeps_effects, keeps_trail, last_death, parting_events, script_events,
+    Begins, DEATH_BLAST_MODEL, DeathKind, FighterFrame, STAR_KO_TWINKLE, ScreenKo, StarKo, StateFrame,
+    begins, damage_frames, hit_point, keeps_effects, keeps_trail, last_death, parting_events, script_events,
     state_left, wipes,
 };
 use svr_render3d::effects::hits::{self, Landed, SparkLimits};
@@ -69,6 +69,8 @@ pub struct EffectLibrary {
     smoke: Option<SmokeTimes>,
     /// How star KOs fly (`None`: `PlCo.dat` didn't read).
     pub star: Option<StarKo>,
+    /// How screen KOs come at the camera.
+    pub screen: Option<ScreenKo>,
     /// What the ice fighters freeze in is sized by (`None`: `PlCo.dat` didn't read).
     ice: Option<f32>,
     /// The hit sparks' limits (`None`: `PlCo.dat` didn't read).
@@ -141,6 +143,7 @@ pub fn load(iso: &Path, codes: &[&str], kinds: &[u16], items: &ItemLibrary) -> E
             lib.smoke = SmokeTimes::parse(&a).ok().flatten();
             lib.ice = moves::ice_size(&a);
             lib.star = StarKo::parse(&a).ok().flatten();
+            lib.screen = ScreenKo::parse(&a).ok().flatten();
             lib.sparks = SparkLimits::parse(&a).ok().flatten();
             lib.shield = shield::Look::parse(&a).ok().flatten();
             lib.colors = match svr_render3d::colanim::Table::parse(a) {

@@ -300,12 +300,12 @@ pub fn tint(table: Option<&Table>, shade: u8, look: &Look) -> [f32; 4] {
     colanim::mixed(shade, look.color).unwrap_or([0.0; 4])
 }
 
-/// The light a colour animation shines on a fighter facing `facing` (+1 right), as the game
-/// places it (`ftCo_8009F5AC`): turned by the fighter's facing around the vertical.
-pub fn light(look: &Look, facing: f32) -> Option<Shine> {
+/// The light a colour animation shines on a fighter `turned` around the vertical (π/2 facing
+/// right), as the game places it (`ftCo_8009F5AC`): turned with it.
+pub fn light(look: &Look, turned: f32) -> Option<Shine> {
     let l = look.light?;
     let [x, yz] = l.rot.map(f32::to_radians);
-    let x = x * if facing < 0.0 { -1.0 } else { 1.0 };
+    let x = x * turned / std::f32::consts::FRAC_PI_2;
     let dir = Vec3::new(yz.cos() * x.sin(), yz.sin(), yz.cos() * x.cos());
     Some(if l.on_top {
         Shine::OnTop(Glow { rgba: l.rgba, dir })
@@ -358,7 +358,11 @@ mod tests {
                 on_top: true,
             }),
         };
-        let dir = |facing| light(&look, facing).and_then(|s| s.glow()).map(|g| g.dir);
+        let dir = |facing: f32| {
+            light(&look, facing * std::f32::consts::FRAC_PI_2)
+                .and_then(|s| s.glow())
+                .map(|g| g.dir)
+        };
         let (right, left) = (dir(1.0), dir(-1.0));
         assert!(right.is_some_and(|d| (d - Vec3::X).length() < 1e-5), "{right:?}");
         assert!(left.is_some_and(|d| (d + Vec3::X).length() < 1e-5), "{left:?}");

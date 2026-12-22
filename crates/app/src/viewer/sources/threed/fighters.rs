@@ -16,7 +16,7 @@ use svr_core::Frame;
 use svr_render3d::colanim;
 use svr_render3d::copies::KIRBY;
 use svr_render3d::effects::PosedEffect;
-use svr_render3d::effects::events::StarKo;
+use svr_render3d::effects::events::{ScreenKo, StarKo};
 use svr_render3d::fighter::{FighterAssets, NANA, character_code};
 use svr_render3d::iso::GameFiles;
 use svr_render3d::model::{Pass, WorldMesh};
@@ -221,6 +221,16 @@ fn thrower<'a>(
 
 /// `DeadUpStar`, `DeadUpStarIce`.
 const STAR_KO: [u16; 2] = [4, 5];
+/// ... and in a screen KO.
+const SCREEN_KO: std::ops::RangeInclusive<u16> = 6..=10;
+
+/// How the KO'd leave.
+pub struct Away {
+    pub star: Option<StarKo>,
+    pub screen: Option<ScreenKo>,
+    /// The game camera's space (it shakes with it), in the world.
+    pub before_camera: Mat4,
+}
 
 /// Pose every fighter for frame index `i` (frame `frame`) of `game`.
 /// `colors`: the fighters' colour animations (as `fighters`, see [`super::colors`]); `table`
@@ -233,7 +243,7 @@ pub fn pose(
     frame: Frame,
     colors: &[Colors],
     table: Option<&colanim::Table>,
-    star: Option<StarKo>,
+    away: &Away,
     winds: &hang::Winds,
 ) -> Vec<Look> {
     let bubble = sphere(12, 20);
@@ -261,26 +271,34 @@ pub fn pose(
             let sway = track.and_then(|t| hang::dress(f, t, game.first, i, &by, winds, &mut puppet));
             let st = track.map_or_else(Status::default, |t| status(s, frame, t, i));
             // a star KO flies into the background
-            let depth = match star.filter(|_| STAR_KO.contains(&s.state)) {
-                Some(star) => {
-                    let since = (0..i)
-                        .rev()
-                        .take_while(|&j| {
-                            let at = track.and_then(|t| t.at(j));
-                            at.is_some_and(|p| STAR_KO.contains(&p.state))
-                        })
-                        .count();
-                    match star.depth_on(since as i32) {
-                        Some(z) => z,
-                        None => return Look::default(),
-                    }
-                }
+            let since = |of: &dyn Fn(u16) -> bool| {
+                let before = (0..i).rev().map(|j| track.and_then(|t| t.at(j)));
+                before.take_while(|p| p.is_some_and(|p| of(p.state))).count() as i32
+            };
+            let depth = match away.star.filter(|_| STAR_KO.contains(&s.state)) {
+                Some(star) => match star.depth_on(since(&|s| STAR_KO.contains(&s))) {
+                    Some(z) => z,
+                    None => return Look::default(),
+                },
                 None => 0.0,
             };
-            let turned = track.map_or(0.0, |t| puppets::turned(f, t, i));
+            // a screen KO comes at the camera, its back to it
+            let before_screen = away.screen.filter(|_| SCREEN_KO.contains(&s.state));
+            let screen_at = match before_screen {
+                Some(screen) => match screen.place_on(since(&|s| SCREEN_KO.contains(&s))) {
+                    Some(p) => Some(away.before_camera.transform_point3(p)),
+                    None => return Look::default(),
+                },
+                None => None,
+            };
+            // (Mr. Game & Watch stays as he was)
+            let turned = match screen_at {
+                Some(_) if a.thickness.is_none() => std::f32::consts::PI,
+                _ => track.map_or(0.0, |t| puppets::turned(f, t, i)),
+            };
             let [dx, dy] = colors.get(k).map_or([0.0; 2], |c| c.shake);
-            let place =
-                Mat4::from_translation(Vec3::new(s.x + dx, s.y + dy, depth)) * Mat4::from_rotation_y(turned);
+            let at = screen_at.unwrap_or(Vec3::new(s.x + dx, s.y + dy, depth));
+            let place = Mat4::from_translation(at) * Mat4::from_rotation_y(turned);
             let joints = a.placed(&puppet, place);
             let posed = a.posed(joints, puppet.animation, puppet.matched, &worn, sway.as_ref());
             let [r, g, b] = port_rgb(track.map_or(0, |t| t.port));
@@ -298,7 +316,8 @@ pub fn pose(
                 let since = (0..i).rev().take_while(on).count();
                 Some(p.pose(a, Vec3::new(s.x, s.y, 0.0), since as f32))
             });
-            let caster = track.is_some_and(|t| !t.follower).then(|| Caster {
+            let casts = screen_at.is_none() && track.is_some_and(|t| !t.follower);
+            let caster = casts.then(|| Caster {
                 at: a
                     .camera_point(&posed.joints)
                     .unwrap_or(Vec3::new(s.x, s.y + 8.0, depth)),
@@ -314,7 +333,7 @@ pub fn pose(
                 tint: Some(st.tint())
                     .filter(|t| t[3] > 0.0)
                     .unwrap_or_else(|| colors::tint(table, shade, &color)),
-                shine: colors::light(&color, s.facing),
+                shine: colors::light(&color, turned),
                 shield,
                 platform,
                 caster,

@@ -362,6 +362,17 @@ impl ThreeDSource {
         if self.shown != Some(frame) {
             self.shown = Some(frame);
             let table = scene.effects.colors.as_ref();
+            let cam = follow::camera_at(&scene.camera(), game, i);
+            let away = fighters::Away {
+                star: scene.effects.star,
+                screen: scene.effects.screen,
+                before_camera: svr_render3d::camera::look_at(
+                    cam.shown_eye(),
+                    cam.shown_interest(),
+                    glam::Vec3::Y,
+                )
+                .inverse(),
+            };
             let mut posed = fighters::pose(
                 &scene.fighters,
                 game,
@@ -369,7 +380,7 @@ impl ThreeDSource {
                 frame,
                 &colors,
                 table,
-                scene.effects.star,
+                &away,
                 &scene.winds,
             );
             // the game's shield models come with the effects; our bubble only without them

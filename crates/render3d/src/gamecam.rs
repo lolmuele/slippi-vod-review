@@ -524,6 +524,13 @@ impl GameCamera {
         self.interest + self.shake.extend(0.0)
     }
 
+    /// A quake asked for in the game's animation phase: it plays from this very frame, so before
+    /// its [`GameCamera::step`]. (The game runs the quakes in the same phase, after the fighters
+    /// and items; one asked for later in a frame starts with the next.)
+    pub fn shake_now(&mut self, q: Quake) {
+        self.quakes.push((q, 0));
+    }
+
     /// One frame: the playing quakes move on, each subject's fighter moves it (`subjects[i]` with
     /// box `boxes[i]`; missing entries are [`Subject::Off`]) and asks for `quakes` (they shake
     /// from the next frame), then the camera follows.

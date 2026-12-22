@@ -105,7 +105,12 @@ pub fn run(
         let frame = game.first.saturating_add(i32::try_from(k).unwrap_or(i32::MAX));
         let age = frame.saturating_sub(svr_render3d::stage_scene::FIRST_FRAME);
         let shakes = setup.shakes.iter().any(|r| r.contains(&age));
-        if shakes || svr_render3d::stadium::shaking(&stadium, frame) {
+        // (Dream Land: Whispy's wind)
+        let blows = game
+            .stage_events
+            .whispy_at(frame)
+            .is_some_and(|w| w.direction != 0);
+        if shakes || blows || svr_render3d::stadium::shaking(&stadium, frame) {
             quakes.push(Quake::Loop);
         }
         subjects[n] = match svr_render3d::stadium::screen_at(&stadium, frame) {
@@ -117,11 +122,15 @@ pub fn run(
             if let Some(s) = track.at(k) {
                 boxes[t] = camera_box(setup.fighters, t, s.character);
             }
-            quakes.extend(quake(track, k, setup.screen_ko_delay));
-            quakes.extend(by_move(track, setup.fighters, t, k));
+            let mut now = by_move(track, setup.fighters, t, k, &mut quakes);
+            now.extend(screen_quake(track, k, setup.screen_ko_delay));
+            now.into_iter().for_each(|q| cam.shake_now(q));
+            quakes.extend(quake(track, k));
         }
         for it in game.items(frame) {
-            quakes.extend(by_item(setup.items, game, frame, it));
+            by_item(setup.items, game, frame, it, &mut quakes)
+                .into_iter()
+                .for_each(|q| cam.shake_now(q));
         }
         let items = framed_items(setup.items, game.items(frame));
         cam.frame_items(&items, &setup.items.frame_box);
@@ -226,27 +235,30 @@ fn subject(game: &GameFrames, t: usize, k: usize, fresh: bool) -> Subject {
     out
 }
 
-/// The screen shake `track`'s fighter asks for on frame index `k`: a blast-zone KO, a screen
-/// KO's hit and its drop `screen_ko_delay` frames later, a bounce off a wall or ceiling.
-fn quake(track: &PlayerTrack, k: usize, screen_ko_delay: Option<usize>) -> Option<Quake> {
+/// The screen shake a screen KO asks for on frame index `k`: as it hits the screen, and as it is
+/// gone `delay` frames later. The game asks in its animation phase
+/// ([`GameCamera::shake_now`]).
+fn screen_quake(track: &PlayerTrack, k: usize, delay: Option<usize>) -> Option<Quake> {
+    let hit = |j: usize| {
+        let s = track.at(j).filter(|p| p.present);
+        s.is_some_and(|s| state::SCREEN_HIT.contains(&s.state))
+    };
+    let entered = |j: usize| hit(j) && !j.checked_sub(1).is_some_and(hit);
+    let gone = |d: usize| {
+        k.checked_sub(d)
+            .is_some_and(|began| entered(began) && (began..=k).all(hit))
+    };
+    (entered(k) || delay.is_some_and(gone)).then_some(Quake::Large)
+}
+
+/// The screen shake `track`'s fighter asks for on frame index `k`: a blast-zone KO, a bounce off
+/// the ground, a wall or ceiling, a hit that sends it flying.
+fn quake(track: &PlayerTrack, k: usize) -> Option<Quake> {
     let s = track.at(k).filter(|s| s.present)?;
     let state_at = |j: usize| track.at(j).filter(|p| p.present).map(|p| p.state);
     let prev = k.checked_sub(1).and_then(state_at);
     let entered = |is: &dyn Fn(u16) -> bool| is(s.state) && !prev.is_some_and(is);
     if entered(&|v| state::BLAST_KO.contains(&v)) {
-        return Some(Quake::Large);
-    }
-    let hit = |v: u16| state::SCREEN_HIT.contains(&v);
-    if entered(&hit) {
-        return Some(Quake::Large);
-    }
-    if hit(s.state)
-        && let Some(d) = screen_ko_delay
-        && let Some(began) = k.checked_sub(d)
-        && state_at(began).is_some_and(hit)
-        && !began.checked_sub(1).and_then(state_at).is_some_and(hit)
-        && (began..=k).all(|j| state_at(j).is_some_and(hit))
-    {
         return Some(Quake::Large);
     }
     if entered(&|v| state::GROUND_BOUNCE.contains(&v)) {
@@ -280,8 +292,15 @@ const BREATH_SHAKES: usize = 0x20 / 4;
 const STONE_LANDS: [(u16, u16); 2] = [(396, 393), (397, 394)];
 
 /// The screen shakes track `t`'s fighter's move asks for on frame index `k`: by its script, or
-/// by its code.
-fn by_move(track: &PlayerTrack, fighters: &[Fighter], t: usize, k: usize) -> Vec<Quake> {
+/// by its code. Returned are those asked for in the animation phase ([`GameCamera::shake_now`]),
+/// the others go to `later`.
+fn by_move(
+    track: &PlayerTrack,
+    fighters: &[Fighter],
+    t: usize,
+    k: usize,
+    later: &mut Vec<Quake>,
+) -> Vec<Quake> {
     let state_at = |j: usize| track.at(j).filter(|p| p.present);
     let Some(s) = state_at(k) else {
         return Vec::new();
@@ -292,7 +311,8 @@ fn by_move(track: &PlayerTrack, fighters: &[Fighter], t: usize, k: usize) -> Vec
     else {
         return Vec::new();
     };
-    let mut out: Vec<Quake> = f.cues.shakes(k).collect();
+    later.extend(f.cues.shakes(k));
+    let mut now = Vec::new();
     let before = k.checked_sub(1).and_then(state_at);
     if s.character == BOWSER && BREATH.contains(&s.state) {
         let for_ = (0..k)
@@ -302,37 +322,41 @@ fn by_move(track: &PlayerTrack, fighters: &[Fighter], t: usize, k: usize) -> Vec
         let apart = apart.map_or(0, |v| v.to_bits() as usize);
         let frames = for_.take(3600).count();
         if frames > 0 && (frames - 1).checked_rem(apart) == Some(0) {
-            out.push(Quake::Small);
+            now.push(Quake::Small);
         }
     }
     if s.character == KIRBY && before.is_some_and(|b| STONE_LANDS.contains(&(b.state, s.state))) {
-        out.push(Quake::Large);
+        later.push(Quake::Large);
     }
-    out
+    now
 }
 
 /// PK Flash's explosion and Din's Fire's, and what they come from.
 const BLASTS: [(u16, u16); 3] = [(0x4e, 0x44), (0x92, 0x91), (0x6d, 0x6c)];
 
-/// The screen shakes `it` asks for on `frame`: by its script, or an explosion when it goes off.
-fn by_item(lib: &ItemLibrary, game: &GameFrames, frame: Frame, it: &ItemState) -> Vec<Quake> {
-    let Some(m) = lib.models.get(&it.kind) else {
-        return Vec::new();
-    };
-    let mut out = Vec::new();
+/// The screen shakes `it` asks for on `frame`: by its script (to `later`), or an explosion when
+/// it goes off (returned: asked for in the animation phase).
+fn by_item(
+    lib: &ItemLibrary,
+    game: &GameFrames,
+    frame: Frame,
+    it: &ItemState,
+    later: &mut Vec<Quake>,
+) -> Option<Quake> {
+    let m = lib.models.get(&it.kind)?;
     if let Some(s) = m.article.states.get(usize::from(it.state)) {
         let age = it.state_age as f32;
         let from = (it.state_age > 0).then_some(age - 1.0);
-        out.extend(s.script.between(from, age).iter().filter_map(Quake::asked));
+        later.extend(s.script.between(from, age).iter().filter_map(Quake::asked));
     }
     if it.state_age == 0
         && let Some(&(_, from)) = BLASTS.iter().find(|(k, _)| *k == it.kind)
         && let Some(held) = items::held_for(game, it, frame, from)
         && let Some(full) = m.article.own.first().map(|w| f32::from_bits(*w))
     {
-        out.extend(Quake::of_blast((held as f32 / full).min(1.0), it.kind == 0x6d));
+        return Quake::of_blast((held as f32 / full).min(1.0), it.kind == 0x6d);
     }
-    out
+    None
 }
 
 #[cfg(test)]
@@ -359,9 +383,9 @@ mod tests {
         let puff = &g.players[0];
         let ko = index(&g, 3296);
         assert_eq!(puff.at(ko).map(|s| s.state), Some(0));
-        assert_eq!(quake(puff, ko, Some(43)), Some(Quake::Large));
-        assert_eq!(quake(puff, ko - 1, Some(43)), None);
-        assert_eq!(quake(puff, ko + 1, Some(43)), None);
+        assert_eq!(quake(puff, ko), Some(Quake::Large));
+        assert_eq!(quake(puff, ko - 1), None);
+        assert_eq!(quake(puff, ko + 1), None);
         // dead: the subject stays; on the camera's first frame it is placed where Puff was
         assert_eq!(subject(&g, 0, ko + 1, false), Subject::Frozen);
         let Subject::Track { pos, .. } = subject(&g, 0, ko + 1, true) else {
@@ -394,7 +418,11 @@ mod tests {
         for f in g.first..=g.last {
             seen += g.items(f).len();
             assert!(framed_items(&lib, g.items(f)).is_empty());
-            assert!(g.items(f).iter().all(|i| by_item(&lib, &g, f, i).is_empty()));
+            let mut later = Vec::new();
+            for i in g.items(f) {
+                assert_eq!(by_item(&lib, &g, f, i, &mut later), None);
+            }
+            assert!(later.is_empty());
         }
         assert!(seen > 0);
     }
@@ -413,7 +441,7 @@ mod tests {
                 }
                 if state::GROUND_BOUNCE.contains(&s.state) {
                     bounces += 1;
-                    assert_eq!(quake(track, k, Some(43)), Some(Quake::Large), "{k}");
+                    assert_eq!(quake(track, k), Some(Quake::Large), "{k}");
                 }
                 if state::DAMAGE_FLY.contains(&s.state) && s.airborne {
                     flying += 1;
@@ -424,7 +452,7 @@ mod tests {
                     } else {
                         Quake::Small
                     };
-                    assert_eq!(quake(track, k, Some(43)), Some(want), "{k}");
+                    assert_eq!(quake(track, k), Some(want), "{k}");
                 }
             }
         }

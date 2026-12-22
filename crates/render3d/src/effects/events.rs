@@ -123,6 +123,84 @@ impl StarKo {
     }
 }
 
+/// How a screen KO comes at the camera, sticks to the screen and slides off it
+/// (`ftCo_DeadUpFall_Anim` and `_Phys`, numbers from `PlCo.dat`'s common fighter data). The
+/// places are the camera's: x right, y up, z toward the viewer.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ScreenKo {
+    /// Frames before it comes, coming, stuck, and sliding off.
+    pub wait: i32,
+    pub coming: i32,
+    pub stuck: i32,
+    pub sliding: i32,
+    pub from: Vec3,
+    pub to: Vec3,
+    /// How fast it slides off at first (up and toward the viewer), what pulls it down each
+    /// frame, and how fast it falls at most.
+    pub speed: [f32; 2],
+    pub gravity: f32,
+    pub fastest: f32,
+}
+
+/// Where the screen KO's numbers are in the common fighter data.
+const SCREEN_KO_AT: u32 = 0x524;
+
+impl ScreenKo {
+    /// Read from `PlCo.dat`'s `ftLoadCommonData`.
+    pub fn parse(a: &Archive) -> Result<Option<ScreenKo>> {
+        let Some(root) = a.public("ftLoadCommonData") else {
+            return Ok(None);
+        };
+        let Some(data) = a.ptr(root)? else {
+            return Ok(None);
+        };
+        let at = data.saturating_add(SCREEN_KO_AT);
+        let float = |k: u32| a.f32(at.saturating_add(k));
+        let place = |k: u32| -> Result<Vec3> { Ok(Vec3::new(float(k)?, float(k + 4)?, float(k + 8)?)) };
+        let s = ScreenKo {
+            wait: a.i32(at)?,
+            coming: a.i32(at + 4)?,
+            stuck: a.i32(at + 8)?,
+            sliding: a.i32(at + 12)?,
+            from: place(0x14)?,
+            to: place(0x20)?,
+            speed: [float(0x2c)?, float(0x38)?],
+            gravity: float(0x30)?,
+            fastest: float(0x34)?,
+        };
+        let times = [s.wait, s.coming, s.stuck, s.sliding];
+        let sane = times.iter().all(|t| (0..600).contains(t))
+            && s.coming > 0
+            && s.from.is_finite()
+            && s.to.is_finite()
+            && [s.speed[0], s.speed[1], s.gravity, s.fastest]
+                .iter()
+                .all(|v| v.is_finite());
+        Ok(sane.then_some(s))
+    }
+
+    /// Where the fighter is before the camera `age` frames after its death state began, `None`
+    /// once it is gone.
+    pub fn place_on(&self, age: i32) -> Option<Vec3> {
+        let come = age - self.wait + 1;
+        if come <= self.coming {
+            let share = come.max(0) as f32 / self.coming as f32;
+            return Some(self.from.lerp(self.to, share));
+        }
+        let slid = age - (self.wait + self.coming + self.stuck) + 1;
+        if slid > self.sliding {
+            return None;
+        }
+        let [mut up, near] = self.speed;
+        let mut at = self.to;
+        for _ in 0..slid {
+            up = (up - self.gravity).max(-self.fastest);
+            at += Vec3::new(0.0, up, near);
+        }
+        Some(at)
+    }
+}
+
 /// What one fighter's frames need for the effects: its state and position.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct FighterFrame {
@@ -517,6 +595,30 @@ mod tests {
         assert_eq!(k.depth_on(100), Some(-300.0));
         assert_eq!(k.depth_on(101), None);
         assert_eq!(k.gone(), 101);
+    }
+
+    #[test]
+    fn a_screen_ko_comes_sticks_and_slides_off() {
+        let k = ScreenKo {
+            wait: 1,
+            coming: 50,
+            stuck: 3,
+            sliding: 40,
+            from: Vec3::new(0.0, 60.0, -100.0),
+            to: Vec3::new(0.0, -15.0, -50.0),
+            speed: [1.0, -1.0],
+            gravity: 0.25,
+            fastest: 1.5,
+        };
+        let near = |age: i32, x: Vec3| k.place_on(age).is_some_and(|p| (p - x).length() < 1e-4);
+        assert!(near(0, k.from));
+        assert!(near(1, Vec3::new(0.0, 58.5, -99.0)));
+        for age in 50..=53 {
+            assert!(near(age, k.to), "{age}");
+        }
+        assert!(near(54, Vec3::new(0.0, -14.25, -51.0)));
+        assert!(k.place_on(93).is_some_and(|p| p.y < -50.0));
+        assert_eq!(k.place_on(94), None);
     }
 
     #[test]

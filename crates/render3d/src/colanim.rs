@@ -51,6 +51,8 @@ pub mod id {
     pub const INVINCIBLE: u8 = 9;
     /// Coming back on the platform.
     pub const REBIRTH: u8 = 10;
+    /// Coming at the screen.
+    pub const SCREEN_KO: u8 = 43;
     /// Appearing at the start of a game.
     pub const ENTRY: u8 = 117;
     /// A tech's flash.
@@ -125,6 +127,7 @@ pub const FROM_COLLISION: [u16; 10] = [199, 200, 201, 202, 203, 204, 247, 248, 2
 /// ones, nor the wall jump out of a wall tech).
 pub fn on_entry(state: u16, before: Option<u16>) -> Option<u8> {
     match state {
+        6 | 9 => Some(id::SCREEN_KO),
         12 => Some(id::REBIRTH),
         323 => Some(id::ENTRY),
         203 if before == Some(202) => None,
