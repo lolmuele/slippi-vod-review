@@ -86,6 +86,9 @@ pub struct Piece {
     /// Animation frames it has run already when it first shows, beyond other effects (its
     /// code animates it once more as it makes it: `HSD_JObjAnimAll`).
     pub ahead: i32,
+    /// A generator in a space of its own there (`efLib_CreateGenerator_AddAppSRT`), which those
+    /// it starts turn to the camera in.
+    pub apart: bool,
 }
 
 const fn model(id: u32) -> Thing {
@@ -103,6 +106,7 @@ const fn piece(thing: Thing, hold: Hold) -> Piece {
         turn: Turn::None,
         fighter_scale: false,
         ahead: 0,
+        apart: false,
     }
 }
 
@@ -113,6 +117,10 @@ impl Piece {
     }
     const fn scaled(mut self) -> Piece {
         self.fighter_scale = true;
+        self
+    }
+    const fn apart(mut self) -> Piece {
+        self.apart = true;
         self
     }
     const fn arg(mut self, a: usize) -> Piece {
@@ -247,7 +255,7 @@ pub fn pieces(id: u32) -> Vec<Piece> {
         0x4B1 => vec![m(0x9088).turn(Facing), g(0x9088)],
         // Sheik vanishing, Thunder called, Peach floating
         0x504 => vec![piece(Thing::Generator(0x6D), Fixed).scaled()],
-        0x4C3 => vec![piece(Thing::Generator(0x24C), Fixed)],
+        0x4C3 => vec![piece(Thing::Generator(0x24C), Fixed).apart()],
         0x4D4 => vec![g(0x11E)],
         // Kirby: Final Cutter (the blade, its glow, the wind about him), the hammer (ground,
         // air), the breath as he inhales, turning to stone and back

@@ -78,6 +78,20 @@ pub fn body_on_entry(state: u16) -> Option<u8> {
 /// the ledge, bouncing off a wall or ceiling, a tech on a wall.
 pub const TIMED: [u16; 7] = [202, 203, 247, 248, 249, 250, 253];
 
+/// Whether a fighter whose action `before` ran out and that shows action `now` on the next
+/// frame stood for a moment in between: the game goes over to standing in its animation phase,
+/// and the player's input starts the next action on that same frame. Two actions started.
+pub fn stood_between(before: u16, now: u16) -> bool {
+    let ends_standing = matches!(before, 42..=74 | 94..=177 | 186..=204 | 341..);
+    let by_input = match now {
+        // walking, turning, dashing, jumping, crouching, attacks, shielding, grabbing, dodging
+        15 | 18 | 20 | 24 | 39 | 44..=64 | 178 | 182 | 212 | 233..=236 => true,
+        341.. => before < 341,
+        _ => false,
+    };
+    ends_standing && by_input
+}
+
 /// Action states the collision phase starts at age 0 (others it starts show age 1): the techs,
 /// bouncing off a wall or ceiling. Their first colour step comes with the next frame.
 pub const FROM_COLLISION: [u16; 10] = [199, 200, 201, 202, 203, 204, 247, 248, 249, 250];
@@ -814,6 +828,17 @@ mod tests {
             id::NONE,
             "a new action state ends the second slot's"
         );
+    }
+
+    #[test]
+    fn an_action_that_ran_out_goes_through_standing() {
+        // an item throw, then a crouch; a landing, then a special move
+        assert!(stood_between(108, 39));
+        assert!(stood_between(42, 353));
+        // standing itself; the jump after its crouch; one part of a special move after another
+        assert!(!stood_between(108, 14));
+        assert!(!stood_between(24, 25));
+        assert!(!stood_between(341, 342));
     }
 
     #[test]

@@ -19,7 +19,7 @@ use crate::fighter::FighterData;
 use crate::gamecam::SubjectBox;
 use crate::hsd::aobj::{MatAnim, jtrack, load_mat_anim_joint};
 use crate::hsd::archive::{Archive, HsdError, Result};
-use crate::hsd::scene::{JObj, JointTree, load_joint};
+use crate::hsd::scene::{JObj, JointTree, jflag, load_joint};
 use crate::iso::GameFiles;
 use crate::look::{Change, FIRST_SPIN_AT, Look, Play, SPIN_AT, Tables, original};
 use crate::material::{TexTable, animate, hidden_joints, tex_table};
@@ -28,7 +28,7 @@ use crate::motion;
 use crate::pose::pose;
 use crate::script::{self, Script};
 use glam::Mat4;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 const ARTICLE_SIZE: usize = 0x18;
 const ATTRIBUTES_SIZE: usize = 0x84;
@@ -507,10 +507,26 @@ pub struct PosedItem {
     pub animated: bool,
 }
 
+/// The joints of a prop of Mr. Game & Watch's that its outline is drawn with: the second list of
+/// the structure its article's attributes start with (a count of 16 bits, then one byte a joint;
+/// the first list is the joints of the body).
+fn outline_joints(a: &Archive, article: u32) -> Option<HashSet<usize>> {
+    let lists = a.ptr(a.ptr(article.checked_add(0x04)?).ok()??).ok()??;
+    let n = usize::from(a.u16(lists.checked_add(0x08)?).ok()?);
+    let list = a.ptr(lists.checked_add(0x0c)?).ok()??;
+    Some(a.bytes(list, n).ok()?.iter().map(|&j| usize::from(j)).collect())
+}
+
 impl ItemModel {
     pub fn new(a: &Archive, article: Article) -> Result<ItemModel> {
+        ItemModel::outlined(a, article, &HashSet::new())
+    }
+
+    /// As [`ItemModel::new`], with what hangs off the joints `shells` as its outline.
+    fn outlined(a: &Archive, article: Article, shells: &HashSet<usize>) -> Result<ItemModel> {
         let mut textures = Textures::default();
-        let prepared = PreparedModel::with_hidden(a, &article.tree, &mut textures, &|_| true)?;
+        let mut prepared = PreparedModel::with_hidden(a, &article.tree, &mut textures, &|_| true)?;
+        prepared.outline(&|m| shells.contains(&m.joint));
         let mesh_mat = prepared
             .meshes
             .iter()
@@ -633,6 +649,9 @@ impl ItemModel {
             if !visible.get(m.joint).copied().unwrap_or(true) {
                 m.pos.fill(0.0);
                 continue;
+            }
+            if let Some(paint) = look.paint {
+                m.material.paint(paint);
             }
             if let (Some((e, entry)), Some(Some((j, k)))) = (entry, self.mesh_mat.get(i))
                 && let Some(ma) = entry.materials.get(*j).and_then(|l| l.get(*k))
@@ -833,7 +852,17 @@ impl ItemLibrary {
             let model = article.and_then(|at| match Article::parse(&file.archive, at) {
                 Ok(Some(mut art)) => {
                     entries.arrange(kind, &mut art);
-                    let mut m = ItemModel::new(&file.archive, art).ok()?;
+                    let shells = crate::look::is_prop(kind)
+                        .then(|| outline_joints(&file.archive, at))
+                        .flatten()
+                        .unwrap_or_default();
+                    // (their joints are hidden in the file; only the outline's passes show them)
+                    for &j in &shells {
+                        if let Some(j) = art.tree.joints.get_mut(j) {
+                            j.flags &= !jflag::HIDDEN;
+                        }
+                    }
+                    let mut m = ItemModel::outlined(&file.archive, art, &shells).ok()?;
                     m.tables = tables.clone();
                     m.falling_spin = falling_spin;
                     m.first_spin = first_spin;
@@ -1208,5 +1237,22 @@ pub(crate) mod tests {
         for k in [0x00, 0x36, 0x37, 0x63] {
             assert!(lib.models.contains_key(&k), "{k:#x}");
         }
+    }
+
+    #[test]
+    fn a_props_second_list_is_its_outline() {
+        let mut b = crate::hsd::archive::tests::Builder::default();
+        let [article, own, lists, body, shell] = [0x20; 5].map(|n| b.alloc(n));
+        b.put_ptr(article + 4, own);
+        b.put_ptr(own, lists);
+        b.put_u16(lists, 1);
+        b.put_ptr(lists + 4, body);
+        b.put_u16(lists + 8, 2);
+        b.put_ptr(lists + 0xc, shell);
+        b.put_bytes(body, &[1]);
+        b.put_bytes(shell, &[3, 4, 9]);
+        let a = Archive::parse(&b.build()).unwrap();
+        assert_eq!(outline_joints(&a, article), Some(HashSet::from([3, 4])));
+        assert_eq!(outline_joints(&a, shell), None);
     }
 }

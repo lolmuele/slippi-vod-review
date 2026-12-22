@@ -3,7 +3,7 @@
 
 use super::super::twod::frames::{GameFrames, PlayerState, PlayerTrack};
 use super::fighters::Fighter;
-use svr_render3d::effects::events::{Begins, ScriptClock, begins};
+use svr_render3d::effects::events::{Begins, ScriptClock, begins, pace_of};
 use svr_render3d::fighter::FighterAssets;
 use svr_render3d::gamecam::Quake;
 use svr_render3d::held;
@@ -151,6 +151,8 @@ pub(super) struct Scripts {
     clock: ScriptClock,
     /// The script time on the last frame, and how far it goes a frame.
     last: Option<(f32, f32)>,
+    /// See [`svr_render3d::script::Script::paced`].
+    pace: f32,
 }
 
 impl Scripts {
@@ -165,14 +167,20 @@ impl Scripts {
         for n in from.unwrap_or(i)..i {
             if let Some(s) = track.at(n) {
                 let before = n.checked_sub(1).and_then(|b| track.at(b));
-                out.step(a, before, s);
+                out.step(a, before, s, ahead(track, n));
             }
         }
         out
     }
 
-    /// The next frame: what the script does on it.
-    pub fn step(&mut self, a: &FighterAssets, before: Option<&PlayerState>, s: &PlayerState) -> Vec<Event> {
+    /// The next frame: what the script does on it. `ahead` are the ages from it on ([`ahead`]).
+    pub fn step(
+        &mut self,
+        a: &FighterAssets,
+        before: Option<&PlayerState>,
+        s: &PlayerState,
+        ahead: impl Iterator<Item = f32>,
+    ) -> Vec<Event> {
         let on = before.filter(|b| !starts(a, Some(b), s)).map(|b| b.state_age);
         let sc = script(a, s);
         let (was, is) = self.clock.step(
@@ -182,15 +190,21 @@ impl Scripts {
             sc.is_some_and(|s| s.restarts),
         );
         let last = self.last.replace((is, was.map_or(1.0, |w| is - w)));
+        let old_pace = self.pace;
+        if on.is_none() {
+            self.pace = pace_of(ahead);
+        } else if was.is_none() {
+            self.pace = 0.0;
+        }
         let done = match on.map_or_else(|| begins_with(before, s), |_| Begins::Anew) {
             // (the last action's script went a step further before it was carried on)
             Begins::Carried => {
                 let old = before.and_then(|b| script(a, b));
                 old.zip(last)
-                    .map(|(sc, (is, step))| sc.between(Some(is), is + step))
+                    .map(|(sc, (is, step))| sc.paced(old_pace).between(Some(is), is + step))
             }
             Begins::Partway => sc.map(|sc| sc.skipped(is)),
-            Begins::Anew => sc.map(|sc| sc.between(was, is)),
+            Begins::Anew => sc.map(|sc| sc.paced(self.pace).between(was, is)),
         };
         done.unwrap_or_default()
     }
@@ -203,8 +217,17 @@ impl Scripts {
         let (Some(sc), Some((is, step))) = (left.and_then(|b| script(a, b)), self.last) else {
             return Vec::new();
         };
-        sc.between(Some(is), is + step)
+        sc.paced(self.pace).between(Some(is), is + step)
     }
+}
+
+/// The ages of the action `track` is in on frame index `i`, from then on.
+pub fn ahead(track: &PlayerTrack, i: usize) -> impl Iterator<Item = f32> {
+    let state = track.at(i).map(|s| s.state);
+    (i..)
+        .map_while(|n| track.at(n))
+        .take_while(move |s| Some(s.state) == state)
+        .map(|s| s.state_age)
 }
 
 /// How many frames back an action's start is looked for.
@@ -253,7 +276,7 @@ fn over(
             }
         }
         let parting = scripts.parting(a, before, s);
-        let events = scripts.step(a, before, s);
+        let events = scripts.step(a, before, s, ahead(track, i));
         let all = parting.iter().chain(&events);
         cues.shakes
             .extend(all.filter_map(|e| Some((i, Quake::asked(e)?))));

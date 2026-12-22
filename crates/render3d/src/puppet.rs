@@ -350,6 +350,12 @@ impl FighterAssets {
         own.is_some_and(|(a, flags)| flags & LOOPS != 0 && age + 3.0 >= a.tree.frame_count)
     }
 
+    /// Whether action `state`'s animation, `age` frames in, ran out by the next frame.
+    pub fn ran_out(&self, state: u16, age: f32) -> bool {
+        let own = self.actions.animation(&self.anims, state);
+        own.is_some_and(|(a, flags)| flags & LOOPS == 0 && age + 1.0 >= a.tree.frame_count)
+    }
+
     /// How fast the animation goes on frame `j` (frames a frame).
     fn rate<'a>(&'a self, j: usize, at: &dyn Fn(usize) -> Option<Moment<'a>>) -> f32 {
         let Some(m) = at(j) else { return 1.0 };

@@ -304,7 +304,7 @@ fn main() -> ExitCode {
             Some(data) if !args.all_meshes => match FighterData::load(&mut files, &data)
                 .map_err(|e| e.to_string())
                 .and_then(|d| {
-                    // Mr. Game & Watch's outline shells are never drawn (see `FighterData::outline_meshes`)
+                    // Mr. Game & Watch's outline shells aren't told apart here (see `FighterData::outline_meshes`)
                     let outline = d.outline_meshes().unwrap_or_default();
                     d.visibility(0).map(|v| (v, outline)).map_err(|e| e.to_string())
                 }) {
@@ -312,7 +312,7 @@ fn main() -> ExitCode {
                     let mut h: std::collections::HashSet<usize> = v
                         .map(|v| v.hidden_from(starting_parts(args.file.get(2..4).unwrap_or(""), 0)))
                         .unwrap_or_default();
-                    h.extend(outline);
+                    h.extend(outline.into_iter().flatten().flatten().map(usize::from));
                     h
                 }
                 Err(e) => {

@@ -155,7 +155,7 @@ fn gusts_of(f: &Fighter, track: &PlayerTrack, first: Frame, out: &mut Vec<(usize
         let from = before.filter(|_| !starts).map(|b| b.state_age);
         // (nothing goes on in hitlag)
         let held = before.is_some_and(|b| !starts && b.hitlag > 1.0);
-        let events = scripts.step(a, before, s);
+        let events = scripts.step(a, before, s, wear::ahead(track, i));
         before = Some(s);
         if held {
             continue;
@@ -261,7 +261,7 @@ fn step<'a>(
     {
         a.chains.plays(&mut sway, e, flags);
     }
-    for e in wear::Scripts::up_to(a, track, i).step(a, was, s) {
+    for e in wear::Scripts::up_to(a, track, i).step(a, was, s, wear::ahead(track, i)) {
         if let Event::Sway { part } = e
             && !free
         {

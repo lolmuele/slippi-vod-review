@@ -160,7 +160,14 @@ impl<'a> Places<'a> {
     /// How `it` looks on `frame`.
     fn look(&self, it: &ItemState, frame: Frame) -> Look {
         match self.lib.models.get(&it.kind) {
-            Some(m) => look::look(m, it.kind, &|n| self.back(it, frame, n), &self.around(it, frame)),
+            Some(m) => {
+                let mut l = look::look(m, it.kind, &|n| self.back(it, frame, n), &self.around(it, frame));
+                if look::is_prop(it.kind) {
+                    let owner = self.holders.iter().find(|(port, _)| Some(*port) == it.owner);
+                    l.paint = owner.and_then(|(_, j)| j.fighter.assets.paint);
+                }
+                l
+            }
             None => Look::plain(it.state_age as f32),
         }
     }
@@ -179,6 +186,15 @@ impl<'a> Places<'a> {
             owner_size: owner.map(|(_, j)| j.fighter.assets.scale),
             ..Around::default()
         };
+        if look::is_prop(it.kind)
+            && let Some((_, j)) = owner
+        {
+            let still = |n: &Frame| match (j.state(*n), j.state(n - 1)) {
+                (Some(s), Some(b)) => s.state == b.state && s.state_age == b.state_age,
+                _ => false,
+            };
+            out.stood = (frame - it.state_age as i32 + 1..=frame).filter(still).count() as u32;
+        }
         match look::original(it.kind) {
             0x4a | 0x4b => {
                 let since = index(born())..=index(frame);

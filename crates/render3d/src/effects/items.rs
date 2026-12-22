@@ -112,6 +112,8 @@ pub struct ItemEffect {
     pub joint: usize,
     /// How far from there it is (world).
     pub offset: [f32; 3],
+    /// Of several items made at once, only the first starts it.
+    pub first: bool,
 }
 
 const fn it(kinds: &'static [u16], when: When, what: What, hold: Hold) -> ItemEffect {
@@ -122,10 +124,15 @@ const fn it(kinds: &'static [u16], when: When, what: What, hold: Hold) -> ItemEf
         hold,
         joint: 0,
         offset: [0.0; 3],
+        first: false,
     }
 }
 
 impl ItemEffect {
+    const fn first(mut self) -> ItemEffect {
+        self.first = true;
+        self
+    }
     const fn joint(mut self, joint: usize) -> ItemEffect {
         self.joint = joint;
         self
@@ -208,7 +215,9 @@ pub const ITEMS: &[ItemEffect] = &[
     it(&[0x59, 0x5B], When::While(0), g(0x1B58), Hold::Joint),
     it(&[0x93, 0x95], When::While(0), g(0x8CA0), Hold::Joint),
     // Thunder reaching the ground (`itPikachuthunder` attribute +8 below the bolt)
-    it(&[0x51, 0x52], When::Enter(&[2]), g(0x19), Hold::Fixed).off([0.0, -38.0, 0.0]),
+    it(&[0x51, 0x52], When::Enter(&[2]), g(0x19), Hold::Fixed)
+        .off([0.0, -38.0, 0.0])
+        .first(),
     // the Ice Climbers' ice: made, then struck
     it(&[0x6A], When::Made, g(0x36B0), Hold::Joint).joint(1),
     it(&[0x6A], When::Launched, g(0x36B1), Hold::Joint).joint(1),

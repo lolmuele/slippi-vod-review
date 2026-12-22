@@ -15,7 +15,7 @@ use super::items::Places;
 use super::puppets;
 use glam::{Mat3, Mat4, Vec2, Vec3};
 use std::cell::RefCell;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::f32::consts::{FRAC_PI_2, TAU};
 use std::path::Path;
 use std::rc::Rc;
@@ -25,7 +25,7 @@ use svr_render3d::effects::dispatch::{self, Anchor, Facing, Size, Thing};
 use svr_render3d::effects::events::{
     Begins, DEATH_BLAST_MODEL, DeathKind, FighterFrame, STAR_KO_TWINKLE, StarKo, StateFrame, begins,
     damage_frames, hit_point, keeps_effects, keeps_trail, last_death, parting_events, script_events,
-    state_left,
+    state_left, wipes,
 };
 use svr_render3d::effects::hits::{self, Landed, SparkLimits};
 use svr_render3d::effects::items as item_list;
@@ -246,7 +246,7 @@ pub(super) fn state_at(
     })
 }
 
-/// A fighter's joints on the frames asked for, each frame posed once.
+/// A fighter's joints as drawn on the frames asked for, each frame posed once.
 pub(super) struct Joints<'a> {
     pub fighter: &'a Fighter,
     track: &'a PlayerTrack,
@@ -268,17 +268,21 @@ impl<'a> Joints<'a> {
         if let Some(j) = self.posed.borrow().get(&n) {
             return Some(j.clone());
         }
-        let j = Rc::new(puppets::joints(self.fighter, self.track, self.first, n)?);
+        let joints = puppets::joints(self.fighter, self.track, self.first, n)?;
+        let j = Rc::new(self.fighter.assets.flattened(joints));
         self.posed.borrow_mut().insert(n, j.clone());
         Some(j)
+    }
+
+    /// What the replay says of its player on `n`.
+    pub fn state(&self, n: Frame) -> Option<&PlayerState> {
+        self.track.at(usize::try_from(n - self.first).ok()?)
     }
 
     /// Whether this fighter's model is the one drawn for its player on `n` (`models`: every
     /// loaded fighter's track and character; see [`shown`]).
     pub fn is_shown(&self, models: &[(usize, u8)], n: Frame) -> bool {
-        let state = usize::try_from(n - self.first)
-            .ok()
-            .and_then(|i| self.track.at(i));
+        let state = self.state(n);
         let me = (self.fighter.track, self.fighter.character);
         let k = models.iter().position(|m| *m == me);
         matches!((state, k), (Some(s), Some(k)) if shown(models, k, s.character))
@@ -297,6 +301,35 @@ impl<'a> Joints<'a> {
 /// -1 facing left, else 1.
 fn sign(facing: f32) -> f32 {
     if facing < 0.0 { -1.0 } else { 1.0 }
+}
+
+/// The frames in the last `back` on which the game took fighter `k`'s effects away with an action
+/// ([`wipes`]): those of its script and of its move's code mark them for it.
+fn wiped(f: &Fighter, at: impl Fn(Frame) -> Option<StateFrame>, frame: Frame, back: i32) -> Vec<Frame> {
+    let marks = |events: Vec<(Frame, Event)>| -> HashSet<Frame> {
+        let ends = |e: &Event| matches!(e, Event::Gfx { ends_with_action, .. } if *ends_with_action);
+        events.iter().filter(|(_, e)| ends(e)).map(|(n, _)| *n).collect()
+    };
+    let (from, script) = (frame - back, |st| f.assets.script(st));
+    let marked = marks(script_events(&at, script, from, frame));
+    let parting = marks(parting_events(&at, script, from, frame));
+    // (the code marks those it means to end with the move)
+    let held: HashSet<u16> = moves::moves_of(&f.assets.code)
+        .filter(|m| matches!(m.start, Start::Enter(_)))
+        .filter_map(|m| m.keep)
+        .flatten()
+        .copied()
+        .collect();
+    let keeps = |st| keeps_effects(&f.assets.code, st);
+    let by_code = |n| at(n).is_some_and(|s| held.contains(&s.state));
+    wipes(
+        &at,
+        keeps,
+        |n| marked.contains(&n) || by_code(n),
+        |n| parting.contains(&n),
+        from,
+        frame,
+    )
 }
 
 /// Every effect the fighters' scripts started in the last [`LOOKBACK`] frames that is still
@@ -327,6 +360,7 @@ fn script_effects(
             events.extend(c.effects.iter().cloned());
         }
         let own = events.len();
+        let gone = wiped(f, at, frame, LOOKBACK);
         events.extend(parting_events(
             at,
             |st| f.assets.script(st),
@@ -335,17 +369,17 @@ fn script_effects(
         ));
         for (n, (f0, e)) in events.into_iter().enumerate() {
             let parting = n >= own;
-            let (id, bone, common, offset, range, ends_with_action) = match e {
+            let (id, bone, common, offset, range) = match e {
                 Event::Gfx {
                     id,
                     bone,
                     common_bone,
                     offset,
                     range,
-                    ends_with_action,
-                } => (u32::from(id), bone, common_bone, offset, range, ends_with_action),
+                    ..
+                } => (u32::from(id), bone, common_bone, offset, range),
                 // the game places these at the root (`ftAction_80072E4C`)
-                Event::SoundGfx { id } => (id, 0, false, Vec3::ZERO, Vec3::ZERO, false),
+                Event::SoundGfx { id } => (id, 0, false, Vec3::ZERO, Vec3::ZERO),
                 _ => continue,
             };
             let spawns = dispatch::spawns(id);
@@ -356,14 +390,11 @@ fn script_effects(
                     spawns.len()
                 );
             }
-            if spawns.is_empty() || (ends_with_action && parting) {
+            if spawns.is_empty() {
                 continue;
             }
-            // with its action a model goes, a generator stops; its particles live on
-            let keeps = |st| keeps_effects(&f.assets.code, st);
-            let end = ends_with_action
-                .then(|| state_left(at, keeps, f0, frame))
-                .flatten();
+            // a model goes then, a generator on a joint stops; its particles live on
+            let end = gone.iter().copied().find(|&g| g > f0 || parting && g == f0);
             let joint = f.assets.script_bone(bone, common);
             // (in the pose the old action left it in)
             let posed = f0 - i32::from(parting);
@@ -380,6 +411,11 @@ fn script_effects(
             let point = m.transform_point3(offset + jitter);
             let age = frame - f0;
             for (i, sp) in spawns.iter().enumerate() {
+                let free = matches!(sp.thing, Thing::Generator(_)) && sp.anchor == Anchor::Point;
+                let end = end.filter(|_| !free);
+                if end == Some(f0) {
+                    continue;
+                }
                 let seed = seed ^ (i as u64) << 8;
                 let base = match sp.anchor {
                     Anchor::TransN => f.assets.trans_n(),
@@ -739,7 +775,9 @@ pub(super) fn landing(
         .collect();
     // what it dealt, as worn down or charged up as it was
     let dealt = now.percent - before.percent;
-    let (p, h, _) = touching(fighters, places, game, k, hit, &hurt, Some(dealt))?;
+    // (a move's code may have given its hitbox another damage than its script)
+    let hit_by = |dealt| touching(fighters, places, game, k, hit, &hurt, dealt);
+    let (p, h, _) = hit_by(Some(dealt)).or_else(|| hit_by(None))?;
     let landed = Landed {
         element: h.element,
         damage: dealt,
@@ -1458,7 +1496,16 @@ fn moves(lib: &EffectLibrary, fighters: &[Fighter], game: &GameFrames, frame: Fr
                 shown_now.push((mi, m, f0, end));
             }
         }
+        let at = |n: Frame| state_at(fighters, &models, track, game.first, k, n);
+        let gone = if shown_now.is_empty() {
+            Vec::new()
+        } else {
+            wiped(f, at, frame, LOOKBACK)
+        };
         for (mi, m, f0, end) in shown_now {
+            // (with everything else, unless its code tells)
+            let wiped = gone.iter().copied().find(|&g| g > f0 && m.keep.is_none());
+            let last = end.or(wiped);
             let Some(s0) = state(f0) else { continue };
             // its frames by age: it stands still while the fighter is in hitlag, after the frame of
             // the hit itself (`efLib_Update`: `EF_STATE_ENTERING_PAUSE`)
@@ -1477,7 +1524,7 @@ fn moves(lib: &EffectLibrary, fighters: &[Fighter], game: &GameFrames, frame: Fr
                 now: frame - f0,
             };
             // the age it was ended at by the move's code, if it was
-            let ended = end.map(|e| by_age.iter().filter(|&&n| n < e).count() as i32);
+            let ended = last.map(|e| by_age.iter().filter(|&&n| n < e).count() as i32);
             if std::env::var_os("SVR_FX_DEBUG").is_some() {
                 eprintln!(
                     "move: frame {frame} fighter {k} id {:#x} from {f0} end {end:?} age {age}",
@@ -1517,7 +1564,9 @@ fn moves(lib: &EffectLibrary, fighters: &[Fighter], game: &GameFrames, frame: Fr
                 if let Some(&at) = m.at.first()
                     && let Some(p) = joint_of(at).and_then(|j| joints.point(f0, j))
                 {
-                    item_effects::shell(lib, p, age, seed, out);
+                    // (as big as the fighter's own attributes say)
+                    let size = f.assets.attribute(0xBC).unwrap_or(1.0);
+                    item_effects::shell(lib, p, size, age, seed, out);
                 }
                 continue;
             }
@@ -1577,7 +1626,7 @@ fn moves(lib: &EffectLibrary, fighters: &[Fighter], game: &GameFrames, frame: Fr
                     Thing::Generator(gid) => {
                         let Some(pos) = place(0) else { continue };
                         // on the joint as it is; turned or sized, in a space of its own
-                        let plain = p.turn == Turn::None && !p.fighter_scale;
+                        let plain = p.turn == Turn::None && !p.fighter_scale && !p.apart;
                         let on = |t: i32| joints.joint(f0 + t, joint?);
                         let space = Space::at(pos).turned(turn(0)).scaled(Vec3::splat(size));
                         let put = match on(0).filter(|_| p.hold != Hold::Fixed) {
@@ -1590,9 +1639,10 @@ fn moves(lib: &EffectLibrary, fighters: &[Fighter], game: &GameFrames, frame: Fr
                             None if plain => Put::At(pos),
                             None => Put::Space(space),
                         };
+                        let attached = p.hold != Hold::Fixed && joint.is_some();
                         let run = Run {
                             joint: Some(&on),
-                            stop: end.map(|e| e - f0),
+                            stop: end.or(wiped.filter(|_| attached)).map(|e| e - f0),
                             ..Run::of(gid, put)
                         };
                         particles(lib, &run, seed, clock.now, &mut out.particles);

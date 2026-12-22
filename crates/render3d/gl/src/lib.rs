@@ -28,7 +28,7 @@ use svr_render3d::effects::default_pe;
 use svr_render3d::gx::texture::Rgba;
 use svr_render3d::hsd::light::Fog;
 use svr_render3d::material::{Lighting, MAX_LIGHTS};
-use svr_render3d::model::{Cull, MAX_TEX, Material, Pass, WorldMesh, rmode, tflag};
+use svr_render3d::model::{Cull, Layer, MAX_TEX, Material, Pass, WorldMesh, rmode, tflag};
 
 /// Floats a vertex: position 3, normal 3, colour 4, TEX0 2, TEX1 2.
 const STRIDE: usize = 14;
@@ -333,8 +333,13 @@ impl StageRenderer {
     /// Draw one pass of the meshes into the current viewport, in order. Leaves depth testing and
     /// blending off and depth writes on.
     pub fn paint(&self, gl: &glow::Context, frame: &Frame, pass: Pass, style: &Style) {
-        let mine =
-            |m: &&GpuMesh| m.visible && m.material.pass == pass && style.group.is_none_or(|g| g == m.group);
+        let mine = |m: &&GpuMesh| {
+            m.visible
+                    && m.material.pass == pass
+                    && style.group.is_none_or(|g| g == m.group)
+                    // (shadows are of the body alone)
+                    && (m.material.layer == Layer::Body || !matches!(style.flat, Flat::Shape(_)))
+        };
         if !self.meshes.iter().any(|m| mine(&m)) {
             return;
         }
@@ -537,8 +542,25 @@ impl StageRenderer {
         }
         let refs = if mat.pe.is_some() { mat.alpha_ref } else { [0.0; 2] };
         // (a colour animation's light over the colours leaves see-through meshes out)
-        let glow_rgba = if rm & rmode::XLU != 0 { [0.0; 4] } else { glow_rgba };
-        let tint = if style.tint[3] > 0.0 { style.tint } else { mat.tint };
+        let shell = mat.layer != Layer::Body;
+        let glow_rgba = if rm & rmode::XLU != 0 || shell {
+            [0.0; 4]
+        } else {
+            glow_rgba
+        };
+        let tint = if style.tint[3] > 0.0 && !shell {
+            style.tint
+        } else {
+            mat.tint
+        };
+        match mat.layer {
+            Layer::Body => {}
+            Layer::Outline => pe.flags &= !PE_ZUPDATE,
+            Layer::OutlineDepth => {
+                pe = default_pe(0);
+                pe.flags = PE_ZTEST | PE_ZUPDATE;
+            }
+        }
         let (fog, fog_color) = match style.fog.filter(|_| !mat.no_fog) {
             Some(f) => ([f.kind as f32, f.start, f.end], f.color),
             None => ([0.0; 3], [0.0; 4]),

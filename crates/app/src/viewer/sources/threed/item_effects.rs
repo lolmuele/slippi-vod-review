@@ -88,7 +88,14 @@ pub fn show(lib: &EffectLibrary, places: &Places, game: &GameFrames, frame: Fram
             continue;
         }
         animated(lib, places, track, frame, u64::from(*spawn) << 40, out);
-        for (ei, e) in ITEMS.iter().enumerate().filter(|(_, e)| e.kinds.contains(kind)) {
+        // made with others, not as the first of them (they are made one after the other)
+        let follows = spawn
+            .checked_sub(1)
+            .and_then(|s| tracks.get(&(*kind, s)))
+            .and_then(|t| t.frames.first())
+            .is_some_and(|(n, _)| *n == first);
+        let effects = ITEMS.iter().enumerate();
+        for (ei, e) in effects.filter(|(_, e)| e.kinds.contains(kind) && !(e.first && follows)) {
             for f0 in first..=(last + 1).min(frame) {
                 // an item already there when the search starts wasn't made then
                 if f0 == from && from > game.first {
@@ -203,7 +210,7 @@ fn one(
         What::Thing(t) => t,
         What::Flame(id) => Thing::Generator(id + items::flame(it.spawn_id)),
         What::Shell => {
-            shell(lib, start, age, seed, out);
+            shell(lib, start, 1.0, age, seed, out);
             return;
         }
     };
@@ -249,11 +256,15 @@ fn one(
     }
 }
 
-/// The pieces of an egg's shell that broke `age` frames ago at `at`.
-pub fn shell(lib: &EffectLibrary, at: Vec3, age: i32, seed: u64, out: &mut Shown) {
+/// The pieces, `size` times their model's size, of an egg's shell that broke `age` frames ago at
+/// `at`.
+pub fn shell(lib: &EffectLibrary, at: Vec3, size: f32, age: i32, seed: u64, out: &mut Shown) {
     for (i, p) in items::shell(seed).into_iter().enumerate() {
         let Some(key) = lib.key(0, p.model) else { continue };
-        let placed = |t: i32| Some(Mat4::from_translation(at + p.flown(t)) * Mat4::from_mat3(p.turn));
+        let placed = |t: i32| {
+            let turned = Mat4::from_mat3(p.turn) * Mat4::from_scale(Vec3::splat(size));
+            Some(Mat4::from_translation(at + p.flown(t)) * turned)
+        };
         let length = Length::Animation(Some(SHELL_LIFE));
         show_model(
             lib,

@@ -60,6 +60,20 @@ impl Pass {
     }
 }
 
+/// What part a mesh has in the look of what is outlined (Mr. Game & Watch and his props): slightly
+/// larger shells are drawn under the body in the outline's colour, and once more after it into the
+/// depth buffer only, so that nothing cuts into the outline.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Layer {
+    #[default]
+    Body,
+    /// The shells in their colour ([`Material::tint`], whatever else colours the body), not
+    /// writing depth.
+    Outline,
+    /// The shells' depth.
+    OutlineDepth,
+}
+
 /// Textures a material can use at once.
 pub const MAX_TEX: usize = 4;
 
@@ -86,6 +100,7 @@ pub struct Material {
     pub shadow_above: Option<f32>,
     /// Pokémon Stadium's big screen, whose picture is made while drawing (black without one).
     pub screen: bool,
+    pub layer: Layer,
     pub pe: Option<PeDesc>,
     /// The PE alpha test references, 0..1 (animated).
     pub alpha_ref: [f32; 2],
@@ -109,6 +124,7 @@ impl Material {
                 mirror: None,
                 shadow_above: None,
                 screen: false,
+                layer: Layer::Body,
                 pe: m.pe,
                 alpha_ref: m.pe.map_or([0.0; 2], |p| {
                     [f32::from(p.ref0) / 255.0, f32::from(p.ref1) / 255.0]
@@ -116,6 +132,15 @@ impl Material {
                 textures,
             },
             None => Material::plain(),
+        }
+    }
+
+    /// Colour it as Mr. Game & Watch and his props are: `body` as its own, `outline` over the
+    /// shells.
+    pub fn paint(&mut self, (body, outline): ([f32; 4], [f32; 4])) {
+        self.diffuse = body;
+        if self.layer == Layer::Outline {
+            self.tint = outline;
         }
     }
 
@@ -134,6 +159,7 @@ impl Material {
             mirror: None,
             shadow_above: None,
             screen: false,
+            layer: Layer::Body,
             pe: None,
             alpha_ref: [0.0; 2],
             textures: [None; MAX_TEX],
@@ -418,6 +444,22 @@ pub struct PreparedModel {
 }
 
 impl PreparedModel {
+    /// Make the meshes `shell` picks an outline (see [`Layer`]): before the others in the
+    /// outline's colour, and after them for depth.
+    pub fn outline(&mut self, shell: &dyn Fn(&PreparedMesh) -> bool) {
+        let (shells, body): (Vec<_>, Vec<_>) = std::mem::take(&mut self.meshes).into_iter().partition(shell);
+        let layered = |layer: Layer| {
+            shells.iter().cloned().map(move |mut m| {
+                m.material.layer = layer;
+                m
+            })
+        };
+        self.meshes = layered(Layer::Outline)
+            .chain(body)
+            .chain(layered(Layer::OutlineDepth))
+            .collect();
+    }
+
     /// Decode every visible mesh of `tree` (see [`world_meshes`] for which are left out).
     pub fn new(
         a: &Archive,
@@ -823,5 +865,32 @@ mod tests {
         assert_eq!(Cull::of_pobj_flags(0x4000), Cull::Front);
         assert_eq!(Cull::of_pobj_flags(0x8001), Cull::Back);
         assert_eq!(Cull::of_pobj_flags(0xc000), Cull::Both);
+    }
+
+    #[test]
+    fn an_outline_is_drawn_round_the_body() {
+        let mesh = |dobj| PreparedMesh {
+            dobj,
+            pobj: 0,
+            joint: 0,
+            mesh: Mesh::default(),
+            cull: Cull::None,
+            material: Material::plain(),
+        };
+        let mut m = PreparedModel {
+            meshes: vec![mesh(0), mesh(1), mesh(2)],
+            ..Default::default()
+        };
+        m.outline(&|m| m.dobj == 1);
+        let order: Vec<_> = m.meshes.iter().map(|m| (m.dobj, m.material.layer)).collect();
+        assert_eq!(
+            order,
+            [
+                (1, Layer::Outline),
+                (0, Layer::Body),
+                (2, Layer::Body),
+                (1, Layer::OutlineDepth)
+            ]
+        );
     }
 }

@@ -55,6 +55,9 @@ pub struct Around {
     pub landed: Option<u32>,
     /// Where it was from there on the frame after.
     pub hop: Option<[f32; 2]>,
+    /// How many of the frames since its state began it stood still for, with its holder (hit, or
+    /// holding a smash).
+    pub stood: u32,
     /// Something of the item's own to pick at random by, where the replay doesn't say.
     pub dice: u32,
 }
@@ -99,6 +102,8 @@ pub struct Look {
     pub changes: Vec<(usize, Change)>,
     /// Joints not drawn, with all below them.
     pub hidden: Vec<usize>,
+    /// Its colour and its outline's, where its owner gives them.
+    pub paint: Option<([f32; 4], [f32; 4])>,
 }
 
 impl Look {
@@ -110,6 +115,7 @@ impl Look {
             size: None,
             changes: Vec::new(),
             hidden: Vec::new(),
+            paint: None,
         }
     }
 }
@@ -250,6 +256,8 @@ fn steps_at_once(kind: u16, first: bool) -> u32 {
         // Fox's and Falco's afterimages, PK Flash and PK Thunder, held needles, Sheik's chain,
         // Ness's yo-yo, Din's Fire, Young Link's milk
         0x38 | 0x39 | 0x44..=0x49 | 0x50 | 0x61 | 0x66 | 0x6c | 0x7b if first => 1,
+        // Mr. Game & Watch's props
+        0x72..=0x7a | 0x7c if first => 1,
         _ => 0,
     }
 }
@@ -261,6 +269,31 @@ fn grown(n: f32, from: f32, to: f32, over: f32) -> f32 {
     } else {
         to
     }
+}
+
+/// Whether an item's code hides its whole model: Thunder waiting its turn, what has burst (its
+/// blast is particles), an arrow whose time is up, and items that only hit.
+fn unseen(m: &ItemModel, kind: u16, now: &Seen) -> bool {
+    match (kind, now.state) {
+        (0x51 | 0x52, 0) | (0x3a | 0x3b, 5) | (0x56, 2) | (0x5d, 3) | (0x5f, 2 | 3) => true,
+        (0x57 | 0x9d, 2) | (0x70, 10..) | (0x55 | 0x62, _) => true,
+        (0x40 | 0x41, 4) => now.timer <= 0.0,
+        // sausages on the ground blink, Toad comes and goes
+        (0x7a, 1) => now.timer as i32 & 2 == 0,
+        // the manhole's own script says when
+        (0x73, 0) => {
+            let script = m.article.states.first().map(|s| &s.script);
+            script.is_some_and(|s| s.var(0, now.age as f32).unwrap_or(0) == 0)
+        }
+        (0x68, 0) => !(7..53).contains(&now.age),
+        (0x68, 1) => now.age >= 60,
+        _ => false,
+    }
+}
+
+/// Whether items of type `kind` are Mr. Game & Watch's props, coloured and outlined as he is.
+pub fn is_prop(kind: u16) -> bool {
+    matches!(original(kind), 0x72..=0x7a | 0x7c)
 }
 
 /// The type whose code an item of type `kind` runs: what Kirby copies runs its model's.
@@ -286,7 +319,8 @@ pub fn look(m: &ItemModel, kind: u16, back: &dyn Fn(u32) -> Option<Seen>, around
     // the frames it has been there for before this one
     let life = || (1..LONGEST).take_while(|n| back(*n).is_some()).count() as f32;
     let first = life() == now.age as f32;
-    let mut l = Look::plain((now.age + steps_at_once(kind, first)) as f32);
+    let ran = now.age.saturating_sub(around.stood);
+    let mut l = Look::plain((ran + steps_at_once(kind, first)) as f32);
     let all = |s: f32| Some(Vec3::splat(s));
 
     // its root faces the way it goes and is tipped along its way
@@ -302,6 +336,9 @@ pub fn look(m: &ItemModel, kind: u16, back: &dyn Fn(u32) -> Option<Seen>, around
         let s = m.article.spin;
         l.changes
             .push((s.joint, Change::Turn(s.axis, spin(m, kind, back, around))));
+    }
+    if unseen(m, kind, &now) {
+        l.hidden.push(0);
     }
     match kind {
         // Dr. Mario's pill: one of its colours
@@ -612,6 +649,43 @@ mod tests {
         assert_eq!(original(0x90), 0x70);
         assert_eq!(original(0x81), 0x81);
         assert_eq!(original(0xD2), 0xD2);
+    }
+
+    #[test]
+    fn what_has_burst_or_waits_is_hidden() {
+        let m = model(&CHAIN, &[]);
+        let hidden = |kind, state, age, timer| {
+            let s = Seen {
+                state,
+                age,
+                timer,
+                ..Seen::default()
+            };
+            look(&m, kind, &since(s), &Around::default()).hidden == [0]
+        };
+        // Link's bomb in the hand and burst; Thunder waiting and falling
+        assert!(!hidden(0x3a, 0, 5, 9.0) && hidden(0x3a, 5, 0, 9.0));
+        assert!(hidden(0x51, 0, 3, 9.0) && !hidden(0x51, 1, 3, 9.0));
+        // an arrow in the ground until its time is up; sausages blinking
+        assert!(!hidden(0x40, 4, 5, 1.0) && hidden(0x40, 4, 5, 0.0));
+        assert!(!hidden(0x7a, 1, 5, 2.0) && hidden(0x7a, 1, 5, 1.0));
+        // Toad comes and goes
+        assert!(hidden(0x68, 0, 6, 9.0) && !hidden(0x68, 0, 7, 9.0) && hidden(0x68, 0, 53, 9.0));
+    }
+
+    #[test]
+    fn a_prop_stands_still_with_its_holder() {
+        let m = model(&CHAIN, &[]);
+        let s = Seen {
+            age: 30,
+            ..Seen::default()
+        };
+        let around = Around {
+            stood: 12,
+            ..Around::default()
+        };
+        assert_eq!(look(&m, 0x74, &since(s), &around).clock, 19.0);
+        assert!(is_prop(0x74) && is_prop(0x7c) && !is_prop(0x7b) && !is_prop(0x36));
     }
 
     #[test]

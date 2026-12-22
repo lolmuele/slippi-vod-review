@@ -507,6 +507,10 @@ pub struct FighterAssets {
     pub wardrobe: crate::wardrobe::Wardrobe,
     /// Its hair, cape, skirt or tail.
     pub chains: crate::sway::Chains,
+    /// Mr. Game & Watch's colour and his outline's, which his props have too.
+    pub paint: Option<([f32; 4], [f32; 4])>,
+    /// How thick a fighter is that is thinner than its model.
+    pub thickness: Option<f32>,
 }
 
 /// The size of the common attribute block (the game's `ftCo_DatAttrs`).
@@ -594,12 +598,15 @@ impl FighterAssets {
             Some(v) => Some(v),
             None => data.visibility(0).map_err(damaged(&data_name))?,
         };
-        let visibility = visibility.unwrap_or_default();
+        let mut visibility = visibility.unwrap_or_default();
+        let shells = if code == GAME_WATCH {
+            data.outline_meshes().map_err(damaged(&data_name))?
+        } else {
+            Vec::new()
+        };
+        visibility.add_outline(&shells);
         // (what any option shows is kept: the wardrobe picks among it)
-        let mut hidden = visibility.never_shown();
-        if code == GAME_WATCH {
-            hidden.extend(data.outline_meshes().map_err(damaged(&data_name))?);
-        }
+        let hidden = visibility.never_shown();
         let scale = data.model_scale().unwrap_or(1.0);
         let shield_size = data.shield_size().unwrap_or(DEFAULT_SHIELD_SIZE);
         let aj = files.read(&aj_name).map_err(|e| LoadError::read(&aj_name, e))?;
@@ -683,11 +690,17 @@ impl FighterAssets {
         let accessory = crate::accessory::Accessory::load(&model, &data, code, costume, &mut textures)
             .ok()
             .flatten();
-        if code == GAME_WATCH
-            && let Some(colour) = data.flat_colour(costume)
-        {
+        let mut paint = None;
+        let mut thickness = None;
+        if code == GAME_WATCH {
+            let shells: HashSet<usize> = shells.iter().flatten().flatten().map(|&d| d.into()).collect();
+            prepared.outline(&|m| shells.contains(&m.dobj));
+            paint = data.flat_colour(costume).zip(data.outline_colour());
+            thickness = data.thickness();
+        }
+        if let Some(paint) = paint {
             for m in &mut prepared.meshes {
-                m.material.diffuse = colour;
+                m.material.paint(paint);
             }
         }
         let wardrobe = crate::wardrobe::Wardrobe::read(
@@ -744,6 +757,8 @@ impl FighterAssets {
             posing,
             wardrobe,
             chains,
+            paint,
+            thickness,
         };
         assets.shield_raise = assets.raise_frames();
         Ok(assets)
@@ -841,6 +856,16 @@ impl FighterAssets {
         self.posed(joints, animation, matched, &self.wardrobe.plain())
     }
 
+    /// The `joints` as they are drawn, and as what hangs from them is: a fighter that is thinner
+    /// than its model is squashed (its first joint's depth scaled down). What it hits with, and is
+    /// hit on, is where the joints were.
+    pub fn flattened(&self, joints: Vec<Mat4>) -> Vec<Mat4> {
+        match self.thickness {
+            Some(thickness) => squashed(joints, thickness / self.scale),
+            None => joints,
+        }
+    }
+
     /// The fighter's meshes (its accessory's too) with its joints at `joints`, showing what it
     /// has `worn`.
     pub fn posed(
@@ -850,7 +875,9 @@ impl FighterAssets {
         matched: bool,
         worn: &crate::wardrobe::Worn,
     ) -> Posed {
-        let mut meshes = self.prepared.pose(&self.model.tree, &joints);
+        let mut meshes = self
+            .prepared
+            .pose(&self.model.tree, &self.flattened(joints.clone()));
         let body = meshes.len();
         for m in &mut meshes {
             m.material = self.wardrobe.material(m.dobj, m.material, worn);
@@ -931,6 +958,19 @@ impl FighterAssets {
         let parts = self.throws.parts.as_ref();
         parts.and_then(|p| p.joint_of_part(part)).unwrap_or(part)
     }
+}
+
+/// `joints` with everything as thick as `thin` of it, along the first joint's own depth.
+fn squashed(mut joints: Vec<Mat4>, thin: f32) -> Vec<Mat4> {
+    if let Some(&root) = joints.first() {
+        let flat = root * Mat4::from_scale(glam::Vec3::new(thin, 1.0, 1.0)) * root.inverse();
+        if flat.is_finite() {
+            for j in &mut joints {
+                *j = flat * *j;
+            }
+        }
+    }
+    joints
 }
 
 #[cfg(test)]
@@ -1164,5 +1204,19 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn a_flat_fighter_is_flat_across_its_own_plane() {
+        use glam::Vec3;
+        // facing right, its x axis points into the screen
+        let root = Mat4::from_translation(Vec3::new(10.0, 2.0, 0.0))
+            * Mat4::from_rotation_y(std::f32::consts::FRAC_PI_2);
+        let hand = root * Mat4::from_translation(Vec3::new(4.0, 5.0, 3.0));
+        let out = squashed(vec![root, hand], 0.0);
+        let was = hand.transform_point3(Vec3::ZERO);
+        let is = out[1].transform_point3(Vec3::ZERO);
+        assert!((is - Vec3::new(was.x, was.y, 0.0)).length() < 1e-4);
+        assert!(squashed(Vec::new(), 0.5).is_empty());
     }
 }

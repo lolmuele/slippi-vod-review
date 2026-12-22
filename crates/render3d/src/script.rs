@@ -10,6 +10,7 @@
 
 use crate::hsd::archive::Archive;
 use glam::Vec3;
+use std::borrow::Cow;
 
 /// Each command's size in bytes, by code (from HSDLib's command lists: 6 code bits plus its
 /// parameters' bits, in whole bytes; 4 for a command without parameters).
@@ -70,6 +71,10 @@ pub enum Event {
     BodyState { state: u8 },
     /// A hitbox made or changed (code 11).
     Hitbox(Hitbox),
+    /// Another damage for a hitbox that is on (code 12).
+    HitboxDamage { id: u8, damage: u16 },
+    /// Another size for a hitbox that is on (code 13).
+    HitboxSize { id: u8, size: f32 },
     /// One hitbox taken away (code 15), by its id.
     HitboxOff { id: u8 },
     /// Every hitbox taken away (code 16).
@@ -148,9 +153,33 @@ pub struct Script {
     /// It waits for the animation to start over, and starts over with it. One that doesn't goes
     /// on by itself, however often the animation loops.
     pub restarts: bool,
+    /// How many of the events come before the first wait for a set time: their times count from
+    /// a step before the action's start (see [`Script::paced`]).
+    pub led: usize,
 }
 
 impl Script {
+    /// The same script of an action whose animation goes `pace` a frame. Its waits count from a
+    /// frame's step before its start, so what they lead to comes earlier in a fast animation,
+    /// until it waits for a set time. Where the script starts over with the animation there is
+    /// no such step: a pace of 0.
+    pub fn paced(&self, pace: f32) -> Cow<'_, Script> {
+        let by = 1.0 - pace;
+        if self.led == 0 || by.abs() < 1e-3 {
+            return Cow::Borrowed(self);
+        }
+        let mut out = self.clone();
+        // (what runs at once still does)
+        let at = |t: f32| if t <= START { t } else { t + by };
+        for (t, _) in out.events.iter_mut().take(self.led) {
+            *t = at(*t);
+        }
+        if self.led >= self.events.len() {
+            out.repeat = out.repeat.map(|(end, start)| (at(end), at(start)));
+        }
+        Cow::Owned(out)
+    }
+
     /// The events that run while the script time goes from after `from` up to `to` (`from`
     /// `None`: the action just started, every event up to `to` runs). Follows the loop back.
     pub fn between(&self, from: Option<f32>, to: f32) -> Vec<Event> {
@@ -257,9 +286,12 @@ fn read(a: &Archive, at: u32, item: bool) -> Script {
         entered: Vec::new(),
         stack: Vec::new(),
         now: START,
+        led: None,
     };
     let mut time = START;
     run.go(at, &mut time, 0);
+    let led = run.led;
+    s.led = led.unwrap_or(s.events.len());
     s
 }
 
@@ -276,6 +308,8 @@ struct Run<'a, 's> {
     /// The latest time reached: a wait until a time already past sets the clock back, but what
     /// follows can't have run before what came first.
     now: f32,
+    /// The events there were at the first wait for a set time.
+    led: Option<usize>,
 }
 
 /// How running a script ended.
@@ -308,7 +342,10 @@ impl Run<'_, '_> {
             match code {
                 0 => return End::Stop,
                 1 => *time += low as f32,
-                2 => *time = low as f32,
+                2 => {
+                    self.led.get_or_insert(self.script.events.len());
+                    *time = low as f32;
+                }
                 3 => loop_start = Some((at + size, low)),
                 4 => {
                     if let Some((to, n)) = loop_start
@@ -362,6 +399,23 @@ impl Run<'_, '_> {
         }
     }
 
+    /// The changes of a hitbox that is on, the same in fighters' and items' scripts: its id in
+    /// three bits, then the value (`set_hitbox_damage`, `set_hitbox_scale`).
+    fn hitbox_change(code: usize, w: u32) -> Option<Event> {
+        let (id, value) = (((w >> 23) & 7) as u8, w & 0x7f_ffff);
+        match code {
+            12 => Some(Event::HitboxDamage {
+                id,
+                damage: value.min(0xffff) as u16,
+            }),
+            13 => Some(Event::HitboxSize {
+                id,
+                size: value as f32 / 256.0,
+            }),
+            _ => None,
+        }
+    }
+
     /// An item's command (`it_802790C0` and the ones after it).
     fn item_event(&self, code: usize, w: u32, at: u32) -> Option<Event> {
         let a = self.a;
@@ -387,6 +441,7 @@ impl Run<'_, '_> {
                     severity: ((w4 >> 6) & 7) as u8,
                 })
             }
+            12 | 13 => Self::hitbox_change(code, w)?,
             14 => Event::HitboxOff {
                 id: (w & 0x03ff_ffff).min(255) as u8,
             },
@@ -444,6 +499,7 @@ impl Run<'_, '_> {
                     severity: ((w4 >> 7) & 7) as u8,
                 })
             }
+            12 | 13 => Self::hitbox_change(code, w)?,
             15 => Event::HitboxOff {
                 id: (w & 0x03ff_ffff).min(255) as u8,
             },
@@ -642,6 +698,8 @@ mod tests {
                 30 << 23 | 2 << 18 | 3 << 7,
                 cmd(21, 0),
                 cmd(19, 1 << 24 | 5),
+                cmd(12, 2 << 23 | 17),
+                cmd(13, 1 << 23 | 0x384),
                 cmd(15, 1),
                 cmd(16, 0),
                 0,
@@ -667,6 +725,11 @@ mod tests {
             &[
                 Event::Flag { bit: 1 },
                 Event::Var { idx: 1, value: 5 },
+                Event::HitboxDamage { id: 2, damage: 17 },
+                Event::HitboxSize {
+                    id: 1,
+                    size: 3.515625
+                },
                 Event::HitboxOff { id: 1 },
                 Event::HitboxesOff
             ]
@@ -844,5 +907,27 @@ mod tests {
                 }
             ]
         );
+    }
+
+    #[test]
+    fn a_fast_animation_brings_the_first_waits_forward() {
+        let sound = |t| (t, Event::HitboxesOff);
+        let s = Script {
+            events: vec![sound(-1.0), sound(3.0), sound(7.0), sound(29.0)],
+            led: 3,
+            ..Default::default()
+        };
+        let times = |s: &Script| s.events.iter().map(|e| e.0).collect::<Vec<_>>();
+        assert_eq!(times(&s.paced(1.0)), [-1.0, 3.0, 7.0, 29.0]);
+        assert_eq!(times(&s.paced(1.5)), [-1.0, 2.5, 6.5, 29.0]);
+        assert_eq!(times(&s.paced(0.0)), [-1.0, 4.0, 8.0, 29.0]);
+        // (one that only waits, over and over)
+        let round = Script {
+            events: vec![sound(3.0)],
+            led: 1,
+            repeat: Some((9.0, 1.0)),
+            ..Default::default()
+        };
+        assert_eq!(round.paced(2.0).repeat, Some((8.0, 0.0)));
     }
 }

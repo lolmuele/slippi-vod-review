@@ -274,6 +274,24 @@ impl ScriptClock {
     }
 }
 
+/// How far an action's animation goes a frame as it starts, by its ages from its first frame on
+/// (standing still in hitlag doesn't count): what its script's first waits count from
+/// ([`Script::paced`]).
+pub fn pace_of(ages: impl IntoIterator<Item = f32>) -> f32 {
+    let mut last = None;
+    for age in ages.into_iter().take(LONGEST_HITLAG) {
+        if let Some(b) = last.replace(age)
+            && age != b
+        {
+            return if age > b { age - b } else { 1.0 };
+        }
+    }
+    1.0
+}
+
+/// About the longest a fighter stands still in hitlag.
+const LONGEST_HITLAG: usize = 24;
+
 /// How many frames back an action's start is looked for.
 const LONGEST_ACTION: i32 = 600;
 
@@ -287,6 +305,8 @@ struct Ran {
     /// The script's time on the frame before (`None`: it starts) and on this one.
     was: Option<f32>,
     is: f32,
+    /// See [`Script::paced`].
+    pace: f32,
 }
 
 impl Ran {
@@ -313,6 +333,7 @@ fn times<'s>(
     let mut out = Vec::new();
     let mut last = at(start - 1);
     let mut step = 1.0;
+    let mut pace = 1.0;
     for frame in start..=to {
         let now = at(frame);
         if let Some(now) = now {
@@ -320,6 +341,12 @@ fn times<'s>(
             let before = same.map(|b| (b.age, step));
             let restarts = script(now.state).is_some_and(|s| s.restarts);
             let (was, is) = clock.step(before, now.age, now.looped, restarts);
+            if same.is_none() {
+                let on = (frame..).map_while(|f| at(f).filter(|s| s.state == now.state));
+                pace = pace_of(on.map(|s| s.age));
+            } else if was.is_none() {
+                pace = 0.0;
+            }
             step = before
                 .map(|b| now.age - b.0)
                 .filter(|d| *d >= 0.0)
@@ -333,6 +360,7 @@ fn times<'s>(
                     begins,
                     was,
                     is,
+                    pace,
                 });
             }
         }
@@ -357,10 +385,13 @@ pub fn script_events<'s>(
             // (the last action's script went a step further before it was carried on)
             Some(Begins::Carried) => {
                 let last = i.checked_sub(1).and_then(|i| all.get(i));
-                last.and_then(|l| Some(script(l.now.state)?.between(Some(l.is), l.next())))
+                last.and_then(|l| {
+                    let sc = script(l.now.state)?.paced(l.pace);
+                    Some(sc.between(Some(l.is), l.next()))
+                })
             }
             Some(Begins::Partway) => script(r.now.state).map(|s| s.skipped(r.is)),
-            _ => script(r.now.state).map(|s| s.between(r.was, r.is)),
+            _ => script(r.now.state).map(|s| s.paced(r.pace).between(r.was, r.is)),
         };
         out.extend(events.into_iter().flatten().map(|e| (r.frame, e)));
     }
@@ -388,9 +419,36 @@ pub fn parting_events<'s>(
             continue;
         }
         if let Some(sc) = script(last.now.state) {
-            let events = sc.between(Some(last.is), last.next());
+            let events = sc.paced(last.pace).between(Some(last.is), last.next());
             out.extend(events.into_iter().map(|e| (r.frame, e)));
         }
+    }
+    out
+}
+
+/// The frames in `from..=to` on which the game takes away every effect the fighter has: its
+/// models, and what is attached to its joints. Once an effect that ends with its action was
+/// started (`marked(n)`: on frame `n`, by the action it is in then; `parting(n)`: by the one it
+/// left on `n`, in its last step), all of them go with the next change of action
+/// (`Fighter_ChangeMotionState`), unless the action is carried on as one that `keeps(state)`.
+pub fn wipes(
+    at: impl Fn(i32) -> Option<StateFrame>,
+    keeps: impl Fn(u16) -> bool,
+    marked: impl Fn(i32) -> bool,
+    parting: impl Fn(i32) -> bool,
+    from: i32,
+    to: i32,
+) -> Vec<i32> {
+    let mut out = Vec::new();
+    let mut mark = false;
+    for n in from..=to {
+        if at(n - 1).is_some() && state_left(&at, &keeps, n - 1, n).is_some() {
+            if mark || parting(n) {
+                out.push(n);
+            }
+            mark = false;
+        }
+        mark |= marked(n);
     }
     out
 }
@@ -656,5 +714,37 @@ mod tests {
             of(&sc, 5),
             vec![(10, gfx(1)), (20, gfx(1)), (30, gfx(1)), (40, gfx(1))]
         );
+    }
+
+    #[test]
+    fn an_action_goes_as_fast_as_its_first_ages_tell() {
+        assert_eq!(pace_of([1.5, 3.0, 4.5]), 1.5);
+        assert_eq!(pace_of([2.0, 2.0, 2.0, 4.0]), 2.0);
+        assert_eq!(pace_of([1.0]), 1.0);
+        assert_eq!(pace_of([5.0, 0.0]), 1.0);
+        assert_eq!(pace_of([]), 1.0);
+    }
+
+    #[test]
+    fn effects_go_with_an_action_that_marked_them() {
+        // a grab holding (10), a throw (20), standing (30)
+        let at = |n: i32| {
+            let (state, age) = match n {
+                0..=9 => (10, n),
+                10..=19 => (20, n - 9),
+                _ => (30, n - 20),
+            };
+            Some(StateFrame {
+                state,
+                age: age as f32,
+                looped: false,
+            })
+        };
+        let no = |_: u16| false;
+        assert_eq!(wipes(at, no, |n| n == 0, |_| false, 0, 30), [10]);
+        // the mark goes with the first change
+        assert_eq!(wipes(at, no, |n| n == 12, |_| false, 0, 30), [20]);
+        assert_eq!(wipes(at, no, |_| false, |n| n == 20, 0, 30), [20]);
+        assert!(wipes(at, no, |_| false, |_| false, 0, 30).is_empty());
     }
 }

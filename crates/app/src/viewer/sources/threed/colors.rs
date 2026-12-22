@@ -121,15 +121,26 @@ fn one(
             anim.step(table, lasting(body), &mut spawned);
         }
         if changed {
+            let between = before.is_some_and(|b| {
+                colanim::stood_between(b.state, now.state) && f.assets.ran_out(b.state, b.state_age)
+            });
             let before = before.map(|b| (b.state, b.state_age));
-            if begins(before, (now.state, now.state_age)) != Begins::Carried {
+            let begun = begins(before, (now.state, now.state_age));
+            if begun != Begins::Carried {
                 anim.state_changed();
             }
             if body != 0 {
                 body = 0;
                 anim.start(table, id::BODY_NORMAL, 0);
             }
-            anim.step(table, lasting(body), &mut spawned);
+            // (only an action whose animation starts from its first frame: not one that carries
+            // on, nor one without an animation, which shows age -1)
+            if begun == Begins::Anew && now.state_age >= 0.0 {
+                anim.step(table, lasting(body), &mut spawned);
+                if between {
+                    anim.step(table, lasting(body), &mut spawned);
+                }
+            }
         }
         let set_body = |anim: &mut colanim::Fighter, state: u8| {
             let id = match state {
@@ -172,14 +183,20 @@ fn one(
         // invincible (a respawn, a throw) or intangible (the ledge, a tech on a wall, bouncing off
         // one) by a timer, not by the body state: the game starts the pulse when it sets the
         // timer, the same for both (`ftColl_8007B7A4`, `ftColl_8007B760`)
-        if lasting(body).invincible
+        // (stepping off the respawn platform: later on the frame)
+        let respawned = changed && before.is_some_and(|b| matches!(b.state, 12 | 13)) && now.state > 13;
+        let pulse = lasting(body).invincible
             && (before.is_some_and(|b| b.hurtbox != now.hurtbox)
-                || changed && colanim::TIMED.contains(&now.state))
-        {
+                || changed && colanim::TIMED.contains(&now.state)
+                || respawned);
+        if pulse && !respawned {
             anim.start(table, id::INVINCIBLE, 0);
         }
         if !late {
             anim.step(table, lasting(body), &mut spawned);
+        }
+        if pulse && respawned {
+            anim.start(table, id::INVINCIBLE, 0);
         }
         if let Some((since, frames, color)) = charge {
             // (0x7B has no colours: the game leaves it out)

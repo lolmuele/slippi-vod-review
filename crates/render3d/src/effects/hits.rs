@@ -35,6 +35,16 @@ pub fn active(script: &Script, t: f32) -> [Option<Hitbox>; HITBOXES] {
                     *slot = Some(h);
                 }
             }
+            Event::HitboxDamage { id, damage } => {
+                if let Some(Some(h)) = on.get_mut(usize::from(id)) {
+                    h.damage = damage;
+                }
+            }
+            Event::HitboxSize { id, size } => {
+                if let Some(Some(h)) = on.get_mut(usize::from(id)) {
+                    h.size = size;
+                }
+            }
             Event::HitboxOff { id } => {
                 if let Some(slot) = on.get_mut(usize::from(id)) {
                     *slot = None;
@@ -303,6 +313,8 @@ mod tests {
             events: vec![
                 (2.0, Event::Hitbox(hitbox(0, 2))),
                 (2.0, Event::Hitbox(hitbox(1, 0))),
+                (3.0, Event::HitboxDamage { id: 0, damage: 17 }),
+                (3.0, Event::HitboxSize { id: 0, size: 9.0 }),
                 (4.0, Event::HitboxOff { id: 0 }),
                 (6.0, Event::HitboxesOff),
             ],
@@ -310,7 +322,7 @@ mod tests {
         };
         assert_eq!(active(&s, 1.0), [None; 4]);
         let on = active(&s, 3.0);
-        assert_eq!(on[0].map(|h| h.element), Some(2));
+        assert_eq!(on[0].map(|h| (h.element, h.damage, h.size)), Some((2, 17, 9.0)));
         assert!(on[1].is_some());
         let on = active(&s, 5.0);
         assert!(on[0].is_none() && on[1].is_some());
