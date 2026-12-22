@@ -54,6 +54,7 @@ pub mod props;
 pub mod puppet;
 pub mod rollout;
 pub mod script;
+pub mod sound;
 pub mod still;
 pub mod sway;
 pub mod thrown;

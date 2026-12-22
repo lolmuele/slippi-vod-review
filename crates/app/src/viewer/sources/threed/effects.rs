@@ -335,9 +335,17 @@ impl<'a> Joints<'a> {
 const OTHER_FOOT: u32 = 0x20000;
 
 /// The effect of the water `f` stands in as it touches it (`ft_80084A80`; `None`: no water).
-fn touches(f: &Fighter, s: Option<&PlayerState>, how: Touch) -> Option<u32> {
+fn touches(f: &Fighter, game: &GameFrames, n: Frame, s: Option<&PlayerState>, how: Touch) -> Option<u32> {
     let s = s.filter(|s| !s.airborne)?;
-    f.ground.splash(s.x, s.y, how)
+    f.ground.splash(s.x, s.y, field(game, n), how)
+}
+
+/// Which of Pokémon Stadium's fields is up on frame `n` (its type in replays; the normal one on
+/// other stages).
+pub(super) fn field(game: &GameFrames, n: Frame) -> u16 {
+    svr_render3d::stadium::fields_at(&super::screen::events(game), n)
+        .up
+        .kind
 }
 
 /// How far what lies on the floor under `f` is turned about the line of sight (level: 0, as in
@@ -498,11 +506,11 @@ fn script_effects(
                 } => (u32::from(id), bone, common_bone, offset, range),
                 // the game places these at the root (`ftAction_80072E4C`)
                 Event::SoundGfx { id } => {
-                    let id = touches(f, joints.state(f0), Touch::Land).unwrap_or(id);
+                    let id = touches(f, game, f0, joints.state(f0), Touch::Land).unwrap_or(id);
                     (id, 0, false, Vec3::ZERO, Vec3::ZERO)
                 }
                 Event::Footstep { flags } => {
-                    let Some(id) = touches(f, joints.state(f0), Touch::Step) else {
+                    let Some(id) = touches(f, game, f0, joints.state(f0), Touch::Step) else {
                         continue;
                     };
                     let sole = f.assets.soles[usize::from(flags & OTHER_FOOT != 0)];
@@ -872,9 +880,18 @@ pub(super) fn knockback(f: &Fighter, now: &PlayerState, i: Option<usize>) -> f32
         now.velocity[0].hypot(now.velocity[1]) / 0.03
     } else if now.state == BURIED {
         i.and_then(|i| f.cues.struck(i)).map_or(0.0, |(_, b)| b.knockback)
+    } else if DOWN_DAMAGE.contains(&now.state) {
+        let blow = i.and_then(|i| f.cues.struck(i).filter(|(at, _)| *at == i));
+        blow.map_or(0.0, |(_, b)| b.knockback)
     } else {
         0.0
     }
+}
+
+/// Whether the damage between two frames does nothing else to who took it: that of being off the
+/// screen for a while, or of Fox's laser.
+pub(super) fn unmoved(before: &PlayerState, now: &PlayerState) -> bool {
+    now.state == before.state && now.state_age >= before.state_age && now.hitlag <= 0.0
 }
 
 /// The states of being thrown: the common throws, Donkey Kong's cargo throws, the Falcon Dive,
@@ -916,14 +933,71 @@ pub(super) fn landing(
     Some((p, landed))
 }
 
+/// Whose hit the one on the player of track `k` on frame `hit` was, as far as the replay tells.
+pub(super) fn struck_by_whom(game: &GameFrames, k: usize, hit: Frame) -> Option<usize> {
+    let me = game.players.get(k)?;
+    let i = usize::try_from(hit - game.first).ok()?;
+    let others = || {
+        game.players
+            .iter()
+            .enumerate()
+            .filter(|(j, t)| *j != k && t.port != me.port)
+    };
+    // who stops with it hit it, else the nearest one
+    let stops = others().find(|(_, t)| t.at(i).is_some_and(|s| s.hitlag > 0.0));
+    let s = me.at(i)?;
+    let far = |t: &PlayerTrack| t.at(i).map_or(f32::MAX, |o| (o.x - s.x).hypot(o.y - s.y));
+    let near = || others().min_by(|(_, a), (_, b)| far(a).total_cmp(&far(b)));
+    stops.or_else(near).map(|(j, _)| j)
+}
+
+/// The hitbox that hit fighter `k` on frame `hit`, as [`landing`] finds it.
+pub(super) fn struck_by(
+    fighters: &[Fighter],
+    places: &Places,
+    game: &GameFrames,
+    k: usize,
+    hit: Frame,
+) -> Option<Hitbox> {
+    let track = game.players.get(fighters.get(k)?.track)?;
+    let on = |n: Frame| track.at(usize::try_from(n - game.first).ok()?);
+    let (before, now) = (on(hit - 1)?, on(hit)?);
+    let hurt = hurt_places(fighters, k, game, before, now, hit);
+    let by = |dealt| touching(fighters, places, game, Struck::Fighter(k), hit, &hurt, dealt);
+    let dealt = Some(now.percent - before.percent).filter(|d| *d > 0.0);
+    by(dealt).or_else(|| by(None)).map(|t| t.1)
+}
+
 /// `Bury`: stuck in the floor.
 pub(super) const BURIED: u16 = 294;
 /// The hurt actions of hits that send flying, but for those the game picks by the dice or the way
 /// they send.
 const HURT_FLYING: std::ops::RangeInclusive<u16> = 87..=91;
 
+/// `DownDamageU` and `-D`: hit while lying on the floor.
+const DOWN_DAMAGE: [u16; 2] = [185, 193];
+
+/// The element of the hit a throw lets fighter `k` go with on frame `n`, when one does.
+pub(super) fn let_go(fighters: &[Fighter], game: &GameFrames, k: usize, n: Frame) -> Option<u8> {
+    let i = usize::try_from(n - game.first).ok()?;
+    let track = game.players.get(fighters.get(k)?.track)?;
+    let (before, now) = (track.at(i.checked_sub(1)?)?, track.at(i)?);
+    if before.state == now.state || !THROWN.iter().any(|r| r.contains(&before.state)) {
+        return None;
+    }
+    let models: Vec<(usize, u8)> = fighters.iter().map(|f| (f.track, f.character)).collect();
+    let by = thrower(fighters, &models, game, i - 1, k)?;
+    let does = game.players.get(by.track)?.at(i - 1)?;
+    let mut events = by.assets.script(does.state)?.events.iter();
+    events.find_map(|(_, e)| match e {
+        Event::ThrowHit { idx: 0, element } => Some(*element),
+        _ => None,
+    })
+}
+
 /// Work out what the hits of the whole game did to fighters who stood on the ground, for
-/// [`super::wear::Cues::struck`]: those who fly from them and those who are buried.
+/// [`super::wear::Cues::struck`]: those who fly from them, those who are buried and those who
+/// lay there.
 fn blows(
     knock: &Knock,
     fighters: &[Fighter],
@@ -936,8 +1010,10 @@ fn blows(
         let blow = |i: usize| {
             let (b, s) = (track.at(i.checked_sub(1)?)?, track.at(i)?);
             let new = b.state != s.state || s.state_age < b.state_age;
-            let hurt = s.state == BURIED || HURT_FLYING.contains(&s.state);
-            if !(new && hurt && s.hitlag > 0.0 && !b.airborne) || s.character != f.character {
+            let lying = DOWN_DAMAGE.contains(&s.state);
+            let hurt = s.state == BURIED || lying || HURT_FLYING.contains(&s.state);
+            let stood = lying || !b.airborne;
+            if !(new && hurt && s.hitlag > 0.0 && stood) || s.character != f.character {
                 return None;
             }
             let hit = game.first + i32::try_from(i).ok()?;
@@ -947,7 +1023,7 @@ fn blows(
             let up = f.ground.normal(s.x, s.y);
             // (it is turned toward where the hit came from, and sent the other way)
             let steep = knock.drives_in(h.angle, up, -s.facing.signum());
-            if s.state != BURIED {
+            if s.state != BURIED && !lying {
                 return Some((
                     i,
                     Blow {
@@ -959,6 +1035,15 @@ fn blows(
             }
             let weight = f.assets.attribute(knock::WEIGHT)?;
             let knockback = knock.knockback(&h, weight, s.percent);
+            if lying {
+                let action = s.state;
+                let blow = Blow {
+                    knockback,
+                    action,
+                    driven_in: false,
+                };
+                return Some((i, blow));
+            }
             let level = knock.level(knockback);
             let near = |t: &Target| {
                 let (_, over) = hits::touch(p, p, 0.0, t.0, t.1, t.2, t.3);
@@ -2125,7 +2210,7 @@ fn moves(lib: &EffectLibrary, fighters: &[Fighter], game: &GameFrames, frame: Fr
             }
             // (falling on water splashes in the dust's place)
             let splash = (m.id == moves::FALL_DUST)
-                .then(|| touches(f, Some(&s0), Touch::Fall))
+                .then(|| touches(f, game, f0, Some(&s0), Touch::Fall))
                 .flatten();
             for (i, p) in moves::pieces(splash.unwrap_or(m.id)).into_iter().enumerate() {
                 let Some(&at) = m.at.get(p.arg) else { continue };

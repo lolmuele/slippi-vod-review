@@ -1,6 +1,7 @@
 //! The ground of a stage, from its collision data (`coll_data` in its file): what chains lie on
 //! and catch, and which way the floor under a fighter leans.
 
+use crate::stadium;
 use crate::stage::StageFile;
 use glam::{Vec2, Vec3};
 
@@ -30,14 +31,24 @@ pub struct Ground {
     /// Left to right.
     pub floors: Vec<Line>,
     pub walls: Vec<Line>,
-    /// The floors under shallow water, of every group (Pokémon Stadium's only come up with its
-    /// water field), and what it splashes as.
-    pub water: Vec<Line>,
+    /// Every floor that isn't an ordinary one.
+    pub special: Vec<Special>,
+    /// What shallow water splashes as.
     pub splashes: Splashes,
 }
 
+/// A floor that isn't an ordinary one.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Special {
+    pub line: Line,
+    pub material: u8,
+    /// Which of Pokémon Stadium's fields it comes up with (its type in replays). `None`: always
+    /// there.
+    pub field: Option<u16>,
+}
+
 /// The material of a floor under shallow water.
-const WATER: u16 = 10;
+pub const WATER: u8 = 10;
 
 /// What a fighter does on the floor.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -82,9 +93,9 @@ impl Ground {
             let p = [a.f32(p).ok()? * stage.scale, a.f32(p + 4).ok()? * stage.scale];
             p.iter().all(|v| v.is_finite()).then_some(p)
         };
-        let wet = |k: u16| -> bool {
-            let material = a.u16(lines + 0x10 * u32::from(k) + 0xe).map(|v| v & 0xff);
-            material == Ok(WATER)
+        let material = |k: u16| -> u8 {
+            let flags = a.u16(lines + 0x10 * u32::from(k) + 0xe);
+            flags.map_or(0, |v| (v & 0xff) as u8)
         };
         let line = |k: u16| -> Option<Line> {
             let l = lines + 0x10 * u32::from(k);
@@ -96,14 +107,25 @@ impl Ground {
             Some(all.filter_map(line).collect())
         };
         let mut all: Vec<Ground> = Vec::new();
-        let mut water = Vec::new();
-        for g in 0..count.clamp(0, 64) as u32 {
-            let g = groups + 0x28 * g;
+        let mut special = Vec::new();
+        let transforms = stage.name.starts_with("GrPs");
+        for group in 0..count.clamp(0, 64) as u32 {
+            let g = groups + 0x28 * group;
             let (first, n) = (a.u16(g).ok()?, a.u16(g + 2).ok()?);
-            let wet = (0..n.min(1024))
+            let other = (0..n.min(1024))
                 .filter_map(|k| first.checked_add(k))
-                .filter(|k| wet(*k));
-            water.extend(wet.filter_map(line).filter(|l| l[0][0] < l[1][0]));
+                .filter(|k| material(*k) != 0);
+            special.extend(
+                other
+                    .filter_map(|k| {
+                        Some(Special {
+                            line: line(k)?,
+                            material: material(k),
+                            field: transforms.then(|| stadium::field_of(group)).flatten(),
+                        })
+                    })
+                    .filter(|s| s.line[0][0] < s.line[1][0]),
+            );
             let mut floors = list(g)?;
             floors.retain(|l| l[0][0] < l[1][0]);
             let walls = [list(g + 8)?, list(g + 12)?].concat();
@@ -122,7 +144,7 @@ impl Ground {
             all.truncate(1);
         }
         let mut out = Ground {
-            water,
+            special,
             splashes: Splashes::of(&stage.name),
             ..Ground::default()
         };
@@ -133,12 +155,18 @@ impl Ground {
         Some(out)
     }
 
-    /// The generator a fighter at (`x`, `y`) starts who steps, lands or falls on water: the
-    /// game's effect id. `None` elsewhere.
-    pub fn splash(&self, x: f32, y: f32, how: Touch) -> Option<u32> {
+    /// The generator a fighter at (`x`, `y`) starts who steps, lands or falls on water while
+    /// Pokémon Stadium's `field` is up: the game's effect id. `None` elsewhere.
+    pub fn splash(&self, x: f32, y: f32, field: u16, how: Touch) -> Option<u32> {
+        self.splashes.0[how as usize].filter(|_| self.material(x, y, field) == WATER)
+    }
+
+    /// What the floor a fighter at (`x`, `y`) stands on is made of while Pokémon Stadium's
+    /// `field` is up (0: an ordinary one).
+    pub fn material(&self, x: f32, y: f32, field: u16) -> u8 {
         let on = |l: &Line| (l[0][0]..=l[1][0]).contains(&x) && (height(l, x) - y).abs() < NEAR;
-        let id = self.splashes.0[how as usize];
-        id.filter(|_| self.water.iter().any(on))
+        let mut up = self.special.iter().filter(|s| s.field.is_none_or(|f| f == field));
+        up.find(|s| on(&s.line)).map_or(0, |s| s.material)
     }
 
     /// The floor a fighter at (`x`, `y`) stands on.
@@ -251,19 +279,26 @@ mod tests {
     #[test]
     fn water_splashes_only_where_it_is() {
         let g = Ground {
-            water: vec![[[-60.0, 0.0], [60.0, 0.0]]],
+            special: vec![Special {
+                line: [[-60.0, 0.0], [60.0, 0.0]],
+                material: WATER,
+                field: None,
+            }],
             splashes: Splashes::of("GrIz.dat"),
             ..Ground::default()
         };
-        assert_eq!(g.splash(10.0, 0.1, Touch::Land), Some(0x7538));
-        assert_eq!(g.splash(10.0, 28.0, Touch::Land), None);
-        assert_eq!(g.splash(70.0, 0.0, Touch::Step), None);
-        let stadium = Ground {
+        assert_eq!(g.splash(10.0, 0.1, 5, Touch::Land), Some(0x7538));
+        assert_eq!(g.splash(10.0, 28.0, 5, Touch::Land), None);
+        assert_eq!(g.splash(70.0, 0.0, 5, Touch::Step), None);
+        let mut stadium = Ground {
             splashes: Splashes::of("GrPs.usd"),
             ..g
         };
-        assert_eq!(stadium.splash(0.0, 0.0, Touch::Step), Some(0x754A));
-        assert_eq!(stadium.splash(0.0, 0.0, Touch::Fall), None);
+        stadium.special[0].field = Some(9);
+        assert_eq!(stadium.splash(0.0, 0.0, 9, Touch::Step), Some(0x754A));
+        assert_eq!(stadium.splash(0.0, 0.0, 9, Touch::Fall), None);
+        // (another field is up)
+        assert_eq!(stadium.splash(0.0, 0.0, 5, Touch::Step), None);
         assert_eq!(Splashes::of("GrSt.dat"), Splashes::default());
     }
 

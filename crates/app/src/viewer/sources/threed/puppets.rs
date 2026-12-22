@@ -381,7 +381,7 @@ const ROLLING_PART: u8 = 3;
 const LONGEST_ROLL: usize = 3600;
 
 /// Jigglypuff's ball (or Kirby's) in her Rollout on frame index `i`, or Yoshi's egg.
-fn rolling(f: &Fighter, track: &PlayerTrack, i: usize) -> Option<rollout::Ball> {
+pub(super) fn rolling(f: &Fighter, track: &PlayerTrack, i: usize) -> Option<rollout::Ball> {
     let code = f.assets.code.as_str();
     let yoshi = code == "Ys";
     let part = |j: usize| {
