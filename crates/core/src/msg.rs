@@ -4,8 +4,8 @@
 //! Dolphin 6.x, take-over 7.x).
 
 use crate::settings::{ReplayDir, ReplayDirStatus, Settings};
-pub use crate::types::TakeOverRole;
 use crate::types::{Frame, LibraryEntry};
+pub use crate::types::{Reaction, TakeOverRole};
 use std::path::PathBuf;
 
 /// UI → services.
@@ -272,6 +272,8 @@ pub struct TakeOver {
     pub roles: [TakeOverRole; 4],
     /// Use this controller port (0-3) for [`TakeOverRole::You`] instead of the first plugged in.
     pub controller: Option<u8>,
+    /// For the players that react.
+    pub reaction: Reaction,
 }
 
 /// Where the view is, for putting Dolphin's window over it. In pixels.

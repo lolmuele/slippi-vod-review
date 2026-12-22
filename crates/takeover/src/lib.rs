@@ -9,6 +9,7 @@
 
 mod code;
 mod ppc;
+mod react;
 mod remote;
 mod service;
 mod setup;

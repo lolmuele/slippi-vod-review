@@ -1,12 +1,15 @@
 //! Take over a player of a replay, with the same service the app uses:
 //!
 //! `cargo run -p svr-takeover --example takeover -- <replay.slp> <frame> <port 1-4>
-//!  [--lead N] [--free PORT]... [--controller PORT] [--iso FILE] [--config DIR] [--record DIR]`
+//!  [--lead N] [--free PORT]... [--controller PORT] [--iso FILE] [--config DIR] [--record DIR]
+//!  [--reacts PORT]... [--di random|away|toward|none] [--tech random|always|never]
+//!  [--after nothing|escapes|fights] [--no-recovery]`
 //!
 //! Then `again` or `stop` on standard input.
 
 use std::path::PathBuf;
-use svr_core::msg::{TakeOver, TakeOverCommand, TakeOverEvent, TakeOverRole};
+use svr_core::msg::{Reaction, TakeOver, TakeOverCommand, TakeOverEvent, TakeOverRole};
+use svr_core::types::{After, Di, Tech};
 use svr_dolphin::DolphinConfig;
 use svr_takeover::{TakeOverConfig, run};
 
@@ -15,6 +18,8 @@ fn main() -> Result<(), String> {
     let mut plain = Vec::new();
     let mut lead_in = 60;
     let mut free = Vec::new();
+    let mut reacts = Vec::new();
+    let mut reaction = Reaction::default();
     let mut controller = None;
     let mut iso = std::env::var_os("SVR_MELEE_ISO").map(PathBuf::from);
     let home = std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".config"));
@@ -29,6 +34,33 @@ fn main() -> Result<(), String> {
         match a.as_str() {
             "--lead" => lead_in = value()?.parse().map_err(|_| "--lead takes a number")?,
             "--free" => free.push(port(value()?)?),
+            "--reacts" => reacts.push(port(value()?)?),
+            "--no-recovery" => reaction.recover = false,
+            "--di" => {
+                reaction.di = match value()?.as_str() {
+                    "random" => Di::Random,
+                    "away" => Di::Away,
+                    "toward" => Di::Toward,
+                    "none" => Di::None,
+                    other => return Err(format!("--di {other}?")),
+                }
+            }
+            "--tech" => {
+                reaction.tech = match value()?.as_str() {
+                    "random" => Tech::Random,
+                    "always" => Tech::Always,
+                    "never" => Tech::Never,
+                    other => return Err(format!("--tech {other}?")),
+                }
+            }
+            "--after" => {
+                reaction.after = match value()?.as_str() {
+                    "nothing" => After::Nothing,
+                    "escapes" => After::Escapes,
+                    "fights" => After::Fights,
+                    other => return Err(format!("--after {other}?")),
+                }
+            }
             "--controller" => controller = Some(port(value()?)? as u8),
             "--iso" => iso = Some(value()?.into()),
             "--config" => config_dir = Some(value()?.into()),
@@ -40,6 +72,9 @@ fn main() -> Result<(), String> {
     let mut roles = [TakeOverRole::Replay; 4];
     for p in free {
         roles[p] = TakeOverRole::Free;
+    }
+    for p in reacts {
+        roles[p] = TakeOverRole::Reacts;
     }
     roles[port(taken)?] = TakeOverRole::You;
     let launcher = config_dir
@@ -62,6 +97,7 @@ fn main() -> Result<(), String> {
             lead_in,
             roles,
             controller,
+            reaction,
         },
         dolphin: None,
         iso,

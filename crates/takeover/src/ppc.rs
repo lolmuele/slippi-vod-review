@@ -67,6 +67,41 @@ pub fn srwi(a: Reg, s: Reg, n: u32) -> u32 {
     21 << 26 | s << 21 | a << 16 | (32 - n) << 11 | n << 6 | 31 << 1
 }
 
+pub fn stw(s: Reg, offset: i32, a: Reg) -> u32 {
+    d_form(36, s, a, offset)
+}
+
+/// Load a float (into a float register).
+pub fn lfs(d: Reg, offset: i32, a: Reg) -> u32 {
+    d_form(48, d, a, offset)
+}
+
+/// The lower half of `a * b`.
+pub fn mullw(d: Reg, a: Reg, b: Reg) -> u32 {
+    x_form(d, a, b, 235)
+}
+
+/// `d` = where the last call returns to.
+pub fn mflr(d: Reg) -> u32 {
+    x_form(d, 8, 0, 339)
+}
+
+/// Call a function of the game. Uses r12.
+pub fn call(address: u32) -> [u32; 4] {
+    let [high, low] = li32(12, address);
+    [high, low, x_form(12, 9, 0, 467), 0x4e80_0421]
+}
+
+/// Compare floats.
+pub fn fcmpu(a: Reg, b: Reg) -> u32 {
+    63 << 26 | a << 16 | b << 11
+}
+
+/// Compare unsigned.
+pub fn cmplwi(a: Reg, value: i32) -> u32 {
+    d_form(10, 0, a, value)
+}
+
 /// Compare signed.
 pub fn cmpw(a: Reg, b: Reg) -> u32 {
     x_form(0, a, b, 0)
@@ -80,7 +115,10 @@ pub fn cmpwi(a: Reg, value: i32) -> u32 {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum When {
     Always,
+    /// Always, and remember where from (`mflr`).
+    Call,
     Less,
+    NotLess,
     Greater,
     NotGreater,
     Equal,
@@ -122,11 +160,13 @@ impl Asm {
                 return None;
             }
             let (bo, bi) = match when {
-                When::Always => {
-                    self.words[*at] = 18 << 26 | (bytes as u32 & 0x03ff_fffc);
+                When::Always | When::Call => {
+                    let link = u32::from(*when == When::Call);
+                    self.words[*at] = 18 << 26 | (bytes as u32 & 0x03ff_fffc) | link;
                     continue;
                 }
                 When::Less => (12, 0),
+                When::NotLess => (4, 0),
                 When::Greater => (12, 1),
                 When::NotGreater => (4, 1),
                 When::Equal => (12, 2),
