@@ -113,6 +113,8 @@ pub struct ItemState {
     pub spawn_id: u32,
     /// Frames it has left before it goes by itself.
     pub timer: f32,
+    /// How much it was hit for so far.
+    pub damage: u16,
     /// The spec's four misc bytes (Slippi ≥ 3.2): missile type, turnip face, charge shot launched,
     /// charge power.
     pub misc: Option<[u8; 4]>,
@@ -238,6 +240,7 @@ fn read_items(cols: &Columns, row: usize, prev: &[ItemState], out: &mut Vec<Item
             vel: it.velocity,
             spawn_id: it.spawn_id,
             timer: it.timer,
+            damage: it.damage,
             misc: it.misc,
         }
     }));

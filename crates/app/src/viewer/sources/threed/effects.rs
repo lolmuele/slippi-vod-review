@@ -44,7 +44,7 @@ use svr_render3d::script::{Event, Hitbox};
 use svr_render3d::shield::{self, GuardFrame};
 use svr_render3d::stage::StageFile;
 use svr_render3d::status::Status;
-use svr_render3d::trail::{self, Key, TRAIL_FRAMES};
+use svr_render3d::trail::{self, Key};
 use svr_render3d_gl::{Frame as GlFrame, StageRenderer, Style};
 
 /// How far back script effects are looked for: longer than any of them lasts.
@@ -776,7 +776,7 @@ pub(super) fn landing(
     // what it dealt, as worn down or charged up as it was
     let dealt = now.percent - before.percent;
     // (a move's code may have given its hitbox another damage than its script)
-    let hit_by = |dealt| touching(fighters, places, game, k, hit, &hurt, dealt);
+    let hit_by = |dealt| touching(fighters, places, game, Struck::Fighter(k), hit, &hurt, dealt);
     let (p, h, _) = hit_by(Some(dealt)).or_else(|| hit_by(None))?;
     let landed = Landed {
         element: h.element,
@@ -794,7 +794,14 @@ pub(super) fn landing(
 /// A capsule something can be hit on: its ends, radius and the joint it hangs from.
 pub(super) type Target = (Vec3, Vec3, f32, Mat4);
 
-/// Where on `hit` another fighter's or an item's hitbox touched one of fighter `k`'s `targets`,
+/// Who is hit: a fighter (its place in the list) or an item (its spawn id).
+#[derive(Clone, Copy)]
+enum Struck {
+    Fighter(usize),
+    Item(u32),
+}
+
+/// Where on `hit` another fighter's or an item's hitbox touched one of the `targets` of `struck`,
 /// which, and whether it was an item's: the first that touches, as in the game, else the nearest within [`NEAR_MISS`] (our poses can
 /// be a little off the game's). When it `dealt` damage, hitboxes that can't have dealt so much
 /// or so little are only taken when none that could is on.
@@ -802,7 +809,7 @@ fn touching(
     fighters: &[Fighter],
     places: &Places,
     game: &GameFrames,
-    k: usize,
+    struck: Struck,
     hit: Frame,
     targets: &[Target],
     dealt: Option<f32>,
@@ -816,10 +823,13 @@ fn touching(
             .at(usize::try_from(n - game.first).ok()?)?;
         shown(&models, j, s.character).then_some(*s)
     };
-    let victim = fighters.get(k)?;
+    let (victim, me) = match struck {
+        Struck::Fighter(k) => (Some(fighters.get(k)?), None),
+        Struck::Item(id) => (None, Some(id)),
+    };
     let mut best: Option<(f32, Vec3, Hitbox)> = None;
     for (j, o) in fighters.iter().enumerate() {
-        if j == k || o.track == victim.track {
+        if victim.is_some_and(|v| o.track == v.track) {
             continue;
         }
         let Some(s) = state(j, hit) else { continue };
@@ -875,8 +885,8 @@ fn touching(
             }
         }
     }
-    let port = game.players.get(victim.track).map(|t| t.port);
-    let by_item = item_effects::touching(places, game, port, hit, targets);
+    let port = victim.and_then(|v| game.players.get(v.track)).map(|t| t.port);
+    let by_item = item_effects::touching(places, game, port, me, hit, targets);
     if let Some((gap, p, h)) = by_item
         && best.is_none_or(|(g, _, _)| gap < g)
         && gap <= NEAR_MISS
@@ -901,7 +911,6 @@ fn hits(
     frame: Frame,
     out: &mut Shown,
 ) {
-    let Some(limits) = lib.sparks else { return };
     let models: Vec<(usize, u8)> = fighters.iter().map(|f| (f.track, f.character)).collect();
     for (k, f) in fighters.iter().enumerate() {
         let Some(track) = game.players.get(f.track) else {
@@ -952,54 +961,109 @@ fn hits(
                 eprintln!("hit: frame {hit} fighter {k} at {pos} {landed:?}");
             }
             let seed = (f.track as u64) << 48 ^ (hit as u64) << 8 ^ 0x4849;
-            let mut rng = Rng::new(seed);
-            let mut roll = |n: i32| (rng.unit() * n.max(1) as f32) as i32;
             let streaks = f.assets.attribute_int(SPARK_KIND).is_some_and(|v| v == 0);
-            let (spawns, size) = hits::effect(landed, limits, streaks, &mut roll);
-            let age = frame - hit;
-            for (i, sp) in spawns.iter().enumerate() {
-                let seed = seed ^ (i as u64) << 4;
-                let z = if sp.random_z {
-                    Rng::new(seed ^ 0x5a).unit() * TAU
-                } else {
-                    0.0
+            burst(lib, (pos, now.facing), landed, streaks, seed, frame - hit, out);
+        }
+    }
+}
+
+/// What a hit that `landed` at a place, on something facing some way, shows `age` frames later.
+fn burst(
+    lib: &EffectLibrary,
+    (pos, facing): (Vec3, f32),
+    landed: Landed,
+    streaks: bool,
+    seed: u64,
+    age: i32,
+    out: &mut Shown,
+) {
+    let Some(limits) = lib.sparks else { return };
+    let mut rng = Rng::new(seed);
+    let mut roll = |n: i32| (rng.unit() * n.max(1) as f32) as i32;
+    let (spawns, size) = hits::effect(landed, limits, streaks, &mut roll);
+    for (i, sp) in spawns.iter().enumerate() {
+        let seed = seed ^ (i as u64) << 4;
+        let z = if sp.random_z {
+            Rng::new(seed ^ 0x5a).unit() * TAU
+        } else {
+            0.0
+        };
+        let turn = Mat3::from_rotation_z(z) * Mat3::from_rotation_y(sp.facing.turn(facing));
+        match sp.thing {
+            Thing::Model { file, index } => {
+                let Some(key) = lib.key(file, index) else { continue };
+                let placed = |_: i32| {
+                    Some(
+                        Mat4::from_translation(pos)
+                            * Mat4::from_mat3(turn)
+                            * Mat4::from_scale(Vec3::splat(size)),
+                    )
                 };
-                let turn = Mat3::from_rotation_z(z) * Mat3::from_rotation_y(sp.facing.turn(now.facing));
-                match sp.thing {
-                    Thing::Model { file, index } => {
-                        let Some(key) = lib.key(file, index) else { continue };
-                        let placed = |_: i32| {
-                            Some(
-                                Mat4::from_translation(pos)
-                                    * Mat4::from_mat3(turn)
-                                    * Mat4::from_scale(Vec3::splat(size)),
-                            )
-                        };
-                        show_model(
-                            lib,
-                            key,
-                            &placed,
-                            Clock::running(age),
-                            0,
-                            Length::Animation(None),
-                            seed,
-                            out,
-                        );
-                    }
-                    Thing::Generator(id) => {
-                        let put = if sp.facing == Facing::None {
-                            Put::At(pos)
-                        } else {
-                            Put::Space(Space::at(pos).turned(turn))
-                        };
-                        let run = Run {
-                            flip: sp.facing.mirrors(now.facing),
-                            ..Run::of(id, put)
-                        };
-                        particles(lib, &run, seed, age, &mut out.particles);
-                    }
-                }
+                let clock = Clock::running(age);
+                show_model(lib, key, &placed, clock, 0, Length::Animation(None), seed, out);
             }
+            Thing::Generator(id) => {
+                let put = if sp.facing == Facing::None {
+                    Put::At(pos)
+                } else {
+                    Put::Space(Space::at(pos).turned(turn))
+                };
+                let run = Run {
+                    flip: sp.facing.mirrors(facing),
+                    ..Run::of(id, put)
+                };
+                particles(lib, &run, seed, age, &mut out.particles);
+            }
+        }
+    }
+}
+
+/// The effects of the hits on items (Shy Guys, bombs, ...) in the last [`HIT_SHOWS`] frames
+/// (`it_80270E30`): by the hit's element on a stage's own items, on others always a normal spark.
+fn item_hits(
+    lib: &EffectLibrary,
+    places: &Places,
+    fighters: &[Fighter],
+    game: &GameFrames,
+    frame: Frame,
+    out: &mut Shown,
+) {
+    for hit in (frame - HIT_SHOWS).max(game.first + 1)..=frame.min(game.last) {
+        for it in game.items(hit) {
+            let was = game.items(hit - 1).iter().find(|b| b.spawn_id == it.spawn_id);
+            let dealt = it.damage.saturating_sub(was.map_or(0, |b| b.damage));
+            if dealt == 0 {
+                continue;
+            }
+            let Some(m) = places.model(it.kind) else { continue };
+            // (as the hit found it)
+            let joints = places.joints(was.unwrap_or(it), hit - i32::from(was.is_some()));
+            let moved = was.map_or(Vec3::ZERO, |b| Vec3::new(it.x - b.x, it.y - b.y, 0.0));
+            let targets: Vec<Target> = m
+                .article
+                .hurtboxes
+                .iter()
+                .filter_map(|h| {
+                    let m = Mat4::from_translation(moved) * *joints.get(h.bone)?;
+                    Some((m.transform_point3(h.a), m.transform_point3(h.b), h.radius, m))
+                })
+                .collect();
+            let me = Struck::Item(it.spawn_id);
+            let by = |dealt| touching(fighters, places, game, me, hit, &targets, dealt);
+            let touched = by(Some(f32::from(dealt))).or_else(|| by(None));
+            let (pos, element) = match touched {
+                Some((p, h, _)) if it.kind >= svr_render3d::item::FIRST_OF_STAGES => (p, h.element),
+                Some((p, ..)) => (p, hits::element::NORMAL),
+                None => (Vec3::new(it.x, it.y, 0.0), hits::element::NORMAL),
+            };
+            let landed = Landed {
+                element,
+                damage: f32::from(dealt),
+                severity: 0,
+                knockback: 0.0,
+            };
+            let seed = u64::from(it.spawn_id) << 40 ^ (hit as u64) << 8 ^ 0x4954;
+            burst(lib, (pos, it.facing), landed, false, seed, frame - hit, out);
         }
     }
 }
@@ -1056,7 +1120,7 @@ fn clanks(
                 })
                 .collect();
             // the point is on this hitbox toward the other one: about between the two
-            let at = match touching(fighters, places, game, k, n, &targets, None) {
+            let at = match touching(fighters, places, game, Struck::Fighter(k), n, &targets, None) {
                 Some((p, ..)) => p,
                 None => match targets.first() {
                     Some(t) => t.0,
@@ -1165,7 +1229,7 @@ fn shields(
             };
             let radius = radius(before.shield);
             let ball = [(centre, centre, radius, Mat4::IDENTITY)];
-            let pos = match touching(fighters, places, game, k, n, &ball, None) {
+            let pos = match touching(fighters, places, game, Struck::Fighter(k), n, &ball, None) {
                 Some((p, ..)) => p,
                 None => {
                     let others = fighters
@@ -1656,9 +1720,9 @@ fn moves(lib: &EffectLibrary, fighters: &[Fighter], game: &GameFrames, frame: Fr
 /// How far back a sword trail's on and off are looked for (longer than any swing).
 const TRAIL_LOOKBACK: i32 = 60;
 
-/// The sword trails on `frame`: for each sword fighter, the sword's path over the last
-/// [`TRAIL_FRAMES`] frames on which its script had the trail on (the trail ends with the
-/// action, or when the script turns it off).
+/// The sword trails on `frame`: for each sword fighter, the sword's path over the last few
+/// frames on which its script had the trail on (the trail ends with the action, or when the
+/// script turns it off; see [`trail::kept`]).
 fn trails(fighters: &[Fighter], game: &GameFrames, frame: Frame, out: &mut Shown) {
     let models: Vec<(usize, u8)> = fighters.iter().map(|f| (f.track, f.character)).collect();
     for (k, f) in fighters.iter().enumerate() {
@@ -1666,8 +1730,8 @@ fn trails(fighters: &[Fighter], game: &GameFrames, frame: Frame, out: &mut Shown
             continue;
         };
         let at = |n: Frame| state_at(fighters, &models, track, game.first, k, n);
-        let first = frame - TRAIL_FRAMES as i32 + 1;
-        let events = script_events(at, |st| f.assets.script(st), first - TRAIL_LOOKBACK, frame);
+        let from = frame - 2 * TRAIL_LOOKBACK;
+        let events = script_events(at, |st| f.assets.script(st), from, frame);
         let ons: Vec<i32> = events
             .iter()
             .filter(|(_, e)| matches!(e, Event::SwordTrail { on: true, .. }))
@@ -1685,22 +1749,22 @@ fn trails(fighters: &[Fighter], game: &GameFrames, frame: Frame, out: &mut Shown
                     && !offs.iter().any(|&o| o > n && o <= g)
             })
         };
-        let mut keys = Vec::new();
-        let mut scale = 1.0;
-        for g in first..=frame {
-            if !on(g) {
-                keys.clear();
-                continue;
-            }
-            let Some(joints) = puppets::joints(f, track, game.first, g) else {
-                keys.clear();
-                continue;
-            };
-            if let Some((key, sc)) = joints.get(desc.bone).and_then(Key::of_joint) {
-                keys.push(key);
-                scale = sc;
-            }
+        if !on(frame) {
+            continue;
         }
+        let lag = |n: Frame| {
+            let s = usize::try_from(n - game.first).ok().and_then(|i| track.at(i));
+            s.is_some_and(|s| s.hitlag > 0.0)
+        };
+        let keys: Vec<(Key, f32)> = trail::kept(frame, on, |n| lag(n) && lag(n - 1), TRAIL_LOOKBACK)
+            .into_iter()
+            .filter_map(|g| {
+                let joints = puppets::joints(f, track, game.first, g)?;
+                Key::of_joint(joints.get(desc.bone)?)
+            })
+            .collect();
+        let scale = keys.last().map_or(1.0, |k| k.1);
+        let keys: Vec<Key> = keys.into_iter().map(|k| k.0).collect();
         out.trails
             .extend(trail::sprites(&trail::ribbon(&keys, &desc, scale)));
     }
@@ -1719,6 +1783,7 @@ pub fn pose(
     let mut shown = Shown::default();
     script_effects(lib, fighters, game, frame, colors, &mut shown);
     hits(lib, places, fighters, game, frame, &mut shown);
+    item_hits(lib, places, fighters, game, frame, &mut shown);
     clanks(lib, places, fighters, game, frame, &mut shown);
     shields(lib, places, fighters, game, frame, &mut shown);
     smoke(lib, fighters, game, frame, &mut shown);

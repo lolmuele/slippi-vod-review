@@ -15,6 +15,7 @@
 use crate::LoadError;
 use crate::anim::{Srt, rest_pose};
 use crate::animjoint::JointAnimation;
+use crate::effects::hits::Hurtbox;
 use crate::fighter::FighterData;
 use crate::gamecam::SubjectBox;
 use crate::hsd::aobj::{MatAnim, jtrack, load_mat_anim_joint};
@@ -151,6 +152,8 @@ pub struct Article {
     pub own: Vec<u32>,
     /// The joint the item is held by (`SBM_ItemModel` +8), 0 when out of range.
     pub held_by: usize,
+    /// Where it can be hit.
+    pub hurtboxes: Vec<Hurtbox>,
     /// How a hand holds it.
     pub in_hand: crate::wardrobe::InHand,
 }
@@ -258,7 +261,12 @@ impl Article {
                 .collect(),
             None => Vec::new(),
         };
+        let hurtboxes = match a.ptr(at + 0x08)? {
+            Some(list) => Hurtbox::read_list(a, list, false).unwrap_or_default(),
+            None => Vec::new(),
+        };
         Ok(Some(Article {
+            hurtboxes,
             tree,
             scale,
             turns,
@@ -287,6 +295,8 @@ pub struct StateEntries {
 /// The items' logic tables in Melee NTSC 1.02: load address, first item type, how many.
 const LOGIC_TABLES: [(u32, u16, u16); 2] = [(0x803F_14C4, 0, 0x2B), (0x803F_3100, 0x2B, 118)];
 const LOGIC_SIZE: u32 = 0x3C;
+/// The state tables of the stages' own items, by type: Yoshi's Story's Shy Guys.
+const STAGE_TABLES: [(u16, u32); 1] = [(0xd2, 0x803F_83F0)];
 /// More states than this in one table is another table read past the end.
 const MAX_STATES: u32 = 40;
 
@@ -300,21 +310,19 @@ impl StateEntries {
             return out;
         };
         let word = |va: u32| motion::read(dol, &secs, va, 4).and_then(|b| motion::be32(b, 0));
-        for (table, first, n) in LOGIC_TABLES {
-            for i in 0..n {
-                let Some(states) = word(table + u32::from(i) * LOGIC_SIZE).filter(|&p| p != 0) else {
-                    continue;
-                };
-                let entry = |k: u32| {
-                    let id = word(states.checked_add(k * STATE_SIZE)?)? as i32;
-                    (-1..MAX_LIST as i32)
-                        .contains(&id)
-                        .then(|| usize::try_from(id).ok())
-                };
-                let entries: Vec<_> = (0..MAX_STATES).map_while(entry).collect();
-                if !entries.is_empty() {
-                    out.by_kind.insert(first + i, entries);
-                }
+        let tables = LOGIC_TABLES.iter().flat_map(|&(table, first, n)| {
+            (0..n).filter_map(move |i| Some((first + i, word(table + u32::from(i) * LOGIC_SIZE)?)))
+        });
+        for (kind, states) in tables.chain(STAGE_TABLES).filter(|t| t.1 != 0) {
+            let entry = |k: u32| {
+                let id = word(states.checked_add(k * STATE_SIZE)?)? as i32;
+                (-1..MAX_LIST as i32)
+                    .contains(&id)
+                    .then(|| usize::try_from(id).ok())
+            };
+            let entries: Vec<_> = (0..MAX_STATES).map_while(entry).collect();
+            if !entries.is_empty() {
+                out.by_kind.insert(kind, entries);
             }
         }
         out
@@ -343,6 +351,8 @@ pub enum Source {
     /// Article `index` of what Kirby copies from the fighter with file code `code`
     /// (`PlKbCpFx.dat`).
     Copy { code: &'static str, index: usize },
+    /// Item type `kind` of the stage in `file` (its `itemdata`).
+    Stage { file: &'static str, kind: u16 },
 }
 
 impl Source {
@@ -352,9 +362,22 @@ impl Source {
             Source::Common(_) => COMMON_FILE.to_owned(),
             Source::Article { code, .. } => format!("Pl{code}.dat"),
             Source::Copy { code, .. } => format!("PlKbCp{code}.dat"),
+            Source::Stage { file, .. } => (*file).to_owned(),
+        }
+    }
+
+    /// Its place in the list its file gives ([`list_file`]).
+    fn index(&self) -> usize {
+        match *self {
+            Source::Common(i) => i,
+            Source::Article { index, .. } | Source::Copy { index, .. } => index,
+            Source::Stage { kind, .. } => usize::from(kind.saturating_sub(FIRST_OF_STAGES)),
         }
     }
 }
+
+/// The first of the stages' own item types (0xD2: the first in the replays' stages).
+pub const FIRST_OF_STAGES: u16 = 0xd0;
 
 /// The common items' file.
 pub const COMMON_FILE: &str = "ItCo.dat";
@@ -474,6 +497,11 @@ pub fn source(kind: u16) -> Option<Source> {
         0x9b => copy("Gw", 5),
         0x9c => copy("Gw", 6),
         0x9d => copy("Ys", 5),
+        // Yoshi's Story's Shy Guys
+        0xd2 => Some(Source::Stage {
+            file: "GrSt.dat",
+            kind,
+        }),
         _ => None,
     }
 }
@@ -684,6 +712,7 @@ fn ghosts(a: &Archive, kind: u16, at: u32) -> Vec<ItemModel> {
             script: Script::default(),
         };
         let article = Article {
+            hurtboxes: Vec::new(),
             tree,
             scale: 1.0,
             turns: false,
@@ -768,6 +797,26 @@ fn list_file(files: &mut GameFiles, s: &Source) -> std::result::Result<ListFile,
                 .collect();
             Ok(ListFile { archive, list })
         }
+        // a list of pairs: the type, its article
+        Source::Stage { .. } => {
+            let bytes = files.read(&name).map_err(|e| LoadError::read(&name, e))?;
+            let archive = Archive::parse(&bytes).map_err(damaged)?;
+            let root = archive
+                .public("itemdata")
+                .ok_or_else(|| damaged(HsdError::NotAnArchive("no itemdata".into())))?;
+            let mut list = Vec::new();
+            for pair in pointer_list(&archive, root).into_iter().map_while(|p| p) {
+                let kind = archive.u32(pair).map_err(damaged)?;
+                let at = kind.checked_sub(u32::from(FIRST_OF_STAGES));
+                if let Some(at) = at.filter(|&i| i < 0x40).map(|i| i as usize) {
+                    list.resize(list.len().max(at + 1), None);
+                    if let Some(slot) = list.get_mut(at) {
+                        *slot = archive.ptr(pair + 4).map_err(damaged)?;
+                    }
+                }
+            }
+            Ok(ListFile { archive, list })
+        }
         Source::Article { .. } => {
             let data = FighterData::load(files, &name)?;
             let list = data.article_list().map_err(damaged)?;
@@ -845,10 +894,7 @@ impl ItemLibrary {
                     continue;
                 }
             };
-            let index = match s {
-                Source::Common(i) | Source::Article { index: i, .. } | Source::Copy { index: i, .. } => i,
-            };
-            let article = file.list.get(index).copied().flatten();
+            let article = file.list.get(s.index()).copied().flatten();
             let model = article.and_then(|at| match Article::parse(&file.archive, at) {
                 Ok(Some(mut art)) => {
                     entries.arrange(kind, &mut art);

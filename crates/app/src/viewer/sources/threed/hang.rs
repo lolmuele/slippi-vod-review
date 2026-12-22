@@ -268,11 +268,14 @@ fn step<'a>(
             a.chains.toggle(&mut sway, a.script_joint(usize::from(part)));
         }
     }
-    let around = Around {
-        floor: floor(&a.code, s),
-        wind: &wind,
-    };
-    a.chains
-        .step(&mut sway, &a.model.tree, &body.joints, &world, around);
+    // (they stand still in hitlag, from the frame of the hit on)
+    if s.hitlag <= 0.0 {
+        let around = Around {
+            floor: floor(&a.code, s),
+            wind: &wind,
+        };
+        a.chains
+            .step(&mut sway, &a.model.tree, &body.joints, &world, around);
+    }
     Some(sway)
 }

@@ -6,10 +6,9 @@
 //! how far up the blade the ribbon starts and ends, the alpha at its head and tail, the inner and
 //! outer colours, the sword's joint and the blade's bottom and top along it. HSDLib places it at
 //! +0x78 for Marth (`SBM_ftDataMars`); for Roy (+0x78), Link and Young Link (+0x64) we found the
-//! same layout at those offsets in their own files. The ribbon is built as HSDLib's
-//! `AfterImageRenderer` builds it (keys from oldest to newest, steps of 5 degrees between keys
-//! that turn); how many frames it keeps and which way the blade points along its joint were
-//! matched by eye to the game in Dolphin.
+//! same layout at those offsets in their own files. The ribbon is what the game's
+//! `ftCo_800C2600` draws: over the last three frames the sword moved, in steps of five degrees
+//! where it turns.
 
 use crate::hsd::archive::Archive;
 use crate::particles::Sprite;
@@ -90,16 +89,49 @@ impl Key {
     }
 }
 
-/// How many frames of the sword's path the ribbon spans (by eye against Dolphin).
-pub const TRAIL_FRAMES: usize = 5;
+/// How many frames of the sword's path the ribbon spans.
+pub const TRAIL_FRAMES: usize = 3;
+
+/// The frames up to `frame` whose sword the ribbon goes through, oldest first: since the trail
+/// was last turned on (`on(n)`: whether it is, on frame `n`), but for those the fighter stands
+/// still on in hitlag (`held(n)`; not the hit's own).
+pub fn kept(frame: i32, on: impl Fn(i32) -> bool, held: impl Fn(i32) -> bool, back: i32) -> Vec<i32> {
+    let mut out: Vec<i32> = (frame - back..=frame)
+        .rev()
+        .take_while(|&n| on(n))
+        .filter(|&n| !held(n))
+        .take(TRAIL_FRAMES)
+        .collect();
+    out.reverse();
+    out
+}
 
 /// One edge pair of the ribbon: bottom and top point, colours with alpha.
 type Rung = (Vec3, Vec3, [u8; 4], [u8; 4]);
 
-/// The ribbon over `keys` (oldest first; `scale` is the model's), as HSDLib builds it.
+/// The share of its look at the blade each of the ribbon's `tips` still has, newest first: from
+/// 1 at the blade to 0 at the tail, by the way in between. The game measures the way to the
+/// third not from the second but from the step between the first two (`ftCo_800C2600`), so far
+/// from the stage's middle the ribbon stays bright up to the second.
+fn shares(tips: &[Vec3]) -> Vec<f32> {
+    let mut from = Vec3::ZERO;
+    let mut way = 0.0;
+    let mut ways = Vec::with_capacity(tips.len());
+    for (i, &tip) in tips.iter().enumerate() {
+        let step = tip - from;
+        if i > 0 {
+            way += step.length();
+        }
+        ways.push(way);
+        from = step;
+    }
+    let total = if way < 1e-5 { 1.0 } else { way };
+    ways.into_iter().map(|w| 1.0 - w / total).collect()
+}
+
+/// The ribbon over `keys` (oldest first; `scale` is the model's).
 pub fn ribbon(keys: &[Key], d: &TrailDesc, scale: f32) -> Vec<Rung> {
-    let n = keys.len();
-    if n < 2 {
+    if keys.len() < 2 {
         return Vec::new();
     }
     let (bottom, top) = (d.bottom * scale, d.top * scale);
@@ -107,14 +139,10 @@ pub fn ribbon(keys: &[Key], d: &TrailDesc, scale: f32) -> Vec<Rung> {
     let tail_bot = d.tail_bottom * (top - bottom) + bottom;
     let tail_top = d.tail_top * (top - bottom) + bottom;
     let (grow_bot, grow_top) = (bottom - tail_bot, top - tail_top);
-    // the share of the path still ahead of each key, from the blade tip's path length
+    let keys: Vec<Key> = keys.iter().rev().copied().collect();
     let tips: Vec<Vec3> = keys.iter().map(|k| k.pos + k.dir * top).collect();
-    let mut along = vec![0.0f32; n];
-    for i in (0..n - 1).rev() {
-        along[i] = along[i + 1] + tips[i].distance(tips[i + 1]);
-    }
-    let total = along[0].max(1e-6);
-    let range = f32::from(d.alpha_head.saturating_sub(d.alpha_tail));
+    let shares = shares(&tips);
+    let range = f32::from(d.alpha_head) - f32::from(d.alpha_tail);
     let rung = |pos: Vec3, dir: Vec3, share: f32| -> Rung {
         let a = (share * range + f32::from(d.alpha_tail)).clamp(0.0, 255.0) as u8;
         (
@@ -125,25 +153,23 @@ pub fn ribbon(keys: &[Key], d: &TrailDesc, scale: f32) -> Vec<Rung> {
         )
     };
     let mut out = Vec::new();
-    // newest to oldest, as HSDLib draws them
-    for i in (0..n).rev() {
-        let share = 1.0 - along[i] / total;
-        out.push(rung(keys[i].pos, keys[i].dir, share));
-        if i == 0 {
+    for (i, (k, &share)) in keys.iter().zip(&shares).enumerate() {
+        out.push(rung(k.pos, k.dir, share));
+        let (Some(next), Some(&next_share)) = (keys.get(i + 1), shares.get(i + 1)) else {
             break;
-        }
-        let (k, next) = (keys[i], keys[i - 1]);
-        let next_share = 1.0 - along[i - 1] / total;
+        };
         let angle = k.dir.angle_between(next.dir);
-        let steps = (angle / 5f32.to_radians()).floor() as usize;
         let axis = k.dir.cross(next.dir).normalize_or_zero();
-        if steps >= 2 && axis != Vec3::ZERO && angle.is_finite() {
-            for s in 1..steps {
-                let t = s as f32 / steps as f32;
-                let dir = glam::Quat::from_axis_angle(axis, angle * t) * k.dir;
-                let pos = k.pos.lerp(next.pos, t);
-                out.push(rung(pos, dir, share + (next_share - share) * t));
-            }
+        if axis == Vec3::ZERO || !angle.is_finite() {
+            continue;
+        }
+        // (at most half a turn: 36)
+        let steps = (angle / 5f32.to_radians()) as usize;
+        for s in 1..=steps {
+            let t = s as f32 / (steps + 1) as f32;
+            let dir = glam::Quat::from_axis_angle(axis, angle * t) * k.dir;
+            let pos = k.pos.lerp(next.pos, t);
+            out.push(rung(pos, dir, share + (next_share - share) * t));
         }
     }
     out
@@ -156,7 +182,8 @@ pub fn sprites(rungs: &[Rung]) -> Vec<Sprite> {
         .map(|w| {
             let ((b0, t0, ci0, co0), (b1, t1, ci1, co1)) = (w[0], w[1]);
             Sprite {
-                corners: [b0, t0, t1, b1],
+                // (split from top to bottom, as the game's strip is)
+                corners: [t0, t1, b1, b0],
                 uv: [[0.0, 0.0]; 4],
                 alpha: [1.0; 4],
                 prim: [255; 4],
@@ -169,7 +196,7 @@ pub fn sprites(rungs: &[Rung]) -> Vec<Sprite> {
                 nearest: false,
                 mirror: [false; 2],
                 order: Default::default(),
-                corner_prim: Some([ci0, co0, co1, ci1]),
+                corner_prim: Some([co0, co1, ci1, ci0]),
             }
         })
         .collect()
@@ -243,5 +270,26 @@ mod tests {
             assert!(TrailDesc::read(&a, 0, "Fx").is_none());
         }
         assert!(offset("Fx").is_none() && offset("Fe") == Some(0x78));
+    }
+
+    #[test]
+    fn the_ribbon_is_brighter_the_further_out_it_is() {
+        // straight on, a step of 3 each frame
+        let at = |x: f32| [Vec3::X * (x + 6.0), Vec3::X * (x + 3.0), Vec3::X * x];
+        assert_eq!(shares(&at(6.0)), [1.0, 0.75, 0.0]);
+        assert!(shares(&at(200.0))[1] > 0.98);
+        assert_eq!(shares(&[Vec3::ZERO; 3]), [1.0; 3]);
+    }
+
+    #[test]
+    fn the_ribbon_waits_in_hitlag() {
+        // on from 10, a hit on 13 with four frames of hitlag after it
+        let on = |n: i32| n >= 10;
+        let held = |n: i32| (14..=17).contains(&n);
+        assert_eq!(kept(9, on, held, 60), [0; 0]);
+        assert_eq!(kept(11, on, held, 60), [10, 11]);
+        assert_eq!(kept(13, on, held, 60), [11, 12, 13]);
+        assert_eq!(kept(16, on, held, 60), [11, 12, 13]);
+        assert_eq!(kept(18, on, held, 60), [12, 13, 18]);
     }
 }

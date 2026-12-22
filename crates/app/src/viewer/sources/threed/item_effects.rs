@@ -284,13 +284,14 @@ fn hurts_owner(kind: u16) -> bool {
     kind <= 0x2a || matches!(kind, 0x3a | 0x3b)
 }
 
-/// Where on `hit` an item's hitbox came nearest one of the `targets` of the fighter at `port`:
-/// how far it was off (0: it touched), the point on the target and the hitbox. The first that
+/// Where on `hit` an item's hitbox came nearest one of the `targets` of the fighter at `port`, or
+/// of the item with spawn id `me`: how far it was off (0: it touched), the point on the target and the hitbox. The first that
 /// touches wins, as in the game.
 pub fn touching(
     places: &Places,
     game: &GameFrames,
     port: Option<u8>,
+    me: Option<u32>,
     hit: Frame,
     targets: &[Target],
 ) -> Option<(f32, Vec3, Hitbox)> {
@@ -314,7 +315,8 @@ pub fn touching(
     });
     let changed = now.iter().filter(|n| n.state_age == 0).map(|n| (*n, *n));
     for (from, to) in moved.chain(changed) {
-        if from.owner.is_some() && from.owner == port && !hurts_owner(from.kind) {
+        let own = from.owner.is_some() && from.owner == port && !hurts_owner(from.kind);
+        if own || Some(from.spawn_id) == me {
             continue;
         }
         let Some(m) = places.model(from.kind) else {
@@ -368,6 +370,7 @@ mod tests {
             vel: [1.0, 0.0],
             spawn_id: 3,
             timer: 0.0,
+            damage: 0,
             misc: None,
         }
     }

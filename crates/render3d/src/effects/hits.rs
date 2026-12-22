@@ -81,9 +81,16 @@ impl Hurtbox {
     /// The hurtboxes in a fighter data file (`ftData` at `root`; +0x30 → a count and a list of
     /// 0x28-byte entries: joint, height, grabbable, two ends, radius). Empty when it has none.
     pub fn read_all(a: &Archive, root: u32) -> Result<Vec<Hurtbox>> {
-        let Some(table) = a.ptr(root + 0x30)? else {
-            return Ok(Vec::new());
-        };
+        match a.ptr(root + 0x30)? {
+            Some(table) => Hurtbox::read_list(a, table, true),
+            None => Ok(Vec::new()),
+        }
+    }
+
+    /// The list at `table`; a `fighter`'s says more of each than an item's (its height and
+    /// whether it can be grabbed).
+    pub fn read_list(a: &Archive, table: u32, fighter: bool) -> Result<Vec<Hurtbox>> {
+        let (size, more) = if fighter { (0x28, 8) } else { (0x20, 0) };
         let count = a.i32(table)?.clamp(0, 32) as u32;
         let Some(list) = a.ptr(table + 4)? else {
             return Ok(Vec::new());
@@ -91,12 +98,12 @@ impl Hurtbox {
         let v = |at: u32| -> Result<Vec3> { Ok(Vec3::new(a.f32(at)?, a.f32(at + 4)?, a.f32(at + 8)?)) };
         (0..count)
             .map(|i| {
-                let at = list + i * 0x28;
+                let at = list + i * size;
                 Ok(Hurtbox {
                     bone: a.u32(at)? as usize,
-                    a: v(at + 0x0c)?,
-                    b: v(at + 0x18)?,
-                    radius: a.f32(at + 0x24)?,
+                    a: v(at + more + 4)?,
+                    b: v(at + more + 0x10)?,
+                    radius: a.f32(at + more + 0x1c)?,
                 })
             })
             .collect()

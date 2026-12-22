@@ -10,6 +10,7 @@
 //! the numbers come from the user's own files (an article's own attributes, [`Tables`] from the
 //! executable).
 
+use crate::anim::track::TRA_Y;
 use crate::hsd::scene::JointTree;
 use crate::item::ItemModel;
 use crate::motion;
@@ -296,6 +297,95 @@ pub fn is_prop(kind: u16) -> bool {
     matches!(original(kind), 0x72..=0x7a | 0x7c)
 }
 
+/// Yoshi's Story's Shy Guys (`itheiho.c`).
+pub const SHY_GUY: u16 = 0xd2;
+
+/// How a Shy Guy looks: he faces left or right, turning over 20 frames, and his propeller goes
+/// round; sent flying he tumbles, and hurt he stops as he was; after that he hurries.
+fn shy_guy(m: &ItemModel, now: &Seen, back: &dyn Fn(u32) -> Option<Seen>, l: &mut Look) {
+    const TURN: u32 = 20;
+    let side = |f: f32| if f < 0.0 { PI } else { 0.0 };
+    let turned = (1..=TURN).find(|&n| back(n).is_some_and(|b| b.facing * now.facing < 0.0));
+    let turn = match turned {
+        Some(n) => side(-now.facing) + (n - 1) as f32 * PI / TURN as f32,
+        None => side(now.facing),
+    };
+    // his animation only bobs, and the code makes that his way: the joint itself stays
+    // (and he flies a little in front of the fighters)
+    l.changes = vec![
+        (0, Change::TurnTo(1, turn)),
+        (0, Change::MoveTo(2, 2.0)),
+        (1, Change::MoveTo(1, 0.0)),
+    ];
+    if now.state == 2 {
+        // (the hit holds him first: once he flies, his speed isn't the one it gave him)
+        let at = |n: u32| if n == 0 { Some(*now) } else { back(n) };
+        let given = at(now.age).map(|b| b.vel);
+        let flying = (0..now.age)
+            .take_while(|&n| at(n).map(|b| b.vel) != given)
+            .count() as u32;
+        l.changes.push((0, Change::Move(2, 1.5 * flying as f32)));
+        // (1, 9 or 17 degrees a frame, at random)
+        let roll = |n: u32| (n.wrapping_mul(0x9E37_79B9) >> 16) % 3;
+        let by: u32 = (1..=flying).map(|n| 8 * roll(n) + 1).sum();
+        let way = -now.facing.signum();
+        let s = m.article.spin;
+        l.changes
+            .push((s.joint, Change::Turn(s.axis, way * (by as f32).to_radians())));
+    }
+    // (hit, his pictures stay as they were)
+    let flew = |s: &Seen| matches!(s.state, 1 | 4);
+    let last = (0..LONGEST)
+        .map_while(|n| {
+            if n == 0 {
+                Some((0, *now))
+            } else {
+                Some((n, back(n)?))
+            }
+        })
+        .find(|(_, b)| flew(b));
+    let Some((ago, last)) = last else { return };
+    let entry = if last.state == 4 { 2 } else { 0 };
+    l.play = Play::Entry(entry);
+    let bob = m.article.entries.get(entry).and_then(|e| e.joints.as_ref());
+    let speeds = (0..=last.age).rev().map(|n| match n + ago {
+        0 => Some(now.vel[1]),
+        n => back(n).map(|b| b.vel[1]),
+    });
+    l.clock = bob.map_or(last.age as f32, |j| {
+        let track = j
+            .tree
+            .nodes
+            .get(1)
+            .and_then(|n| n.iter().find(|t| t.kind == TRA_Y));
+        let height = |f: f32| track.map_or(0.0, |t| t.sample(f));
+        bobbing(
+            speeds,
+            j.tree.frame_count,
+            if last.state == 4 { 2.0 } else { 1.0 },
+            &height,
+        )
+    });
+}
+
+/// Where a Shy Guy's animation is: `len` frames long, at `pace` after its first step. It starts
+/// over at its end, and when he bumps into the ground, which shows in his `speeds` (up, since the
+/// state began): each is the step the animation's `height` made.
+fn bobbing(
+    speeds: impl Iterator<Item = Option<f32>>,
+    len: f32,
+    pace: f32,
+    height: &dyn Fn(f32) -> f32,
+) -> f32 {
+    let mut at = 0.0;
+    for v in speeds.skip(1) {
+        let next = at + if at == 0.0 { 1.0 } else { pace };
+        let as_told = v.is_none_or(|v| (height(next) - height(at) - v).abs() < 0.1);
+        at = if next < len && as_told { next } else { 0.0 };
+    }
+    at
+}
+
 /// The type whose code an item of type `kind` runs: what Kirby copies runs its model's.
 pub fn original(kind: u16) -> u16 {
     const COPIES: [u16; 28] = [
@@ -533,6 +623,7 @@ pub fn look(m: &ItemModel, kind: u16, back: &dyn Fn(u32) -> Option<Seen>, around
                 }
             }
         }
+        SHY_GUY => shy_guy(m, &now, back, &mut l),
         // a turnip's face
         0x63 => {
             let face = now.misc.map_or(0, |b| b[1]);
@@ -937,5 +1028,60 @@ mod tests {
             }
         }
         assert_eq!(Tables::from_dol(&[]), Tables::default());
+    }
+
+    #[test]
+    fn a_shy_guys_animation_starts_over_at_its_end_and_at_the_ground() {
+        // up one a frame, four frames long
+        let at = |speeds: &[f32], pace| bobbing(speeds.iter().map(|&v| Some(v)), 4.0, pace, &|f| f);
+        assert_eq!(at(&[9.0], 1.0), 0.0);
+        assert_eq!(at(&[9.0, 1.0, 1.0, 1.0], 1.0), 3.0);
+        assert_eq!(at(&[9.0, 1.0, 1.0, 1.0, 1.0, 1.0], 1.0), 1.0);
+        // a frame's speed isn't the animation's: he bumped into something
+        assert_eq!(at(&[9.0, 1.0, 1.0, -7.0, 1.0], 1.0), 1.0);
+        // hurrying, from the second step
+        assert_eq!(at(&[9.0, 1.0, 2.0], 2.0), 3.0);
+    }
+
+    #[test]
+    fn a_shy_guy_turns_over_and_tumbles_once_the_hit_lets_go() {
+        let m = model(&[None, Some(0)], &[]);
+        let turn = |l: &Look| {
+            l.changes.iter().find_map(|c| match c {
+                (0, Change::TurnTo(1, v)) => Some(*v),
+                _ => None,
+            })
+        };
+        let near = |l: &Look| -> f32 {
+            let z = l.changes.iter().map(|c| match c {
+                (0, Change::Move(2, v) | Change::MoveTo(2, v)) => *v,
+                _ => 0.0,
+            });
+            z.sum()
+        };
+        // facing left since 10 frames, right before
+        let flying = |n: u32| {
+            (n <= 50).then(|| Seen {
+                state: 1,
+                age: 50 - n,
+                facing: if n < 10 { -1.0 } else { 1.0 },
+                ..Seen::default()
+            })
+        };
+        let l = look(&m, SHY_GUY, &flying, &Around::default());
+        assert!((turn(&l).unwrap() - 9.0 * PI / 20.0).abs() < 1e-5);
+        assert_eq!(near(&l), 2.0);
+        // hit 10 frames ago, held for 7 of them
+        let hit = |n: u32| {
+            (n <= 10).then(|| Seen {
+                state: 2,
+                age: 10 - n.min(10),
+                facing: 1.0,
+                vel: [1.0, if n >= 3 { 2.0 } else { 1.0 - n as f32 * 0.1 }],
+                ..Seen::default()
+            })
+        };
+        let l = look(&m, SHY_GUY, &hit, &Around::default());
+        assert_eq!(near(&l), 2.0 + 3.0 * 1.5);
     }
 }

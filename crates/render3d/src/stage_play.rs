@@ -7,7 +7,7 @@
 //! - Battlefield's change from one to another of three behind a grid tunnel at random moments
 //!   ([`Changes`]).
 //! - Whispy looks about, turns and blows (from the replay's events); the parts around him follow.
-//!   What flies past far behind him at random moments isn't known and stays hidden.
+//!   What flies past far behind him does so at random moments ([`Flier`]).
 //! - Everything else plays its first set from the start.
 
 use std::ops::Range;
@@ -15,6 +15,7 @@ use std::ops::Range;
 use crate::hsd::aobj::AObj;
 use crate::particles::Rng;
 use crate::stage::{Part, StageFile};
+use glam::Vec3;
 
 /// The joints an animation set is played on.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -82,6 +83,8 @@ pub struct Playing {
     pub tilt: [f32; 2],
     /// A joint its code turns about its own depth axis, and how far (Stadium's windmill).
     pub spin: Option<(usize, f32)>,
+    /// Its code put its root here (in its own space) and shows only this joint and those under it.
+    pub alone: Option<(Vec3, usize)>,
 }
 
 impl Playing {
@@ -93,6 +96,7 @@ impl Playing {
             tint: [0.0; 4],
             tilt: [0.0; 2],
             spin: None,
+            alone: None,
         }
     }
 
@@ -104,6 +108,7 @@ impl Playing {
             tint: [0.0; 4],
             tilt: [0.0; 2],
             spin: None,
+            alone: None,
         }
     }
 }
@@ -549,7 +554,7 @@ fn dream_land(file: &StageFile, part: usize, frame: i32, t: i32, blows: &[(u8, i
     let ends = SETS[2].map(|s| end_of(face, s));
     let doing = whispy(frame, t, blows, ends);
     match part {
-        // what flies past
+        // what flies past (see [`flier`])
         2 => Playing::hidden(),
         1 | 7 => {
             let (kind, start, side) = match doing {
@@ -582,6 +587,86 @@ fn dream_land(file: &StageFile, part: usize, frame: i32, t: i32, blows: &[(u8, i
             })
         }
         _ => Playing::runs(vec![Run::all(0, t as f32)]),
+    }
+}
+
+/// One of those that fly past far behind Whispy (`grOldPupupu_80210D10`): King Dedede, Kracko, ...
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Flier {
+    /// The frame it sets off on.
+    pub from: i32,
+    /// Where (in the stage's own space).
+    pub at: [f32; 3],
+    /// Which joint of the part it is.
+    pub joint: usize,
+    /// How far into its way it is at once (frames; those after the first of a group).
+    pub ahead: f32,
+}
+
+/// How many can be on their way at once: two groups of three (each group is at least three
+/// quarters of its way along before the next sets off).
+pub const FLIERS: usize = 6;
+
+/// Dream Land's fliers in a match until frame `last`, picked by `seed`: as often, from where and
+/// in groups as the game's, but not at its moments, which aren't in a replay (as with
+/// [`changes_for`]).
+pub fn fliers_for(file: &StageFile, seed: u32, last: i32) -> Vec<Flier> {
+    /// Its joint, whether it goes from left to right, and whether it can come in threes.
+    const KINDS: [(usize, bool, bool); 10] = [
+        (1, true, true),
+        (3, false, true),
+        (5, false, true),
+        (7, true, true),
+        (9, true, false),
+        (11, false, false),
+        (13, true, false),
+        (15, false, false),
+        (17, true, false),
+        (19, false, false),
+    ];
+    let a = &file.archive;
+    let word = |n: u32| {
+        let at = a.public("yakumono_param").filter(|_| file.name == "GrOp.dat")?;
+        a.u16(at + 2 * n).ok().map(|v| f32::from(v as i16))
+    };
+    let (Some(least), Some(most), Some(spread)) = (word(0), word(1), word(2)) else {
+        return Vec::new();
+    };
+    let (least, most) = (least.min(most).max(60.0), least.max(most).max(60.0));
+    let mut rng = Rng::new(u64::from(seed) ^ 0x4F50);
+    let mut out = Vec::new();
+    let mut at = crate::stage_scene::FIRST_FRAME;
+    loop {
+        at += (least + (most - least) * rng.unit()) as i32 + 2;
+        if at > last {
+            return out;
+        }
+        let kind = (rng.unit() * KINDS.len() as f32) as usize;
+        let (joint, right, threes) = KINDS[kind.min(KINDS.len() - 1)];
+        let n = if threes && rng.unit() < 0.2 { 3 } else { 1 };
+        // (from outside the picture, or further when the camera is far off, which we leave)
+        let way = if right { -1.0 } else { 1.0 };
+        let y = spread * (2.0 * rng.unit() - 1.0) + 20.0;
+        out.extend((0..n).map(|i| Flier {
+            from: at,
+            at: [way * (250.0 + 10.0 * (n - i) as f32), y, -150.0],
+            joint,
+            ahead: 40.0 * i as f32,
+        }));
+    }
+}
+
+/// What copy `n` (of [`FLIERS`]) of the part of what flies past does at `frame`.
+pub fn flier(file: &StageFile, n: usize, frame: i32, fliers: &[Flier]) -> Playing {
+    let way = end_of(file.parts.iter().find(|p| p.index == 2), 0) as f32;
+    let mine = fliers.iter().skip(n).step_by(FLIERS);
+    let now = mine.take_while(|f| f.from <= frame).last();
+    match now.map(|f| (f, (frame - f.from) as f32 + f.ahead)) {
+        Some((f, t)) if t < way => Playing {
+            alone: Some((f.at.into(), f.joint)),
+            ..Playing::runs(vec![Run::all(0, t)])
+        },
+        _ => Playing::hidden(),
     }
 }
 
@@ -718,6 +803,26 @@ mod tests {
             assert!((2400..3600).contains(&wait), "{made:?}");
         }
         assert!(changes_for(&fd, 7, 28800).is_empty());
+
+        let dl = StageFile::load(&mut files, "GrOp.dat").unwrap();
+        assert!(fliers_for(&fd, 7, 28800).is_empty());
+        let mut groups = [0; 4];
+        for seed in 0..40 {
+            let all = fliers_for(&dl, seed, 28800);
+            let mut starts: Vec<i32> = all.iter().map(|f| f.from).collect();
+            starts.dedup();
+            assert!((7..=9).contains(&starts.len()), "{all:?}");
+            for from in starts {
+                groups[all.iter().filter(|f| f.from == from).count()] += 1;
+            }
+            // none is dropped for want of a copy to draw it with
+            for frame in (0..28800).step_by(4800) {
+                let on = |f: &&Flier| f.from <= frame && ((frame - f.from) as f32 + f.ahead) < 3999.0;
+                let shown = (0..FLIERS).filter(|&n| flier(&dl, n, frame, &all).shown);
+                assert_eq!(shown.count(), all.iter().filter(on).count());
+            }
+        }
+        assert!(groups[0] == 0 && groups[2] == 0 && groups[1] > groups[3] && groups[3] > 0);
         // the new one comes up from black
         let tint = |p, frame| playing(&bf, p, frame, 0, &[], &changes).tint;
         assert_eq!(tint(4, 3401), [0.0, 0.0, 0.0, 1.0]);

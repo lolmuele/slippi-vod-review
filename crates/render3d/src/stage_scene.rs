@@ -30,7 +30,7 @@ use crate::model::{PreparedModel, Textures, WorldMesh};
 use crate::pose::{pose, srt_matrix};
 use crate::stadium::{Field, Fields, NORMAL, SCREEN_JOINTS, screen_joint};
 use crate::stage::{Part, STARS, StageFile};
-use crate::stage_play::{Playing, Reach, Run, last_background, playing};
+use crate::stage_play::{FLIERS, Flier, Playing, Reach, Run, flier, last_background, playing};
 use glam::{Mat4, Vec3};
 use std::collections::HashMap;
 use std::ops::Range;
@@ -52,6 +52,8 @@ pub struct StageEvents {
     pub whispy: Vec<(u8, i32)>,
     /// Battlefield's changes of background (see [`crate::stage_play::Changes`]).
     pub backgrounds: Vec<(i32, u8)>,
+    /// Dream Land's fliers (see [`crate::stage_play::fliers_for`]).
+    pub fliers: Vec<Flier>,
     /// Pokémon Stadium: the fields shown (see [`crate::stadium`]); `None` is the normal one.
     pub stadium: Option<Fields>,
     /// Pokémon Stadium: what the big screen shows.
@@ -162,6 +164,8 @@ struct PartScene {
     platforms: Vec<(usize, u8)>,
     /// The water jet under this platform (Fountain of Dreams' part 4, once per platform).
     jet: Option<u8>,
+    /// Which copy of what flies past it is (Dream Land's part 2).
+    flier: Option<usize>,
     /// Pokémon Stadium's big screen: one of its layers shows at a time.
     screen: bool,
 }
@@ -182,6 +186,9 @@ impl PartScene {
     /// What it does (it is part `index` of `file`) at replay frame `frame`.
     fn playing(&self, file: &StageFile, index: usize, frame: i32, events: &StageEvents) -> Playing {
         let t = (frame - self.born(events)).max(0);
+        if let Some(n) = self.flier {
+            return flier(file, n, frame, &events.fliers);
+        }
         let mut play = playing(file, index, frame, t, &events.whispy, &events.backgrounds);
         play.shown &= self.form.is_none() || self.field(events).is_some();
         play
@@ -196,7 +203,15 @@ impl PartScene {
         place: Mat4,
         stretch: Option<[f32; 2]>,
     ) -> (Vec<Srt>, Vec<bool>, Vec<Mat4>) {
-        let (mut srt, paths, hidden) = joint_values(p, play, covers, &self.by_offset);
+        let (mut srt, paths, mut hidden) = joint_values(p, play, covers, &self.by_offset);
+        if let Some((at, only)) = play.alone {
+            if let Some(root) = srt.first_mut() {
+                root.trans = at.to_array();
+            }
+            for (j, h) in hidden.iter_mut().enumerate() {
+                *h = !under(&p.tree, j, only);
+            }
+        }
         for &(j, platform) in &self.platforms {
             let height = events.platforms.iter().find(|e| e.0 == platform).map(|e| e.1);
             if let (Some(s), Some(h)) = (srt.get_mut(j), height) {
@@ -355,6 +370,7 @@ impl StageScene {
                         _ => platform_joints(&p.tree),
                     },
                     jet: None,
+                    flier: None,
                     screen: false,
                 };
                 if fountain && p.index == 4 {
@@ -364,6 +380,11 @@ impl StageScene {
                             ..part.clone()
                         });
                     }
+                } else if file.name == "GrOp.dat" && p.index == 2 {
+                    parts.extend((0..FLIERS).map(|n| PartScene {
+                        flier: Some(n),
+                        ..part.clone()
+                    }));
                 } else {
                     parts.push(part);
                 }

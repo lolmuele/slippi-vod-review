@@ -33,7 +33,7 @@ use svr_render3d::gamecam::{QuakeModel, StageCamera, projection_for, screen_ko_q
 use svr_render3d::iso::GameFiles;
 use svr_render3d::model::Pass;
 use svr_render3d::stage::{StageFile, stage_file};
-use svr_render3d::stage_play::changes_for;
+use svr_render3d::stage_play::{changes_for, fliers_for};
 use svr_render3d::stage_scene::{MIRROR_LAYER, StageEvents, StagePose, StageScene};
 use svr_render3d_gl::{Frame as GlFrame, StageRenderer, Style};
 
@@ -605,7 +605,8 @@ impl ThreeDSource {
     /// What the replay recorded about the stage at `frame`: Fountain of Dreams' platform heights
     /// (their heights at the start of a match until the first event), Dream Land's winds (replays
     /// from before Slippi 3.18 record neither) and Pokémon Stadium's transformations.
-    /// Battlefield's changes of background aren't recorded (see [`changes_for`]).
+    /// Battlefield's changes of background and what flies past in Dream Land aren't recorded (see
+    /// [`changes_for`], [`fliers_for`]).
     fn stage_events(&self, scene: &Scene, game: &GameFrames, frame: Frame) -> StageEvents {
         use super::twod::stages::{FOD_START_LEFT, FOD_START_RIGHT};
         let e = &game.stage_events;
@@ -624,6 +625,7 @@ impl ThreeDSource {
                     .filter(|w| w.direction != 0)
                     .map(|w| (w.direction, w.frame))
                     .collect(),
+                fliers: fliers_for(&scene.stage.file, game.last.unsigned_abs(), game.last),
                 ..StageEvents::default()
             },
             31 => StageEvents {
