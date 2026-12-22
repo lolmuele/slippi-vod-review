@@ -25,6 +25,20 @@ pub fn launcher_playback_user_dir(config_dir: &Path) -> PathBuf {
     }
 }
 
+/// The Launcher's user folder for netplay Dolphin, where the user set up their controllers.
+pub fn launcher_netplay_user_dir(config_dir: &Path) -> PathBuf {
+    if cfg!(target_os = "linux") {
+        config_dir.join("SlippiOnline")
+    } else if cfg!(target_os = "macos") {
+        config_dir
+            .join("com.project-slippi.dolphin")
+            .join("netplay")
+            .join("User")
+    } else {
+        config_dir.join("Slippi Launcher").join("netplay").join("User")
+    }
+}
+
 /// Whether a file name in the playback folder is the playback Dolphin on this platform.
 fn is_playback_executable(name: &str) -> bool {
     if cfg!(windows) {

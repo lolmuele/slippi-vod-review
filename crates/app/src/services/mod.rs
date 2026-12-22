@@ -79,6 +79,7 @@ impl Services {
         let (index_tx, index_rx) = unbounded();
         let index_sink = sink.clone();
         let dolphin_sink = sink.clone();
+        let takeover_sink = sink.clone();
         let index_config = svr_indexer::IndexerConfig {
             cache_path: config.index_cache_path,
             ..Default::default()
@@ -97,6 +98,19 @@ impl Services {
         let settings_thread = std::thread::Builder::new()
             .name("svc-settings".into())
             .spawn(move || settings::run(settings_store, settings_rx, sink, settings_index_tx))?;
+
+        let (takeover_tx, takeover_rx) = unbounded();
+        let takeover_config = svr_takeover::TakeOverConfig {
+            dolphin: config.dolphin.clone(),
+            record_to: None,
+        };
+        let takeover_thread = std::thread::Builder::new()
+            .name("svc-takeover".into())
+            .spawn(move || {
+                svr_takeover::run(takeover_config, takeover_rx, &|e| {
+                    takeover_sink.send(Event::TakeOver(e))
+                });
+            })?;
 
         let (dolphin_tx, dolphin_rx) = unbounded();
         let dolphin_config = config.dolphin;
@@ -122,6 +136,9 @@ impl Services {
                         Command::Dolphin(c) => {
                             let _ = dolphin_tx.send(c);
                         }
+                        Command::TakeOver(c) => {
+                            let _ = takeover_tx.send(c);
+                        }
                         Command::Shutdown => break,
                     }
                 }
@@ -131,7 +148,13 @@ impl Services {
         Ok(Self {
             commands: cmd_tx,
             events: evt_rx,
-            threads: vec![router, settings_thread, index_thread, dolphin_thread],
+            threads: vec![
+                router,
+                settings_thread,
+                index_thread,
+                takeover_thread,
+                dolphin_thread,
+            ],
         })
     }
 

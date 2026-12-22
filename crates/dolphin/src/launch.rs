@@ -22,6 +22,9 @@ pub struct LaunchSpec {
     pub iso: PathBuf,
     pub comm: PathBuf,
     pub dump: Option<DumpTarget>,
+    /// Print the frames shown (`--cout`) to a piped stdout, which must then be read. Dumps
+    /// always do.
+    pub cout: bool,
     /// Applied after the AppImage cleanup (6.2: `DISPLAY` of a virtual X server).
     pub env: Vec<EnvChange>,
 }
@@ -39,8 +42,10 @@ impl LaunchSpec {
         push(self.iso.as_os_str());
         push("-i".as_ref());
         push(self.comm.as_os_str());
-        if let Some(d) = &self.dump {
+        if self.cout || self.dump.is_some() {
             push("--cout".as_ref());
+        }
+        if let Some(d) = &self.dump {
             push("--output-directory".as_ref());
             push(d.output_dir.as_os_str());
             push("-o".as_ref());
@@ -51,14 +56,14 @@ impl LaunchSpec {
 
     /// Start Dolphin in its own process group (so 6.2 can stop it, AppImage wrapper and all,
     /// with one signal), with the environment cleaned of our own AppImage's variables.
-    /// stdout is piped only for dumps (`--cout`). Retried briefly while the executable is
+    /// stdout is piped only for dumps and [`LaunchSpec::cout`]. Retried briefly while the executable is
     /// "busy" (see [`retry_while_busy`]).
     pub fn spawn(&self) -> io::Result<Child> {
         let mut cmd = Command::new(&self.dolphin);
         cmd.args(self.args())
             .stdin(Stdio::null())
             .stderr(Stdio::null())
-            .stdout(if self.dump.is_some() {
+            .stdout(if self.cout || self.dump.is_some() {
                 Stdio::piped()
             } else {
                 Stdio::null()
@@ -133,6 +138,30 @@ pub fn interrupt(child: &Child) -> io::Result<()> {
     }
 }
 
+/// [`interrupt`] a Dolphin and wait up to `limit` for it to go; `false` if it had to be killed.
+pub fn stop(child: &mut Child, limit: std::time::Duration) -> bool {
+    if matches!(child.try_wait(), Ok(Some(_))) {
+        return true;
+    }
+    let _ = interrupt(child);
+    let start = std::time::Instant::now();
+    while start.elapsed() < limit {
+        if matches!(child.try_wait(), Ok(Some(_))) {
+            return true;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    // The whole group: killing only an AppImage's wrapper would leave Dolphin running.
+    #[cfg(unix)]
+    {
+        use rustix::process::{Pid, Signal, kill_process_group};
+        let _ = kill_process_group(Pid::from_child(child), Signal::KILL);
+    }
+    let _ = child.kill();
+    let _ = child.wait();
+    false
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum EnvChange {
     Remove(OsString),
@@ -198,6 +227,7 @@ mod tests {
             iso: "melee.iso".into(),
             comm: "comm.json".into(),
             dump: None,
+            cout: false,
             env: Vec::new(),
         }
     }
@@ -209,6 +239,8 @@ mod tests {
             s.args(),
             ["-u", "user", "-b", "-e", "melee.iso", "-i", "comm.json"].map(OsString::from)
         );
+        let watched = LaunchSpec { cout: true, ..spec() };
+        assert_eq!(watched.args()[7..], ["--cout"].map(OsString::from));
         let d = LaunchSpec {
             dump: Some(DumpTarget {
                 output_dir: "out".into(),

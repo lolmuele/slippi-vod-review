@@ -8,7 +8,7 @@ use super::display::VirtualDisplay;
 use super::ffmpeg::{self, Encode};
 use super::sync::{self, FrameLog};
 use crate::comm::CommFile;
-use crate::launch::{DumpTarget, EnvChange, LaunchSpec, interrupt};
+use crate::launch::{DumpTarget, EnvChange, LaunchSpec};
 use crate::userdir::{Profile, UserDir};
 use crossbeam_channel::{RecvTimeoutError, unbounded};
 use std::io::{BufRead, BufReader};
@@ -54,20 +54,7 @@ struct Running(Child);
 impl Running {
     /// Interrupt Dolphin and wait for it to finish its dump. `false` if it had to be killed.
     fn stop(&mut self) -> bool {
-        if matches!(self.0.try_wait(), Ok(Some(_))) {
-            return true;
-        }
-        let _ = interrupt(&self.0);
-        let start = Instant::now();
-        while start.elapsed() < STOP_LIMIT {
-            if matches!(self.0.try_wait(), Ok(Some(_))) {
-                return true;
-            }
-            std::thread::sleep(Duration::from_millis(50));
-        }
-        let _ = self.0.kill();
-        let _ = self.0.wait();
-        false
+        crate::launch::stop(&mut self.0, STOP_LIMIT)
     }
 }
 
@@ -152,6 +139,7 @@ fn render(
             output_dir: work.to_path_buf(),
             base_name: DUMP_NAME.into(),
         }),
+        cout: true,
         env,
     };
     let result = dump(&spec, last, cancel, report);
