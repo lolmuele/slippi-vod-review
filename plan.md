@@ -83,6 +83,7 @@ It is written so that independent agents can each pick up one step, finish it, a
 | 6.5 | HQ 3D render backend (melee-3d-viewer in a headless browser → video) | R2, 6.2 | todo |
 | 6.6 | Live 3D view (Rust port of melee-3d-viewer's renderer) | R2, 2.3 | done (first version; open work in 6.7) |
 | 6.7 | 3D view polish and missing pieces (follow-ups to 6.6) | 6.6 | done (parts 1–2 merged: replay reading, shield draw order, status tints, stage backgrounds; part 3: particles, hit sparks, dust, sword trails, Fox/Falco shine and Firebird, game-like follow camera; part 4: the game's camera ported from the decompilation; part 5: Pokémon Stadium's screen, stage and hit quakes, script effects and launch smoke from the decompilation; part 6: element hit effects and the special moves' own effects from the decompilation, Firefox's body turn; part 7: the game's colour animations, shields, shield hits and breaks, the KO blast's colours, Illusion/Phantasm afterimages and more fighters' move effects, all from the decompilation; part 8: every remaining effect, items, held items, props, poses, hair and capes, stages' own logic, lighting, Kirby's copies and the game's HUD, cross-checked with the decompilation; what is left is listed in the step) |
+| 6.8 | 3D view: the game's sound (owner's wish) | 6.7 | in progress |
 | 7.1 | Take-over (Gecko codes in our own playback Dolphin folder; what R3 called stage B) | R3, 6.1 | done |
 | 7.2 | Take-over UX in the viewer | 7.1, 2.3 | done |
 | 7.3 | Take-over stage B: patched playback Dolphin (optional) | 7.2 | not needed (7.1 does it without a fork) |
@@ -1067,6 +1068,20 @@ Goal: at frame N of a replay, hand control of port X to a real controller with t
         observation.
   - [x] Kirby's copy-ability hats. _Part 8, from the decompilation._
 - **Done when:** each item above is matched against the game in Dolphin or listed with the owner's decision.
+
+### 6.8 3D view: the game's sound
+- **Touches:** `crates/render3d/` (new `sound/`), `crates/app/src/viewer/sources/threed/`, the viewer tab's sound controls, the audio
+  output (new `crates/app/src/audio.rs`), `Cargo.toml`/CI/packaging for its library.
+- **Do** (the owner, 2026-12-20: "is it hard to add sounds to the 3d player? that'd be nice too", 2026-12-22: "sure, add sound"):
+  - [ ] Read the sounds and their scripts from the user's disc and mix them as the game does.
+  - [ ] What a match sounds like, worked out from the replay: the moves' own sounds, hits, shields, voices, jumps, landings, KOs,
+        items, the announcer.
+  - [ ] It follows the player: silent when paused, no burst of old sounds after a jump; the volume and mute already there for the
+        HQ video work for it.
+  - [ ] Works without a sound device, on Linux and Windows.
+- **Same rules as 6.7:** the decompilation may be used for the logic, no game data in the repo, never TM-CE's source.
+- **Music is left out** for now (it would be off by default).
+- **Done when:** a replay in the 3D view sounds like the same replay in Dolphin.
 
 ### 7.1 Take-over
 - **Touches:** `crates/takeover/`
