@@ -109,6 +109,12 @@ pub fn held(kind: u16, state: u8) -> Option<Held> {
     Some(Held { grip, scale })
 }
 
+/// Whether an item of type `kind`, held, is what the game calls the fighter's item (it goes when
+/// a script empties the hands and closes the hand around it), not a prop of a move of its own.
+pub fn is_item(kind: u16) -> bool {
+    matches!(kind, 0..=0x22 | 0x3a | 0x3b | 0x63 | 0x67)
+}
+
 /// Where the item `model` in state `state`, `age` frames into it, is placed so that the joint it
 /// is held by sits on `hand` (a fighter's joint in the world) and turns with it. `None` when a
 /// joint is flat.

@@ -319,7 +319,7 @@ fn script_effects(
             // dev aid for checking effects against the game: which ran, and where
             if std::env::var_os("SVR_FX_DEBUG").is_some() {
                 eprintln!(
-                    "fx: frame {frame} fighter {k} id {id:#x} bone {bone} started {f0} spawns {}",
+                    "fx: frame {frame} fighter {k} id {id:#x} bone {bone} at {offset:?} ± {range:?} started {f0} spawns {}",
                     spawns.len()
                 );
             }

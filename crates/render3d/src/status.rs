@@ -1,10 +1,10 @@
 //! What a fighter's recorded state looks like on top of its animation (plan step 6.6, fighter
-//! extras): the shield bubble, flashes and blinking, hitlag shake and the respawn platform.
+//! extras): the shield bubble, flashes and blinking and the respawn platform.
 //!
 //! Only state the replay records is used (Slippi's post-frame update: action state, shield
 //! health, the state bit flags, hurtbox collision state and hitlag frames; see the public
-//! Slippi replay spec). The shield shrinks by our own formula and the shake is a fixed
-//! back-and-forth. The match entry's white was fitted to the game by observation (playback
+//! Slippi replay spec). The shield shrinks by our own formula.
+//! The match entry's white was fitted to the game by observation (playback
 //! Dolphin frame dumps, plan step 6.7); every other flash and glow is one of the game's colour
 //! animations (`crate::colanim`).
 
@@ -113,16 +113,6 @@ impl Status {
             _ => [0.0; 4],
         }
     }
-
-    /// How far to shake the fighter sideways (world units): back and forth every frame while
-    /// frozen by a hit.
-    pub fn shake(&self) -> f32 {
-        if self.hit_frozen() {
-            if self.frame.rem_euclid(2) == 0 { 0.8 } else { -0.8 }
-        } else {
-            0.0
-        }
-    }
 }
 
 /// The port colours (P1 red, P2 blue, P3 yellow, P4 green), as the 2D view draws them.
@@ -181,10 +171,9 @@ mod tests {
     }
 
     #[test]
-    fn tints_and_shake() {
+    fn tints_and_hitlag() {
         let mut s = Status::default();
         assert_eq!(s.tint(), [0.0; 4]);
-        assert_eq!(s.shake(), 0.0);
         // invulnerable or intangible: the colour animations show it, not this
         for hurtbox in [1, 2] {
             s.hurtbox = hurtbox;
@@ -195,13 +184,10 @@ mod tests {
         s.flags = flags(1, 0x30);
         assert_eq!(s.tint(), [0.0; 4]);
         assert!(s.hit_frozen() && s.in_hitlag());
-        assert_eq!(s.shake(), 0.8);
         s.frame = 1;
-        assert_eq!(s.shake(), -0.8);
         // the attacker is in hitlag but isn't frozen by a hit
         s.flags = flags(1, 0x20);
         assert!(s.in_hitlag() && !s.hit_frozen());
-        assert_eq!(s.shake(), 0.0);
     }
 
     #[test]

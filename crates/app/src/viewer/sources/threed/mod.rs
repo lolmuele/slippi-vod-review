@@ -17,6 +17,7 @@ mod item_effects;
 mod items;
 mod puppets;
 mod shade;
+mod wear;
 
 use super::twod::frames::GameFrames;
 use crossbeam_channel::{Receiver, TryRecvError};
@@ -193,6 +194,7 @@ impl ThreeDSource {
         let cast = fighters::cast(game);
         let stage = game.stage;
         let kinds = items::kinds(game);
+        let frames = wear::Frames::of(game);
         let (tx, rx) = crossbeam_channel::bounded(1);
         let path = iso.clone();
         let spawned = std::thread::Builder::new()
@@ -200,6 +202,7 @@ impl ThreeDSource {
             .spawn(move || {
                 let scene = load(&path, stage, &cast).map(|mut s| {
                     s.items = items::load(&path, &kinds);
+                    wear::fit(&mut s.fighters, &s.items, &frames);
                     let codes: Vec<&str> = s.fighters.iter().map(|f| f.assets.code.as_str()).collect();
                     s.effects = effects::load(&path, &codes, &kinds, &s.items);
                     s
@@ -297,17 +300,19 @@ impl ThreeDSource {
 
         let i = usize::try_from(frame - game.first).unwrap_or(0);
         // the fighters' colour animations, for their looks and the effects they start
-        let colors = (self.shown != Some(frame) || self.effects_shown != Some(frame)).then(|| {
-            let table = scene.effects.colors.as_ref();
-            colors::run(
-                table,
-                &scene.fighters,
-                &scene.items,
-                game,
-                frame,
-                frame - effects::LOOKBACK,
-            )
-        });
+        let items_old = self.items_shown != Some((frame, self.show_items));
+        let colors =
+            (self.shown != Some(frame) || items_old || self.effects_shown != Some(frame)).then(|| {
+                let table = scene.effects.colors.as_ref();
+                colors::run(
+                    table,
+                    &scene.fighters,
+                    &scene.items,
+                    game,
+                    frame,
+                    frame - effects::LOOKBACK,
+                )
+            });
         let colors = colors.unwrap_or_default();
         if self.shown != Some(frame) {
             self.shown = Some(frame);
@@ -336,7 +341,7 @@ impl ThreeDSource {
         if self.items_shown != Some((frame, self.show_items)) {
             self.items_shown = Some((frame, self.show_items));
             let posed = if self.show_items {
-                items::pose(&scene.items, &scene.fighters, game, frame)
+                items::pose(&scene.items, &scene.fighters, game, frame, &colors)
             } else {
                 Vec::new()
             };

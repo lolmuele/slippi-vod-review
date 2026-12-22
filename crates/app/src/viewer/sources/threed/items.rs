@@ -6,8 +6,10 @@
 //! logged once, never an error: the rest of the view still draws.
 
 use super::super::twod::frames::{GameFrames, ItemState};
+use super::colors::Colors;
 use super::effects::Joints;
 use super::fighters::Fighter;
+use super::wear;
 use glam::{Mat4, Vec3};
 use std::collections::{BTreeSet, HashMap};
 use std::path::Path;
@@ -99,6 +101,16 @@ impl<'a> Places<'a> {
         self.lib.models.get(&kind)
     }
 
+    /// Which of the fighters holds `it` on `frame` (if any does).
+    fn holder(&self, it: &ItemState, frame: Frame) -> Option<usize> {
+        let (_, j) = self
+            .holders
+            .iter()
+            .find(|(port, j)| Some(*port) == it.owner && j.is_shown(&self.models, frame))?;
+        let me = (j.fighter.track, j.fighter.character);
+        self.models.iter().position(|m| *m == me)
+    }
+
     /// The hand `it` is in on `frame`, and how big it is there.
     fn hand(&self, it: &ItemState, frame: Frame) -> Option<(Mat4, f32)> {
         let h = held::held(it.kind, it.state)?;
@@ -131,6 +143,7 @@ pub fn pose(
     fighters: &[Fighter],
     game: &GameFrames,
     frame: Frame,
+    colors: &[Colors],
 ) -> Vec<(u16, Vec<WorldMesh>)> {
     let places = Places::new(lib, fighters, game);
     let mut out = Vec::new();
@@ -138,8 +151,25 @@ pub fn pose(
         let Some(m) = lib.models.get(&it.kind) else {
             continue;
         };
-        let posed = m.pose(it.state, it.state_age as f32, places.of(it, frame));
-        out.push((it.kind, posed.meshes));
+        let mut at = places.of(it, frame);
+        if held::held(it.kind, it.state).is_some()
+            && let Some(k) = places.holder(it, frame)
+        {
+            // it is hidden with its holder, or by the holder's script, and shakes with it
+            let worn = usize::try_from(frame - game.first)
+                .ok()
+                .and_then(|i| wear::on(&fighters[k], i));
+            if worn.is_some_and(|w| w.hidden || w.empty_handed && held::is_item(it.kind)) {
+                continue;
+            }
+            let [x, y] = colors.get(k).map_or([0.0; 2], |c| c.shake);
+            at = Mat4::from_translation(Vec3::new(x, y, 0.0)) * at;
+        }
+        // (an afterimage that stands still is hidden, all but its copy: `it_8029D798`)
+        if !(AFTERIMAGES.contains(&it.kind) && it.state == 2) {
+            let posed = m.pose(it.state, it.state_age as f32, at);
+            out.push((it.kind, posed.meshes));
+        }
         if let Some(back) = afterimage_copy(game, it, frame) {
             let posed = m.pose(it.state, it.state_age as f32, place(&back, m.article.turns));
             out.push((it.kind, posed.meshes));
@@ -153,7 +183,7 @@ const AFTERIMAGES: [u16; 2] = [0x38, 0x39];
 
 /// The afterimage's second copy (`itfoxillusion.c`): the fighter keeps its last positions;
 /// the item stands where the fighter was two frames before (and stops when its last state, 2,
-/// starts), the copy where it was four frames before, in every state. `None` for other items,
+/// starts, hidden), the copy where it was four frames before, in every state. `None` for other items,
 /// while the item is younger than two frames, or without its fighter.
 fn afterimage_copy(game: &GameFrames, it: &ItemState, frame: Frame) -> Option<ItemState> {
     if !AFTERIMAGES.contains(&it.kind) || (it.state < 2 && it.state_age < 2) {
@@ -334,7 +364,9 @@ mod tests {
         let g = game("broken-truncated.slp");
         let lib = load(Path::new(&iso), &kinds(&g));
         assert!(lib.models.contains_key(&0x37));
-        let posed: usize = (g.first..=g.last).map(|f| pose(&lib, &[], &g, f).len()).sum();
+        let posed: usize = (g.first..=g.last)
+            .map(|f| pose(&lib, &[], &g, f, &[]).len())
+            .sum();
         assert!(posed >= 52, "{posed}");
     }
 }

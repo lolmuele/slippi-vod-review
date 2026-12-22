@@ -7,6 +7,7 @@ use super::super::twod::frames::{GameFrames, Hurtbox, PlayerState, PlayerTrack};
 use super::colors::{self, Colors, Shine};
 use super::puppets;
 use super::shade::Caster;
+use super::wear;
 use eframe::glow;
 use glam::{Mat4, Vec3};
 use svr_core::Frame;
@@ -17,6 +18,7 @@ use svr_render3d::iso::GameFiles;
 use svr_render3d::model::{Pass, WorldMesh};
 use svr_render3d::shapes::{placed, platform, sphere};
 use svr_render3d::status::{self, Status, port_rgb};
+use svr_render3d::wardrobe::Worn;
 use svr_render3d_gl::{Frame as GlFrame, StageRenderer, Style};
 
 /// External character ids of Zelda and Sheik (each can become the other mid-game).
@@ -62,6 +64,8 @@ pub struct Fighter {
     pub track: usize,
     pub character: u8,
     pub assets: FighterAssets,
+    /// What it wears from which frame index on (see [`super::wear`]).
+    pub worn: Vec<(usize, Worn)>,
 }
 
 /// Load every model of `cast` (on the loader thread).
@@ -79,6 +83,7 @@ pub fn load(files: &mut GameFiles, cast: &Cast) -> Result<Vec<Fighter>, String> 
             character: c.character,
             assets: FighterAssets::load_costume_with(files, code, c.costume, motion.as_ref())
                 .map_err(|e| e.to_string())?,
+            worn: Vec::new(),
         });
     }
     Ok(out)
@@ -89,6 +94,8 @@ pub fn load(files: &mut GameFiles, cast: &Cast) -> Result<Vec<Fighter>, String> 
 pub struct Look {
     /// The posed meshes; `None` when not drawn (not in the game, or the other of Zelda/Sheik).
     pub body: Option<Vec<WorldMesh>>,
+    /// Whether each of them is shown.
+    pub visible: Vec<bool>,
     pub tint: [f32; 4],
     /// The colour animation's light, if any.
     pub shine: Option<Shine>,
@@ -211,6 +218,10 @@ pub fn pose(
                 return Look::default();
             }
             let a = &f.assets;
+            let worn = wear::on(f, i).cloned().unwrap_or_else(|| a.wardrobe.plain());
+            if worn.hidden {
+                return Look::default();
+            }
             let by = |j: usize| thrower(fighters, &models, game, j, k).map(|t| &t.assets);
             // (an action without an animation: hidden, or the pose the fighter had, `still`)
             let Some(puppet) = track.and_then(|t| puppets::puppet(f, t, game.first, i, &by)) else {
@@ -235,10 +246,11 @@ pub fn pose(
                 None => 0.0,
             };
             let turned = track.map_or(0.0, |t| puppets::turned(f, t, i));
-            let place = Mat4::from_translation(Vec3::new(s.x + st.shake(), s.y, depth))
-                * Mat4::from_rotation_y(turned);
+            let [dx, dy] = colors.get(k).map_or([0.0; 2], |c| c.shake);
+            let place =
+                Mat4::from_translation(Vec3::new(s.x + dx, s.y + dy, depth)) * Mat4::from_rotation_y(turned);
             let joints = a.placed(&puppet, place);
-            let posed = a.posed(joints, puppet.animation, puppet.matched);
+            let posed = a.posed(joints, puppet.animation, puppet.matched, &worn);
             let [r, g, b] = port_rgb(track.map_or(0, |t| t.port));
             let shield = st.shielding().then(|| {
                 let at = centre(posed.meshes.get(..posed.body).unwrap_or(&posed.meshes))
@@ -264,6 +276,7 @@ pub fn pose(
             let color = colors.get(k).map(|c| c.look).unwrap_or_default();
             Look {
                 body: Some(posed.meshes),
+                visible: posed.visible,
                 // the entry's white (fitted), else the colour animation over the team shade
                 tint: Some(st.tint())
                     .filter(|t| t[3] > 0.0)
@@ -330,6 +343,8 @@ impl FighterGpu {
             };
             if let (Some(r), Some(m)) = (self.bodies.get_mut(k), &look.body) {
                 r.update_vertices(gl, m);
+                r.update_materials(&m.iter().map(|m| m.material).collect::<Vec<_>>());
+                r.set_visible(&look.visible);
             }
             update(self.shields.get_mut(k), look.shield);
             update(self.platforms.get_mut(k), look.platform);

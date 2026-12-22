@@ -3,6 +3,7 @@
 
 use super::super::twod::frames::{PlayerState, PlayerTrack};
 use super::fighters::Fighter;
+use super::wear;
 use glam::{Mat4, Vec3};
 use std::f32::consts::{FRAC_PI_2, PI};
 use svr_core::Frame;
@@ -67,7 +68,11 @@ pub(super) fn puppet<'a>(
             thrower: by,
         })
     };
-    f.assets.puppet(i, &at)
+    let mut p = f.assets.puppet(i, &at)?;
+    if let Some(worn) = wear::on(f, i) {
+        f.assets.wardrobe.dress(&mut p.joints, worn);
+    }
+    Some(p)
 }
 
 /// Kirby's and Jigglypuff's jumps in the air (Kirby's with a hat after his own).

@@ -188,8 +188,11 @@ pub mod element {
     pub const SLASH: u8 = 3;
     pub const COIN: u8 = 4;
     pub const ICE: u8 = 5;
+    pub const NAP: u8 = 6;
+    pub const SLEEP: u8 = 7;
     pub const GROUND: u8 = 9;
     pub const CAPE: u8 = 10;
+    pub const DISABLE: u8 = 12;
     pub const DARK: u8 = 13;
 }
 

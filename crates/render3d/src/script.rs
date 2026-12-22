@@ -34,6 +34,9 @@ const ITEM_SIZES: [u32; 26] = [
 const MAX_COMMANDS: usize = 2048;
 /// How deep subroutines may nest.
 const MAX_DEPTH: usize = 8;
+/// Where a script's clock starts: the game counts it on by a frame as the action starts, so
+/// waits from there end a frame early (a wait until a set time doesn't).
+const START: f32 = -1.0;
 /// Script time past which nothing more is read (longer than any action).
 const MAX_TIME: f32 = 4096.0;
 
@@ -77,6 +80,25 @@ pub enum Event {
     /// One of the four values a fighter's own code reads (the game's `cmd_vars`, code 19): its
     /// index and the value set.
     Var { idx: u8, value: u32 },
+    /// A group of the model's meshes shows this option of them (code 31, -1: none; see
+    /// [`crate::wardrobe`] for this and the next ones).
+    Group { group: u8, option: i8 },
+    /// Every mesh group back to what it started with (code 32).
+    GroupsBack,
+    /// No mesh group shows any (code 33).
+    GroupsOff,
+    /// What the fighter holds is drawn or not (code 35).
+    HandShown { on: bool },
+    /// The fighter itself isn't drawn, or is again (code 37).
+    BodyHidden { hidden: bool },
+    /// A picture on the model (a face), and maybe another, set to a frame of their animation
+    /// (code 40).
+    Face { which: u8, also: Option<u8>, frame: u16 },
+    /// Some joints (eyelids, a hand) go to a pose of their own in some frames (code 41).
+    PartPose { slot: u8, pose: u8, blend: u16 },
+    /// A smash attack can be held from here (code 56): the most frames, and the colour animation
+    /// meanwhile.
+    Charge { frames: u16, color: u8 },
 }
 
 /// A hitbox as the script makes it (code 11, the game's `ftAction_8007121C`).
@@ -191,8 +213,9 @@ fn read(a: &Archive, at: u32, item: bool) -> Script {
         commands: 0,
         entered: Vec::new(),
         stack: Vec::new(),
+        now: START,
     };
-    let mut time = 0.0;
+    let mut time = START;
     run.go(at, &mut time, 0);
     s
 }
@@ -207,6 +230,9 @@ struct Run<'a, 's> {
     entered: Vec<(u32, f32)>,
     /// The subroutines being run (one can't call itself).
     stack: Vec<u32>,
+    /// The latest time reached: a wait until a time already past sets the clock back, but what
+    /// follows can't have run before what came first.
+    now: f32,
 }
 
 /// How running a script ended.
@@ -219,7 +245,7 @@ enum End {
 
 impl Run<'_, '_> {
     fn go(&mut self, start: u32, time: &mut f32, depth: usize) -> End {
-        self.entered.push((start, *time));
+        self.entered.push((start, self.now));
         let mut at = start;
         let mut loop_start: Option<(u32, u32)> = None;
         loop {
@@ -239,7 +265,7 @@ impl Run<'_, '_> {
             match code {
                 0 => return End::Stop,
                 1 => *time += low as f32,
-                2 => *time = (low as f32).max(*time),
+                2 => *time = low as f32,
                 3 => loop_start = Some((at + size, low)),
                 4 => {
                     if let Some((to, n)) = loop_start
@@ -257,7 +283,7 @@ impl Run<'_, '_> {
                     if code == 7 {
                         // a go-to into a script already run: the timeline repeats from there
                         if let Some(&(_, t)) = self.entered.iter().find(|(s, _)| *s == target) {
-                            self.script.repeat = Some((*time, t));
+                            self.script.repeat = Some((self.now, t));
                             return End::Stop;
                         }
                         return self.go(target, time, depth);
@@ -272,6 +298,9 @@ impl Run<'_, '_> {
                     }
                 }
                 6 => return End::Return,
+                // waits for the animation to start over, and the script with it: so does the
+                // action's age
+                8 => return End::Stop,
                 _ => {
                     let e = if self.item {
                         self.item_event(code, w, at)
@@ -279,10 +308,11 @@ impl Run<'_, '_> {
                         self.event(code, w, at)
                     };
                     if let Some(e) = e {
-                        self.script.events.push((*time, e));
+                        self.script.events.push((self.now, e));
                     }
                 }
             }
+            self.now = self.now.max(*time);
             at += size;
         }
     }
@@ -388,6 +418,35 @@ impl Run<'_, '_> {
             21 => Event::Flag { bit: 1 },
             22 => Event::Flag { bit: 2 },
             24 => Event::Flag { bit: 0 },
+            // the bit fields as the game's `set_dobj_flags`, `set_tex_anim`, `part_anim` and
+            // `smash_charge_0`, `_1`
+            31 => Event::Group {
+                group: ((w >> 19) & 0x7f) as u8,
+                // (19 bits with a sign)
+                option: i8::try_from((w << 13) as i32 >> 13).ok()?,
+            },
+            32 => Event::GroupsBack,
+            33 => Event::GroupsOff,
+            35 => Event::HandShown {
+                on: w & 0x03ff_ffff != 0,
+            },
+            37 => Event::BodyHidden {
+                hidden: w & 0x03ff_ffff != 0,
+            },
+            40 => Event::Face {
+                which: ((w >> 18) & 0x7f) as u8,
+                also: (w & (1 << 25) != 0).then_some(((w >> 11) & 0x7f) as u8),
+                frame: (w & 0x7ff) as u16,
+            },
+            41 => Event::PartPose {
+                slot: ((w >> 19) & 0x7f) as u8,
+                pose: ((w >> 12) & 0x7f) as u8,
+                blend: (w & 0xfff) as u16,
+            },
+            56 => Event::Charge {
+                frames: ((w >> 16) & 0x3ff) as u16,
+                color: a.u8(at + 4).ok()?,
+            },
             _ => return None,
         })
     }
@@ -438,7 +497,7 @@ mod tests {
         let a = Archive::parse(&b.build()).unwrap();
         let s = parse_item(&a, at);
         assert_eq!(s.events.len(), 3, "{s:?}");
-        let (0.0, Event::Hitbox(h)) = s.events[0] else {
+        let (START, Event::Hitbox(h)) = s.events[0] else {
             panic!("{:?}", s.events[0]);
         };
         assert_eq!((h.id, h.bone, h.damage, h.element), (1, 5, 12, 2));
@@ -453,7 +512,8 @@ mod tests {
     #[test]
     fn timers_and_effects() {
         let mut b = Builder::default();
-        // gfx 1023 at bone 0 at time 4; trail on at 6, off at 10; end
+        // gfx 1023 at bone 0 after waiting 4 (at 3: the clock starts a frame early); trail on at
+        // 6, off at 10; end
         let at = script(
             &mut b,
             &[
@@ -475,7 +535,7 @@ mod tests {
         let s = parse(&a, at);
         assert_eq!(s.events.len(), 3);
         let (t, e) = s.events[0];
-        assert_eq!(t, 4.0);
+        assert_eq!(t, 3.0);
         match e {
             Event::Gfx { id, bone, offset, .. } => {
                 assert_eq!((id, bone), (1023, 0));
@@ -505,9 +565,9 @@ mod tests {
         );
         assert_eq!(s.repeat, None);
         // what runs between script times
-        assert_eq!(s.between(None, 3.0), vec![]);
-        assert_eq!(s.between(None, 4.0).len(), 1);
-        assert_eq!(s.between(Some(4.0), 6.0).len(), 1);
+        assert_eq!(s.between(None, 2.0), vec![]);
+        assert_eq!(s.between(None, 3.0).len(), 1);
+        assert_eq!(s.between(Some(3.0), 6.0).len(), 1);
         assert_eq!(s.between(Some(6.0), 20.0).len(), 1);
     }
 
@@ -583,13 +643,83 @@ mod tests {
         let a = Archive::parse(&b.build()).unwrap();
         let s = parse(&a, main);
         let times: Vec<f32> = s.events.iter().map(|e| e.0).collect();
-        assert_eq!(times, vec![5.0, 10.0]);
-        assert_eq!(s.repeat, Some((13.0, 0.0)));
-        // the second time round: 13 + 5 = 18 maps to 5
-        assert_eq!(s.between(Some(17.0), 18.0).len(), 1);
-        assert_eq!(s.between(Some(11.0), 17.0).len(), 0);
-        // across the loop's end: 12 .. 19 holds 5 (as 18)
-        assert_eq!(s.between(Some(12.0), 19.0).len(), 1);
+        assert_eq!(times, vec![4.0, 9.0]);
+        assert_eq!(s.repeat, Some((12.0, -1.0)));
+        // the second time round: 13 + 4 = 17 maps to 4
+        assert_eq!(s.between(Some(16.0), 17.0).len(), 1);
+        assert_eq!(s.between(Some(10.0), 16.0).len(), 0);
+        // across the loop's end: 11 .. 18 holds 4 (as 17)
+        assert_eq!(s.between(Some(11.0), 18.0).len(), 1);
+    }
+
+    #[test]
+    fn a_script_that_waits_for_its_animation_repeats_by_itself() {
+        let mut b = Builder::default();
+        // footstep after 5; wait for the animation; from the start
+        let main = b.alloc(4 * 8);
+        for (i, w) in [cmd(2, 5), cmd(54, 7), 0, 0, cmd(8, 0), cmd(7, 0), 0]
+            .iter()
+            .enumerate()
+        {
+            b.put_u32(main + i as u32 * 4, *w);
+        }
+        b.put_ptr(main + 24, main);
+        b.public("x", main);
+        let a = Archive::parse(&b.build()).unwrap();
+        let s = parse(&a, main);
+        assert_eq!((s.events.len(), s.repeat), (1, None));
+        // (the age starts over with the animation)
+        assert_eq!(s.between(Some(30.0), 6.0).len(), 1);
+        assert_eq!(s.between(Some(6.0), 30.0).len(), 0);
+    }
+
+    #[test]
+    fn parts_faces_and_hands() {
+        let mut b = Builder::default();
+        let at = script(
+            &mut b,
+            &[
+                cmd(31, 3 << 19 | 2),
+                cmd(31, 1 << 19 | 0x7ffff), // none of them
+                cmd(32, 0),
+                cmd(33, 0),
+                cmd(35, 1),
+                cmd(37, 1),
+                cmd(40, 1 << 25 | 4 << 18 | 5 << 11 | 7),
+                cmd(41, 1 << 19 | 3 << 12 | 8),
+                cmd(56, 60 << 16 | 100),
+                0x7b << 24,
+                0,
+            ],
+        );
+        b.public("x", at);
+        let a = Archive::parse(&b.build()).unwrap();
+        let events: Vec<Event> = parse(&a, at).events.iter().map(|e| e.1).collect();
+        assert_eq!(
+            events,
+            [
+                Event::Group { group: 3, option: 2 },
+                Event::Group { group: 1, option: -1 },
+                Event::GroupsBack,
+                Event::GroupsOff,
+                Event::HandShown { on: true },
+                Event::BodyHidden { hidden: true },
+                Event::Face {
+                    which: 4,
+                    also: Some(5),
+                    frame: 7
+                },
+                Event::PartPose {
+                    slot: 1,
+                    pose: 3,
+                    blend: 8
+                },
+                Event::Charge {
+                    frames: 60,
+                    color: 0x7b
+                },
+            ]
+        );
     }
 
     #[test]

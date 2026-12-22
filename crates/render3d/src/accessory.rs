@@ -12,13 +12,12 @@
 
 use crate::anim::{Srt, rest_pose};
 use crate::costume::costume_code;
-use crate::fighter::{FighterData, FighterModel, Visibility};
+use crate::fighter::{FighterData, FighterModel};
 use crate::hsd::archive::Result;
 use crate::hsd::scene::{JointTree, load_joint};
 use crate::model::{PreparedModel, Textures, WorldMesh};
 use crate::pose::pose;
 use glam::Mat4;
-use std::collections::HashSet;
 
 /// Jigglypuff's file code.
 const JIGGLYPUFF: &str = "Pr";
@@ -66,7 +65,7 @@ impl Accessory {
         let tree = load_joint(a, root)?;
         let hidden = data
             .accessory_visibility(usize::from(costume))?
-            .map(|v| low_detail(&v))
+            .map(|v| v.never_shown())
             .unwrap_or_default();
         let prepared = PreparedModel::new(a, &tree, textures, &|d| !hidden.contains(&d))?;
         let mut srt = rest_pose(&tree);
@@ -90,31 +89,15 @@ impl Accessory {
     }
 }
 
-/// The meshes only the low-detail and metal models show. An accessory shows every option of its
-/// high-detail groups: it has no parts that moves swap.
-fn low_detail(v: &Visibility) -> HashSet<usize> {
-    let set = |groups: &[Vec<Vec<u8>>]| -> HashSet<usize> {
-        groups
-            .iter()
-            .flatten()
-            .flatten()
-            .map(|&d| usize::from(d))
-            .collect()
-    };
-    let high = set(&v.high);
-    (&set(&v.low) | &set(&v.metal))
-        .difference(&high)
-        .copied()
-        .collect()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::fighter::FighterAssets;
+    use crate::fighter::Visibility;
     use crate::iso::GameFiles;
     use crate::model::tflag;
     use glam::Vec3;
+    use std::collections::HashSet;
 
     #[test]
     fn only_coloured_jigglypuffs_have_one() {
@@ -133,7 +116,7 @@ mod tests {
             low: vec![vec![vec![2, 3]]],
             metal: vec![vec![vec![4]]],
         };
-        assert_eq!(low_detail(&v), HashSet::from([3, 4]));
+        assert_eq!(v.never_shown(), HashSet::from([3, 4]));
     }
 
     /// Jigglypuff's costumes from `SVR_MELEE_ISO`; skipped (passes) without it.

@@ -83,6 +83,11 @@ impl PlayerTrack {
         self.states.get(i).filter(|s| s.present)
     }
 
+    /// How many frames it has (present or not).
+    pub fn len(&self) -> usize {
+        self.states.len()
+    }
+
     /// The first frame this character is in the game (its starting character, port colour).
     pub fn first_state(&self) -> Option<&PlayerState> {
         self.states.iter().find(|s| s.present)

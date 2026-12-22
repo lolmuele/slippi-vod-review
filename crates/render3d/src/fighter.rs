@@ -112,6 +112,20 @@ impl Visibility {
         self.hidden_from(&[])
     }
 
+    /// The DObjs no option of a high-detail group shows: the low-detail and metal models'.
+    pub fn never_shown(&self) -> HashSet<usize> {
+        let set = |groups: &[Vec<Vec<u8>>]| -> HashSet<usize> {
+            groups
+                .iter()
+                .flatten()
+                .flatten()
+                .map(|&d| usize::from(d))
+                .collect()
+        };
+        let other = &set(&self.low) | &set(&self.metal);
+        other.difference(&set(&self.high)).copied().collect()
+    }
+
     /// The DObjs hidden when high-detail group `g` shows option `start[g]` (none when `-1`; the
     /// first when `start` doesn't say): a fighter's starting parts, see [`starting_parts`].
     pub fn hidden_from(&self, start: &[i8]) -> HashSet<usize> {
@@ -489,6 +503,8 @@ pub struct FighterAssets {
     pub shield_raise: f32,
     /// How the common data says bodies are posed.
     pub posing: crate::puppet::Posing,
+    /// What its model shows, and what scripts change of it.
+    pub wardrobe: crate::wardrobe::Wardrobe,
 }
 
 /// The size of the common attribute block (the game's `ftCo_DatAttrs`).
@@ -516,6 +532,8 @@ pub struct Posed {
     pub meshes: Vec<WorldMesh>,
     /// How many of `meshes` are the body's.
     pub body: usize,
+    /// Whether each of `meshes` is shown ([`crate::wardrobe`]).
+    pub visible: Vec<bool>,
     /// The animation used and the frame of it, `None` for the bind pose.
     pub animation: Option<(String, f32)>,
     /// False when the action state had no animation and a fallback was used.
@@ -574,9 +592,9 @@ impl FighterAssets {
             Some(v) => Some(v),
             None => data.visibility(0).map_err(damaged(&data_name))?,
         };
-        let mut hidden = visibility
-            .map(|v| v.hidden_from(starting_parts(code, costume)))
-            .unwrap_or_default();
+        let visibility = visibility.unwrap_or_default();
+        // (what any option shows is kept: the wardrobe picks among it)
+        let mut hidden = visibility.never_shown();
         if code == GAME_WATCH {
             hidden.extend(data.outline_meshes().map_err(damaged(&data_name))?);
         }
@@ -670,6 +688,16 @@ impl FighterAssets {
                 m.material.diffuse = colour;
             }
         }
+        let wardrobe = crate::wardrobe::Wardrobe::read(
+            &data.archive,
+            data.root(),
+            &model,
+            costume,
+            visibility,
+            starting_parts(code, costume),
+            throws.parts.as_ref(),
+            &mut textures,
+        );
         // (another count of joints than the model's: not this fighter's pose)
         let shield_pose = shield_pose.filter(|p| p.len() == model.tree.joints.len());
         blends.truncate(tables.iter().map(|t| t.entries.len()).max().unwrap_or(0));
@@ -704,6 +732,7 @@ impl FighterAssets {
             shield_pose,
             shield_raise: 0.0,
             posing,
+            wardrobe,
         };
         assets.shield_raise = assets.raise_frames();
         Ok(assets)
@@ -798,19 +827,32 @@ impl FighterAssets {
         turn: Option<(usize, f32)>,
     ) -> Posed {
         let (joints, animation, matched) = self.pose_joints_turned(state, frame, airborne, place, turn);
-        self.posed(joints, animation, matched)
+        self.posed(joints, animation, matched, &self.wardrobe.plain())
     }
 
-    /// The fighter's meshes (its accessory's too) with its joints at `joints`.
-    pub fn posed(&self, joints: Vec<Mat4>, animation: Option<(String, f32)>, matched: bool) -> Posed {
+    /// The fighter's meshes (its accessory's too) with its joints at `joints`, showing what it
+    /// has `worn`.
+    pub fn posed(
+        &self,
+        joints: Vec<Mat4>,
+        animation: Option<(String, f32)>,
+        matched: bool,
+        worn: &crate::wardrobe::Worn,
+    ) -> Posed {
         let mut meshes = self.prepared.pose(&self.model.tree, &joints);
         let body = meshes.len();
+        for m in &mut meshes {
+            m.material = self.wardrobe.material(m.dobj, m.material, worn);
+        }
+        let mut visible = self.wardrobe.shown(&self.prepared, worn);
         if let Some(a) = &self.accessory {
             meshes.extend(a.pose(&joints));
         }
+        visible.resize(meshes.len(), true);
         Posed {
             meshes,
             body,
+            visible,
             animation,
             matched,
             joints,

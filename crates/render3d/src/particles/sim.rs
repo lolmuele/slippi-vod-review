@@ -369,6 +369,11 @@ pub struct System<'a> {
     late: bool,
     /// Particles made so far.
     made: u32,
+    /// The generators in the order they run (indices into [`System::generators`]): the game puts
+    /// a new one right after the one running, so what one particle starts runs last to first.
+    run: Vec<usize>,
+    /// The place in `run` of the one running.
+    running: Option<usize>,
 }
 
 impl<'a> System<'a> {
@@ -382,6 +387,8 @@ impl<'a> System<'a> {
             depth: 0,
             late: false,
             made: 0,
+            run: Vec::new(),
+            running: None,
         }
     }
 
@@ -463,7 +470,11 @@ impl<'a> System<'a> {
         let d = self.bank.generator(id)?;
         let g = Generator::new(d, index, position, orient, &mut self.rng);
         self.generators.push(g);
-        Some(self.generators.len() - 1)
+        let gi = self.generators.len() - 1;
+        // (after the first one when none is running: `hsd_8039D9C8`)
+        let after = self.running.unwrap_or(0) + 1;
+        self.run.insert(after.min(self.run.len()), gi);
+        Some(gi)
     }
 
     /// Whether nothing is left alive.
@@ -489,14 +500,16 @@ impl<'a> System<'a> {
             self.process(i);
         }
         // (those started by a new particle run this frame too: the game's list has them next)
-        let mut gi = 0;
-        while gi < self.generators.len() {
+        let mut at = 0;
+        while let Some(&gi) = self.run.get(at) {
+            self.running = Some(at);
             if let Some(m) = joint.filter(|m| m.is_finite()) {
                 self.follow_joint(gi, m);
             }
             self.update_generator(gi);
-            gi += 1;
+            at += 1;
         }
+        self.running = None;
         self.particles.retain(|p| p.life > 0);
     }
 
@@ -1626,6 +1639,27 @@ mod tests {
         // of one frame's, the last one made
         let made: Vec<u32> = shown.iter().map(|p| p.serial[1]).collect();
         assert_eq!(made, [4, 3, 2, 1]);
+    }
+
+    #[test]
+    fn what_a_particle_starts_runs_last_to_first() {
+        // a particle that starts generators 1 then 2: 2's particle is made first, so it is
+        // drawn over 1's
+        let mut b = bank(GeneratorDesc {
+            gen_life: 1,
+            ..desc(shape::DISC, -1.0, &[0xa5, 0, 1, 0xa5, 0, 2, 0xff])
+        });
+        for tex_group in [1, 2] {
+            b.generators.push(Some(GeneratorDesc {
+                tex_group,
+                ..desc(shape::DISC, -1.0, &[0x14, 0xff])
+            }));
+        }
+        let mut s = System::new(&b, 1);
+        s.spawn(0, Put::At(Vec3::ZERO)).expect("spawns");
+        s.step(None);
+        let drawn: Vec<i16> = s.shown().iter().map(|p| p.tex_group).filter(|g| *g > 0).collect();
+        assert_eq!(drawn, [1, 2]);
     }
 
     #[test]

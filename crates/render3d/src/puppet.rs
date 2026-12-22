@@ -341,8 +341,13 @@ impl FighterAssets {
             return false;
         }
         // younger than it was: its animation looped, or the action started again
-        let own = self.actions.animation(&self.anims, m.state);
-        !own.is_some_and(|(a, flags)| flags & LOOPS != 0 && p.age + 3.0 >= a.tree.frame_count)
+        !self.looped(m.state, p.age)
+    }
+
+    /// Whether action `state`'s animation, `age` frames in, was about to start over by itself.
+    pub fn looped(&self, state: u16, age: f32) -> bool {
+        let own = self.actions.animation(&self.anims, state);
+        own.is_some_and(|(a, flags)| flags & LOOPS != 0 && age + 3.0 >= a.tree.frame_count)
     }
 
     /// How fast the animation goes on frame `j` (frames a frame).

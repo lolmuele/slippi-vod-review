@@ -62,6 +62,8 @@ pub mod id {
     pub const DARK: u8 = 35;
     /// A powershield's flash (`ftColl_80076CBC`).
     pub const POWERSHIELD: u8 = 118;
+    /// A held smash's when it has none.
+    pub const NO_CHARGE: u8 = 0x7b;
 }
 
 /// The body state the fighters' code sets when it enters action state `state`, after the
@@ -130,6 +132,8 @@ pub struct Table {
     archive: Archive,
     entries: Vec<Entry>,
     pub levels: Option<HitLevels>,
+    /// How hits and held smashes shake the fighters (the same file's).
+    pub shakes: Option<crate::shake::Shakes>,
     /// The team shades' colours (RGBA, 0–255), by shade number less one.
     pub shades: Vec<[u8; 4]>,
     flash_limits: Option<[f32; FLASH_LIMITS]>,
@@ -167,10 +171,12 @@ impl Table {
             }
             Some(limits)
         });
+        let shakes = crate::shake::Shakes::parse(&a, root);
         Ok(Some(Table {
             archive: a,
             entries,
             levels,
+            shakes,
             shades,
             flash_limits,
         }))
@@ -185,6 +191,7 @@ impl Table {
             entries: read_entries(&a, table, BACKGROUND_COUNT)?,
             archive: a,
             levels: None,
+            shakes: None,
             shades: Vec::new(),
             flash_limits: None,
         }))

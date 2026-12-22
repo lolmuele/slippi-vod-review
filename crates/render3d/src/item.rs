@@ -108,6 +108,8 @@ pub struct Article {
     pub states: Vec<StateAnimation>,
     /// The joint the item is held by (`SBM_ItemModel` +8), 0 when out of range.
     pub held_by: usize,
+    /// How a hand holds it.
+    pub in_hand: crate::wardrobe::InHand,
 }
 
 /// The pointers of a pointer list at `list` (an `SBM_ArticlePointer`): as many words as fit before
@@ -131,7 +133,7 @@ impl Article {
             return Ok(None);
         };
         let tree = load_joint(a, root)?;
-        let (scale, turns) = match a.ptr(at)? {
+        let (scale, turns, in_hand) = match a.ptr(at)? {
             Some(attrs) => {
                 a.bytes(attrs, ATTRIBUTES_SIZE)?;
                 let s = a.f32(attrs + 0x60)?;
@@ -140,9 +142,14 @@ impl Article {
                 } else {
                     1.0
                 };
-                (s, a.u8(attrs + 1)? & 0x20 != 0)
+                let first = a.u8(attrs)?;
+                let in_hand = crate::wardrobe::InHand {
+                    hold: first & 7,
+                    heavy: first & 0x80 != 0,
+                };
+                (s, a.u8(attrs + 1)? & 0x20 != 0, in_hand)
             }
-            None => (1.0, true),
+            None => (1.0, true, Default::default()),
         };
         let held_by = usize::try_from(a.i32(model + 0x08)?)
             .ok()
@@ -171,6 +178,7 @@ impl Article {
             turns,
             states,
             held_by,
+            in_hand,
         }))
     }
 }

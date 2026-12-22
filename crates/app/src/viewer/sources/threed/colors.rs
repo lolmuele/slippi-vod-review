@@ -15,6 +15,7 @@ use svr_render3d::effects::hits::element;
 use svr_render3d::item::ItemLibrary;
 use svr_render3d::material::{LightUse, Lighting};
 use svr_render3d::script::Event;
+use svr_render3d::shake::Shaking;
 use svr_render3d_gl::Glow;
 
 /// How far back the animations are run: longer than the ones that end by themselves last.
@@ -32,6 +33,8 @@ pub struct Colors {
     pub effects: Vec<(Frame, Event)>,
     /// The background's colour animations its hits started (see [`colanim::background`]).
     pub background: Vec<(Frame, u8)>,
+    /// How far it is shaken from its place now (x, y).
+    pub shake: [f32; 2],
 }
 
 /// The colour animations of every fighter (as `fighters`) on `frame`, with the effects they
@@ -81,6 +84,9 @@ fn one(
     let mut body = 0u8;
     let mut out = Colors::default();
     let mut spawned = Vec::new();
+    // the last hit it took, and the smash attack it holds: since when, for how long, its colours
+    let mut hit: Option<(Frame, Shaking)> = None;
+    let mut charge: Option<(Frame, i32, u8)> = None;
     for n in from..=frame {
         let Some(now) = state(n) else {
             // not in the game (dead, or the other of Zelda and Sheik): starts afresh
@@ -129,8 +135,17 @@ fn one(
             };
             anim.start(table, id, 0);
         };
+        // (its age stands still while a smash is held)
+        let held = state(n + 1)
+            .is_some_and(|a| a.state == now.state && a.state_age == now.state_age && a.hitlag <= 0.0)
+            && now.hitlag <= 0.0;
+        let mut begins = false;
         while let Some((_, e)) = events.next_if(|(e, _)| *e <= n) {
             match e {
+                Event::Charge { frames, color } if held => {
+                    charge = Some((n, i32::from(frames), color));
+                    begins = true;
+                }
                 Event::Color { id, frames } => {
                     anim.start(table, id, frames);
                 }
@@ -162,6 +177,15 @@ fn one(
         if !late {
             anim.step(table, lasting(body), &mut spawned);
         }
+        if let Some((since, frames, color)) = charge {
+            // (0x7B has no colours: the game leaves it out)
+            if begins && color != id::NO_CHARGE {
+                anim.start(table, color, 0);
+            } else if !begins && (!held || n - since >= frames) {
+                charge = None;
+                anim.end(table, color, lasting(body));
+            }
+        }
         // a powershield's flash, started by the hit, then stepped by the push-back's change of
         // action state
         if before.and_then(|b| shield_hit(&b, &now)) == Some(true) && anim.start(table, id::POWERSHIELD, 0) {
@@ -180,6 +204,19 @@ fn one(
                     },
                 ),
             };
+            if now.hitlag > 0.0
+                && !matches!(
+                    elem,
+                    element::CAPE | element::DISABLE | element::NAP | element::SLEEP
+                )
+            {
+                let kind = match (elem, before.is_some_and(|b| b.airborne)) {
+                    (element::ELECTRIC, _) => Shaking::Electric,
+                    (_, true) => Shaking::Air,
+                    _ => Shaking::Ground,
+                };
+                hit = Some((n, kind));
+            }
             if let Some(id) = table.background_for_hit(elem, knockback) {
                 out.background.push((n, id));
             }
@@ -193,6 +230,23 @@ fn one(
         }
     }
     out.look = anim.look();
+    if let Some(shakes) = &table.shakes
+        && let Some(now) = state(frame)
+    {
+        let mut add = |[x, y]: [f32; 2]| {
+            out.shake[0] += x;
+            out.shake[1] += y;
+        };
+        if let Some((n, kind)) = hit
+            && let Some(hitlag) = state(n).map(|s| s.hitlag)
+        {
+            let [x, y] = shakes.hit(kind, hitlag, frame - n);
+            add([x * if now.facing < 0.0 { -1.0 } else { 1.0 }, y]);
+        }
+        if let Some((n, _, _)) = charge {
+            add(shakes.charge(frame - n));
+        }
+    }
     // dev aid for checking colour animations against the game
     if std::env::var_os("SVR_FX_DEBUG").is_some() {
         let ids = anim.slots.each_ref().map(|s| s.id);

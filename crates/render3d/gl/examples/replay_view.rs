@@ -429,8 +429,10 @@ fn run() -> Result<(), String> {
                 ..State::default()
             };
             for t in &tracks {
-                let m = t.assets.pose(14, 0.0, false, place(&rest)).meshes;
-                renderers.push(StageRenderer::new(gl, &m, &t.assets.textures.images)?);
+                let p = t.assets.pose(14, 0.0, false, place(&rest));
+                let mut r = StageRenderer::new(gl, &p.meshes, &t.assets.textures.images)?;
+                r.set_visible(&p.visible);
+                renderers.push(r);
             }
             Ok(Box::new(App {
                 stage: Arc::new(Mutex::new(Some(stage_r))),

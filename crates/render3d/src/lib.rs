@@ -25,6 +25,7 @@ pub mod gx;
 pub mod hsd;
 pub mod model;
 pub mod pose;
+pub mod shake;
 pub mod shapes;
 pub mod shield;
 pub mod stadium;
@@ -43,6 +44,7 @@ pub mod script;
 pub mod still;
 pub mod thrown;
 pub mod trail;
+pub mod wardrobe;
 
 use std::fmt;
 
