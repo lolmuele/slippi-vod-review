@@ -451,9 +451,9 @@ const FALCON: &[&str] = &["Ca"];
 const GANON: &[&str] = &["Gn"];
 
 // common part ids (`FtPart`)
-const TRANS_N: u8 = 1;
+pub const TRANS_N: u8 = 1;
 const X_ROT_N: u8 = 2;
-const Y_ROT_N: u8 = 3;
+pub const Y_ROT_N: u8 = 3;
 const HIP_N: u8 = 4;
 const WAIST_N: u8 = 5;
 const L_FOOT: u8 = 9;

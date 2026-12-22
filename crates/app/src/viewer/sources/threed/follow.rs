@@ -100,6 +100,21 @@ pub fn run(
             .collect(),
         _ => Vec::new(),
     };
+    if start == 0 {
+        // before the first frame the game has it look at everyone's place, and jumps there
+        // (`Camera_8002F3AC`)
+        let spawn: Vec<Subject> = (0..n)
+            .map(|t| subject(game, t, 0, true))
+            .chain([Subject::Off])
+            .collect();
+        for (t, track) in game.players.iter().enumerate() {
+            if let Some(s) = track.at(0) {
+                boxes[t] = camera_box(setup.fighters, t, s.character);
+            }
+        }
+        cam.step(&spawn, &boxes, &[]);
+        cam.settle();
+    }
     for k in start..=i {
         quakes.clear();
         let frame = game.first.saturating_add(i32::try_from(k).unwrap_or(i32::MAX));

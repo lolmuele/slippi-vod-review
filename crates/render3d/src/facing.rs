@@ -72,12 +72,19 @@ fn start(code: &str, i: usize, now: Moment, at: &impl Fn(usize) -> Option<Moment
     first
 }
 
+/// Laid in an egg, spat out as a star: its facing changes once the action has turned the model.
+const CARRIED_OFF: [u16; 4] = [277, 290, 291, 332];
+
 /// How fighter `code`'s model is turned about the vertical on frame `i` (a quarter turn for
 /// facing right), and how far its body (`FtPart_TransN`) is on its way round on top of that.
 /// `at(j)`: what it did on frame `j`. `led`: a Nana that does as Popo did some frames ago, down
 /// to the way he faced, which doesn't turn her model (`ftCo_800B0AF4`).
 pub fn turned(code: &str, led: bool, i: usize, at: impl Fn(usize) -> Option<Moment>) -> Option<(f32, f32)> {
     let now = at(i)?;
+    if CARRIED_OFF.contains(&now.state) {
+        let before = (0..i).rev().map_while(&at).find(|p| p.state != now.state);
+        return Some((before.unwrap_or(now).facing * FRAC_PI_2, 0.0));
+    }
     if stays(code, now.state) || led && now.state < OWN_ACTIONS {
         return Some((start(code, i, now, &at).facing * FRAC_PI_2, 0.0));
     }
@@ -135,6 +142,17 @@ mod tests {
         // the same action again is another start
         let f = [(18, 1.0, 1.0), (18, 2.0, -1.0), (18, 1.0, -1.0), (18, 2.0, 1.0)];
         assert_eq!(run("Fx", false, &f), [(90, 0), (90, 0), (-90, 0), (-90, 0)]);
+    }
+
+    #[test]
+    fn an_egg_stays_as_its_captive_was_turned() {
+        let f = [
+            (276, 20.0, 1.0),
+            (277, 0.0, -1.0),
+            (277, 1.0, -1.0),
+            (277, 0.0, -1.0),
+        ];
+        assert_eq!(run("Fx", false, &f), [(90, 0); 4]);
     }
 
     #[test]

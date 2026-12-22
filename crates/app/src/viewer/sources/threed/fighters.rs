@@ -17,13 +17,14 @@ use svr_render3d::colanim;
 use svr_render3d::copies::{BREATHED_IN, KIRBY, LET_OUT, Mouth};
 use svr_render3d::effects::PosedEffect;
 use svr_render3d::effects::events::{ScreenKo, StarKo};
+use svr_render3d::effects::moves;
 use svr_render3d::fighter::{FighterAssets, NANA, character_code};
 use svr_render3d::ground::Ground;
 use svr_render3d::iso::GameFiles;
 use svr_render3d::model::{Pass, WorldMesh};
-use svr_render3d::respawn::Platform;
+use svr_render3d::props::{self, Kind, Props};
 use svr_render3d::shapes::{placed, sphere};
-use svr_render3d::status::{self, REBIRTH_STATES, Status, port_rgb};
+use svr_render3d::status::{ENTRY_END, ENTRY_START, REBIRTH_STATES, Status, port_rgb};
 use svr_render3d::wardrobe::Worn;
 use svr_render3d_gl::{Frame as GlFrame, StageRenderer, Style};
 
@@ -80,8 +81,8 @@ pub struct Fighter {
     pub ground: Arc<Ground>,
     /// The chain it holds, as last worked out.
     pub chain: super::chains::Last,
-    /// The platform it comes back on (one for all of them).
-    pub platform: Option<Arc<Platform>>,
+    /// What it can stand on or be in (one set for all of them).
+    pub props: Arc<Props>,
 }
 
 /// Load every model of `cast`, who stand on `ground` (on the loader thread).
@@ -89,13 +90,12 @@ pub fn load(files: &mut GameFiles, cast: &Cast, ground: &Arc<Ground>) -> Result<
     let mut out = Vec::new();
     // the executable's motion tables, read once for every fighter
     let motion = svr_render3d::motion::MotionTables::load(files).ok();
-    let platform = match Platform::load(files) {
-        Ok(p) => Some(Arc::new(p)),
-        Err(e) => {
-            eprintln!("3D view: no respawn platform: {e}");
-            None
-        }
-    };
+    let codes: Vec<&str> = cast.iter().filter_map(|c| character_code(c.character)).collect();
+    let (props, missing) = Props::load(files, &codes);
+    for e in missing {
+        eprintln!("3D view: {e}");
+    }
+    let props = Arc::new(props);
     for c in cast {
         let Some(code) = character_code(c.character) else {
             continue;
@@ -119,7 +119,7 @@ pub fn load(files: &mut GameFiles, cast: &Cast, ground: &Arc<Ground>) -> Result<
             hangs: hang::Last::default(),
             chain: Default::default(),
             ground: ground.clone(),
-            platform: platform.clone(),
+            props: props.clone(),
         });
     }
     Ok(out)
@@ -136,17 +136,13 @@ pub struct Look {
     /// The colour animation's light, if any.
     pub shine: Option<Shine>,
     pub shield: Option<WorldMesh>,
-    pub platform: Option<PosedEffect>,
+    pub prop: Option<(Kind, PosedEffect)>,
     /// Its shadow's camera (`None`: casts none, as Nana).
     pub caster: Option<Caster>,
 }
 
 /// The recorded state the extras are drawn from; `t` and `i` are its track and frame index.
-fn status(s: &PlayerState, frame: Frame, t: &PlayerTrack, i: usize) -> Status {
-    let in_state = status::look_back(|n| {
-        let j = i.checked_sub(usize::try_from(n).ok()?)?;
-        t.at(j).map(|p| p.state)
-    });
+fn status(s: &PlayerState, frame: Frame) -> Status {
     Status {
         frame,
         state: s.state,
@@ -158,7 +154,6 @@ fn status(s: &PlayerState, frame: Frame, t: &PlayerTrack, i: usize) -> Status {
             Hurtbox::Intangible => 2,
         },
         hitlag: s.hitlag,
-        in_state,
     }
 }
 
@@ -218,6 +213,92 @@ fn mouthed(fighters: &[Fighter], game: &GameFrames, k: usize, i: usize) -> Optio
         Some(mouth.sucked([by.x, by.y], by.facing, them))
     });
     sizes.min_by(f32::total_cmp)
+}
+
+/// The model beside a fighter, or around it, on a frame.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Beside {
+    kind: Kind,
+    state: u16,
+    /// How many frames it has been there (at its start or its end: in this state).
+    since: f32,
+}
+
+impl Beside {
+    /// By what track `t` does on frame index `i` (Nana comes on Popo's platform).
+    fn of(t: &PlayerTrack, i: usize) -> Option<Beside> {
+        let state = t.at(i)?.state;
+        let kind = match state {
+            12 | 13 if !t.follower => Kind::Platform,
+            ENTRY_START | ENTRY_END => Kind::Stand,
+            277 | 332 => Kind::Egg,
+            290 | 291 => Kind::Star,
+            _ => return None,
+        };
+        let same = |s: u16| match kind {
+            Kind::Platform => REBIRTH_STATES.contains(&s),
+            _ => s == state,
+        };
+        let on = |j: &usize| t.at(*j).is_some_and(|p| same(p.state));
+        let since = (0..i).rev().take_while(on).count() as f32;
+        Some(Beside { kind, state, since })
+    }
+
+    /// What it does to the size of the fighter's root.
+    fn squash(&self, props: &Props, scale: &mut [f32; 3]) {
+        match self.kind {
+            Kind::Stand => {
+                if let Some(e) = props.entrance {
+                    scale[1] *= e.height(self.state, self.since, scale[1]);
+                }
+            }
+            Kind::Egg => {
+                let size = props.growing.map_or(1.0, |g| g.size(self.since));
+                *scale = scale.map(|v| v * size);
+            }
+            _ => {}
+        }
+    }
+
+    /// Where model `p` is beside fighter `f`, whose joints are `joints` (`None`: nowhere).
+    fn place(&self, f: &Fighter, p: &props::Prop, s: &PlayerState, joints: &[Mat4]) -> Option<Mat4> {
+        let size = p.size(&f.assets);
+        let feet = Mat4::from_translation(Vec3::new(s.x, s.y, 0.0));
+        let on = |part: u8, size: f32| {
+            let joint = joints.get(f.assets.script_bone(part, true))?;
+            Some(props::on_joint(*joint, size))
+        };
+        match self.kind {
+            Kind::Platform => Some(feet * Mat4::from_scale(Vec3::splat(size))),
+            Kind::Stand => {
+                let tall = f.props.entrance?.stand(self.state, self.since)?;
+                let turn = Mat4::from_rotation_y(s.facing * std::f32::consts::FRAC_PI_2);
+                Some(feet * turn * Mat4::from_scale(Vec3::new(size, size * tall, size)))
+            }
+            Kind::Egg => on(
+                moves::TRANS_N,
+                size * f.props.growing.map_or(1.0, |g| g.size(self.since)),
+            ),
+            Kind::Star => on(moves::Y_ROT_N, size),
+        }
+    }
+}
+
+/// Whether fighter `k`, on Yoshi's tongue (or that of a Kirby with his ability) on frame index
+/// `i`, is in his mouth by then: his script tells his code to hide it (value 1).
+fn gulped(fighters: &[Fighter], game: &GameFrames, k: usize, i: usize) -> bool {
+    let Some(track) = fighters.get(k).and_then(|f| game.players.get(f.track)) else {
+        return false;
+    };
+    let caught = |j: usize| track.at(j).is_some_and(|s| matches!(s.state, 276 | 331));
+    if !caught(i) {
+        return false;
+    }
+    let from = (0..i).rev().take_while(|j| caught(*j)).last().unwrap_or(i);
+    fighters
+        .iter()
+        .filter(|f| f.track != fighters[k].track && matches!(f.assets.code.as_str(), "Ys" | KIRBY))
+        .any(|f| f.cues.var(1, from..=i).is_some_and(|(_, v)| v != 0))
 }
 
 /// Who throws fighter `k` (in state `state` at `(x, y)`) on frame index `i`: of the other tracks'
@@ -297,7 +378,9 @@ pub fn pose(
             }
             let a = &f.assets;
             let worn = wear::on(f, i).cloned().unwrap_or_else(|| a.wardrobe.plain());
-            if worn.hidden {
+            let beside = track.and_then(|t| Beside::of(t, i));
+            let hidden = worn.hidden || gulped(fighters, game, k, i);
+            if hidden && beside.is_none() {
                 return Look::default();
             }
             let by = |j: usize| thrower(fighters, &models, game, j, k).map(|t| &t.assets);
@@ -308,8 +391,11 @@ pub fn pose(
             if let (Some(size), Some(top)) = (mouthed(fighters, game, k, i), puppet.joints.first_mut()) {
                 top.scale = top.scale.map(|v| v * size);
             }
+            if let (Some(b), Some(top)) = (beside, puppet.joints.first_mut()) {
+                b.squash(&f.props, &mut top.scale);
+            }
             let sway = track.and_then(|t| hang::dress(f, t, game.first, i, &by, winds, &mut puppet));
-            let st = track.map_or_else(Status::default, |t| status(s, frame, t, i));
+            let st = status(s, frame);
             // a star KO flies into the background
             let since = |of: &dyn Fn(u16) -> bool| {
                 let before = (0..i).rev().map(|j| track.and_then(|t| t.at(j)));
@@ -344,23 +430,28 @@ pub fn pose(
             let at = screen_at.unwrap_or(Vec3::new(s.x + dx, s.y + dy, depth));
             let place = Mat4::from_translation(at) * turned;
             let joints = a.placed(&puppet, place);
-            let posed = a.posed(joints, puppet.animation, puppet.matched, &worn, sway.as_ref());
+            let posed = a.posed(
+                joints.clone(),
+                puppet.animation,
+                puppet.matched,
+                &worn,
+                sway.as_ref(),
+            );
             let [r, g, b] = port_rgb(track.map_or(0, |t| t.port));
-            let shield = st.shielding().then(|| {
+            let shield = (st.shielding() && !hidden).then(|| {
                 let at = centre(posed.meshes.get(..posed.body).unwrap_or(&posed.meshes))
                     .unwrap_or(Vec3::new(s.x, s.y + a.shield_size / 2.0, 0.0));
                 let radius = st.shield_radius(a.shield_size) * a.scale;
                 let to = Mat4::from_translation(at) * Mat4::from_scale(Vec3::splat(radius));
                 placed(&bubble, to, [r, g, b, 0.4])
             });
-            // (Nana comes down on Popo's)
-            let platform = track.filter(|t| st.on_platform() && !t.follower).and_then(|t| {
-                let p = f.platform.as_ref()?;
-                let on = |j: &usize| t.at(*j).is_some_and(|p| REBIRTH_STATES.contains(&p.state));
-                let since = (0..i).rev().take_while(on).count();
-                Some(p.pose(a, Vec3::new(s.x, s.y, 0.0), since as f32))
+            let prop = beside.and_then(|b| {
+                // (Nana is on Popo's stand)
+                let own = b.kind != Kind::Stand || track.is_some_and(|t| !t.follower);
+                let p = f.props.get(b.kind).filter(|_| own)?;
+                Some((b.kind, p.pose(b.place(f, p, s, &joints)?, b.since)))
             });
-            let casts = screen_at.is_none() && track.is_some_and(|t| !t.follower);
+            let casts = !hidden && screen_at.is_none() && track.is_some_and(|t| !t.follower);
             let caster = casts.then(|| Caster {
                 at: a
                     .camera_point(&posed.joints)
@@ -371,15 +462,13 @@ pub fn pose(
             let shade = track.map_or(0, |t| t.shade);
             let color = colors.get(k).map(|c| c.look).unwrap_or_default();
             Look {
-                body: Some(posed.meshes),
+                body: (!hidden).then_some(posed.meshes),
                 visible: posed.visible,
-                // the entry's white (fitted), else the colour animation over the team shade
-                tint: Some(st.tint())
-                    .filter(|t| t[3] > 0.0)
-                    .unwrap_or_else(|| colors::tint(table, shade, &color)),
+                // the colour animation over the team shade
+                tint: colors::tint(table, shade, &color),
                 shine: colors::light(&color, yaw),
                 shield,
-                platform,
+                prop,
                 caster,
             }
         })
@@ -390,8 +479,8 @@ pub fn pose(
 pub struct FighterGpu {
     bodies: Vec<StageRenderer>,
     shields: Vec<StageRenderer>,
-    /// (none without its model)
-    platforms: Vec<Option<StageRenderer>>,
+    /// Per fighter: each of its [`Props`].
+    props: Vec<Vec<(Kind, StageRenderer)>>,
     /// Per fighter: what it shows.
     now: Vec<Now>,
 }
@@ -402,7 +491,7 @@ impl FighterGpu {
         let mut g = FighterGpu {
             bodies: Vec::new(),
             shields: Vec::new(),
-            platforms: Vec::new(),
+            props: Vec::new(),
             now: vec![Now::default(); fighters.len()],
         };
         let bubble = sphere(12, 20);
@@ -411,18 +500,19 @@ impl FighterGpu {
             g.bodies
                 .push(StageRenderer::new(gl, &m, &f.assets.textures.images)?);
             g.shields.push(StageRenderer::new(gl, [&bubble], &[])?);
-            g.platforms.push(match &f.platform {
-                Some(p) => Some(StageRenderer::new(gl, &p.meshes(), &p.textures.images)?),
-                None => None,
-            });
+            let mut props = Vec::new();
+            for p in &f.props.all {
+                props.push((p.kind, StageRenderer::new(gl, &p.meshes(), &p.textures.images)?));
+            }
+            g.props.push(props);
         }
         Ok(g)
     }
 
     /// Hand over every renderer (to delete them; see `cleanup`).
     pub fn into_renderers(self) -> impl Iterator<Item = StageRenderer> {
-        let platforms = self.platforms.into_iter().flatten();
-        self.bodies.into_iter().chain(self.shields).chain(platforms)
+        let props = self.props.into_iter().flatten().map(|(_, r)| r);
+        self.bodies.into_iter().chain(self.shields).chain(props)
     }
 
     /// Take the new looks, if any.
@@ -434,7 +524,7 @@ impl FighterGpu {
                 tint: look.tint,
                 shine: look.shine,
                 shield: look.shield.is_some(),
-                on_platform: look.platform.is_some(),
+                prop: look.prop.as_ref().map(|(k, _)| *k),
                 caster: look.caster,
             };
             let update = |r: Option<&mut StageRenderer>, m: Option<WorldMesh>| {
@@ -448,7 +538,12 @@ impl FighterGpu {
                 r.set_visible(&look.visible);
             }
             update(self.shields.get_mut(k), look.shield);
-            if let (Some(Some(r)), Some(p)) = (self.platforms.get_mut(k), &look.platform) {
+            if let Some((kind, p)) = &look.prop
+                && let Some((_, r)) = self
+                    .props
+                    .get_mut(k)
+                    .and_then(|l| l.iter_mut().find(|(k, _)| k == kind))
+            {
                 r.update_vertices(gl, &p.meshes);
                 r.set_visible(&p.visible);
             }
@@ -461,24 +556,28 @@ impl FighterGpu {
         shown.filter_map(|(k, n)| Some((k, n.caster?)))
     }
 
-    /// Draw a pass of fighter `k` and its platform in `style`'s one colour.
+    /// What shows beside fighter `k`.
+    fn prop(&self, k: usize) -> Option<&StageRenderer> {
+        let kind = self.now.get(k)?.prop?;
+        let (_, r) = self.props.get(k)?.iter().find(|(k, _)| *k == kind)?;
+        Some(r)
+    }
+
+    /// Draw a pass of fighter `k` and what is beside it in `style`'s one colour.
     pub fn paint_shape(&self, gl: &glow::Context, f: &GlFrame, pass: Pass, style: &Style, k: usize) {
         if let Some(r) = self.bodies.get(k) {
             r.paint(gl, f, pass, style);
         }
-        if let (true, Some(Some(r))) = (
-            self.now.get(k).is_some_and(|n| n.on_platform),
-            self.platforms.get(k),
-        ) {
+        if let Some(r) = self.prop(k) {
             r.paint(gl, f, pass, style);
         }
     }
 
-    /// Draw a pass of the fighters, their platforms and (see-through) our shields, lit as
+    /// Draw a pass of the fighters, what is beside them and (see-through) our shields, lit as
     /// `scene` says.
     pub fn paint(&self, gl: &glow::Context, f: &GlFrame, pass: Pass, scene: &Style) {
         for (k, now) in self.now.iter().enumerate() {
-            if let (true, Some(Some(r))) = (now.on_platform, self.platforms.get(k)) {
+            if let Some(r) = self.prop(k) {
                 r.paint(gl, f, pass, scene);
             }
             if let (true, Some(r)) = (now.body, self.bodies.get(k)) {
@@ -498,14 +597,14 @@ impl FighterGpu {
     }
 }
 
-/// What one fighter shows now: drawn, its tint and light, shield up, on the platform.
+/// What one fighter shows now: drawn, its tint and light, shield up, what is beside it.
 #[derive(Clone, Copy, Default)]
 struct Now {
     body: bool,
     tint: [f32; 4],
     shine: Option<Shine>,
     shield: bool,
-    on_platform: bool,
+    prop: Option<Kind>,
     caster: Option<Caster>,
 }
 

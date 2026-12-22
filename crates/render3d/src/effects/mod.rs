@@ -22,13 +22,14 @@ pub mod moves;
 
 use crate::LoadError;
 use crate::anim::{Srt, rest_pose, track};
-use crate::hsd::aobj::{AObj, MatAnim, load_anim_joint, load_mat_anim_joint};
+use crate::hsd::aobj::{AObj, MatAnim, jtrack, load_anim_joint, load_mat_anim_joint};
 use crate::hsd::archive::{Archive, HsdError, Result};
-use crate::hsd::scene::{JointTree, PeDesc, jflag, load_joint};
+use crate::hsd::scene::{JObj, JointTree, PeDesc, jflag, load_joint};
 use crate::iso::GameFiles;
 use crate::material::{TexTable, animate, hidden_joints, tex_table, visibility};
 use crate::model::{PreparedModel, Textures, WorldMesh};
 use crate::pose::pose;
+use crate::stage_scene::spline_point;
 use glam::Mat4;
 use std::collections::HashMap;
 
@@ -428,6 +429,14 @@ fn joint_values(tree: &JointTree, anims: &[Option<AObj>], t: f32) -> (Vec<Srt>, 
                 track::SCA_X..=track::SCA_Z => {
                     s.scale[usize::from(kind - track::SCA_X)] = if v.abs() < 1e-3 { 1e-3 } else { v };
                 }
+                // (its spline joint is beside it, at its parent's origin)
+                jtrack::PATH => {
+                    let on = |j: &&JObj| Some(j.offset) == a.object;
+                    let spline = tree.joints.iter().find(on).and_then(|j| j.spline.as_ref());
+                    if let Some(p) = spline.and_then(|c| spline_point(c, v)) {
+                        s.trans = p.to_array();
+                    }
+                }
                 _ => {}
             }
         }
@@ -450,6 +459,45 @@ mod tests {
         let f = EffectFile::parse(&b.build()).expect("parses");
         assert!(f.models.iter().all(Option::is_none));
         assert_eq!(f.particles, None);
+    }
+
+    #[test]
+    fn a_joint_goes_along_its_path() {
+        let joint = |index, offset| JObj {
+            index,
+            offset,
+            ..JObj::default()
+        };
+        let mut line = joint(1, 0x80);
+        line.spline = Some(crate::hsd::scene::Spline {
+            n: 2,
+            cv: vec![0.0, 0.0, 0.0, 10.0, 20.0, 0.0],
+            total: 1.0,
+            seg: vec![0.0, 1.0],
+            ..Default::default()
+        });
+        let tree = JointTree {
+            joints: vec![joint(0, 0x40), line],
+            dobjs: Vec::new(),
+        };
+        let key = |frame, value| crate::anim::Key {
+            frame,
+            value,
+            tan: 0.0,
+            op: crate::anim::Op::Linear,
+        };
+        let along = AObj {
+            flags: 0,
+            end: 10.0,
+            tracks: vec![crate::anim::Track {
+                kind: jtrack::PATH,
+                start: 0.0,
+                keys: vec![key(0.0, 0.0), key(10.0, 1.0)],
+            }],
+            object: Some(0x80),
+        };
+        let (srt, _) = joint_values(&tree, &[Some(along), None], 5.0);
+        assert!((glam::Vec3::from(srt[0].trans) - glam::Vec3::new(5.0, 10.0, 0.0)).length() < 1e-4);
     }
 
     #[test]
