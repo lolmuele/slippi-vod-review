@@ -292,8 +292,19 @@ pub(super) fn attitude(f: &Fighter, track: &PlayerTrack, i: usize) -> Mat4 {
 
 /// Fighter `f`'s joints in the world on frame `n`, `None` when it isn't drawn.
 pub(super) fn joints(f: &Fighter, track: &PlayerTrack, first: Frame, n: Frame) -> Option<Vec<Mat4>> {
+    joints_by(f, track, first, n, &|_| None)
+}
+
+/// [`joints`] of one that may be thrown, `by` whom on which frame index.
+pub(super) fn joints_by<'a>(
+    f: &'a Fighter,
+    track: &'a PlayerTrack,
+    first: Frame,
+    n: Frame,
+    by: Thrower<'a>,
+) -> Option<Vec<Mat4>> {
     let i = usize::try_from(n - first).ok()?;
-    let p = puppet(f, track, first, i, &|_| None)?;
+    let p = puppet(f, track, first, i, by)?;
     Some(f.assets.placed(&p, place(f, track, i)?))
 }
 

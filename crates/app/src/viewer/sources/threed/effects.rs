@@ -12,7 +12,7 @@ use super::colors::Colors;
 use super::fighters::{Fighter, shown, thrower};
 use super::item_effects;
 use super::items::Places;
-use super::puppets;
+use super::puppets::{self, Thrower};
 use glam::{Mat3, Mat4, Vec2, Vec3};
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
@@ -260,6 +260,8 @@ pub(super) struct Joints<'a> {
     pub fighter: &'a Fighter,
     track: &'a PlayerTrack,
     first: Frame,
+    /// Who throws it on a frame index: that one's file has its animation then.
+    by: Thrower<'a>,
     posed: RefCell<HashMap<Frame, Rc<Vec<Mat4>>>>,
 }
 
@@ -269,15 +271,21 @@ impl<'a> Joints<'a> {
             fighter,
             track,
             first,
+            by: &|_| None,
             posed: RefCell::default(),
         }
+    }
+
+    /// The same, thrown `by` whom.
+    fn thrown(self, by: Thrower<'a>) -> Joints<'a> {
+        Joints { by, ..self }
     }
 
     fn on(&self, n: Frame) -> Option<Rc<Vec<Mat4>>> {
         if let Some(j) = self.posed.borrow().get(&n) {
             return Some(j.clone());
         }
-        let joints = puppets::joints(self.fighter, self.track, self.first, n)?;
+        let joints = puppets::joints_by(self.fighter, self.track, self.first, n, self.by)?;
         let j = Rc::new(self.fighter.assets.flattened(joints));
         self.posed.borrow_mut().insert(n, j.clone());
         Some(j)
@@ -423,7 +431,8 @@ fn script_effects(
             continue;
         };
         let at = |n: Frame| state_at(fighters, &models, track, game.first, k, n);
-        let joints = Joints::new(f, track, game.first);
+        let by = |j: usize| thrower(fighters, &models, game, j, k).map(|t| &t.assets);
+        let joints = Joints::new(f, track, game.first).thrown(&by);
         let facing_on = |n: Frame| {
             track
                 .at(usize::try_from(n - game.first).ok()?)
@@ -858,9 +867,8 @@ pub(super) fn landing(
             .at(usize::try_from(n - game.first).ok()?)?;
         shown(&models, j, s.character).then_some(*s)
     };
-    let victim = &fighters[k];
     let (before, now) = (state(k, hit - 1)?, state(k, hit)?);
-    let hurt = hurt_places(victim, game, &before, &now, hit);
+    let hurt = hurt_places(fighters, k, game, &before, &now, hit);
     // what it dealt, as worn down or charged up as it was
     let dealt = now.percent - before.percent;
     // (a move's code may have given its hitbox another damage than its script)
@@ -882,13 +890,20 @@ pub(super) fn landing(
 /// The hurtboxes of `victim` as a hit on frame `hit` found them: its last frame's action
 /// (`before`) one frame on, where it is `now`.
 fn hurt_places(
-    victim: &Fighter,
+    fighters: &[Fighter],
+    k: usize,
     game: &GameFrames,
     before: &PlayerState,
     now: &PlayerState,
     hit: Frame,
 ) -> Vec<Target> {
-    let body = struck_joints(victim, game, before, now, hit);
+    let victim = &fighters[k];
+    let body = if THROWN[0].contains(&before.state) && before.state == now.state {
+        thrown_joints(fighters, game, k, hit)
+    } else {
+        None
+    };
+    let body = body.unwrap_or_else(|| struck_joints(victim, game, before, now, hit));
     let boxes = victim.assets.hurtboxes.iter();
     boxes
         .filter_map(|h| {
@@ -896,6 +911,15 @@ fn hurt_places(
             Some((m.transform_point3(h.a), m.transform_point3(h.b), h.radius, m))
         })
         .collect()
+}
+
+/// The joints of fighter `k` on frame `n`, being thrown: its thrower's file has its animation.
+fn thrown_joints(fighters: &[Fighter], game: &GameFrames, k: usize, n: Frame) -> Option<Vec<Mat4>> {
+    let models: Vec<(usize, u8)> = fighters.iter().map(|f| (f.track, f.character)).collect();
+    let f = &fighters[k];
+    let track = game.players.get(f.track)?;
+    let by = |j: usize| thrower(fighters, &models, game, j, k).map(|t| &t.assets);
+    puppets::joints_by(f, track, game.first, n, &by)
 }
 
 /// The joints of `f` as a hit on it on frame `hit` found them: its last frame's action
@@ -1152,7 +1176,7 @@ fn taps(lib: &EffectLibrary, fighters: &[Fighter], game: &GameFrames, frame: Fra
             };
             let (Some(own), Some(body)) = (
                 puppets::joints(by, holding, game.first, n),
-                puppets::joints(f, track, game.first, n),
+                thrown_joints(fighters, game, k, n),
             ) else {
                 continue;
             };
@@ -1406,7 +1430,7 @@ fn harmless(
             if !shown(&models, k, s.character) || s.hurtbox != Hurtbox::Invulnerable {
                 continue;
             }
-            let hurt = hurt_places(f, game, &b, &s, n);
+            let hurt = hurt_places(fighters, k, game, &b, &s, n);
             let stopped = game.players.iter().any(|t| {
                 t.port != track.port && on(t, n - 1).zip(on(t, n)).is_some_and(|(b, s)| stops(&b, &s))
             });

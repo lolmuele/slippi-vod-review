@@ -13,7 +13,7 @@ use svr_render3d::gusts::{Doing, EXPLOSION, Gust, started, whispy_breaths};
 use svr_render3d::puppet::Puppet;
 use svr_render3d::script::Event;
 use svr_render3d::stage::StageFile;
-use svr_render3d::sway::{Around, Blows, Sway, Wind};
+use svr_render3d::sway::{Around, Blows, Floor, Sway, Wind};
 
 /// The frames gone through before one jumped to.
 const RUN_IN: usize = 90;
@@ -32,11 +32,17 @@ struct Now {
 /// Mewtwo's tail lies on the floor when he is held, although he is in the air
 /// (`CapturePulledHi` to `CaptureFoot`).
 const HELD: std::ops::RangeInclusive<u16> = 223..=232;
+/// Thrown (`ThrownF` to `ThrownLwWomen`).
+const THROWN: std::ops::RangeInclusive<u16> = 239..=243;
 
-/// The floor `s` stands on.
-fn floor(code: &str, s: &PlayerState) -> Option<f32> {
-    let held = code == "Mt" && HELD.contains(&s.state);
-    (!s.airborne || held).then_some(s.y)
+/// The floors under what hangs on `f` when it is as `s`.
+fn floor<'a>(f: &'a Fighter, s: &PlayerState) -> Option<Floor<'a>> {
+    let held = f.assets.code == "Mt" && HELD.contains(&s.state);
+    let ground = f.ground.as_ref();
+    // (one that is held or thrown has no feet on it)
+    let feet = !(HELD.contains(&s.state) || THROWN.contains(&s.state));
+    let own = (feet && !ground.holds(s.x, s.y)).then_some(s.y);
+    (!s.airborne || held).then_some(Floor { ground, own })
 }
 
 /// Link's and Young Link's bombs, and their state once they have gone off.
@@ -281,7 +287,7 @@ fn step<'a>(
     }
     // (they stand still in hitlag, from the frame of the hit on)
     let around = Around {
-        floor: floor(&a.code, s),
+        floor: floor(f, s),
         wind: &wind,
     };
     let held = s.hitlag > 0.0;

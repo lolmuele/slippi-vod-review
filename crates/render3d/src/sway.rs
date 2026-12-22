@@ -11,6 +11,7 @@
 //! starts some frames earlier and lets it settle.
 
 use crate::anim::{Srt, rest_pose};
+use crate::ground::Ground;
 use crate::hsd::archive::Archive;
 use crate::hsd::scene::JointTree;
 use crate::pose::{pose, srt_matrix};
@@ -160,9 +161,25 @@ pub struct Sway {
 /// What a frame does to the chains, besides where the body is.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Around<'a> {
-    /// The height of the floor the fighter stands on.
-    pub floor: Option<f32>,
+    /// What floors there are, for a fighter on one.
+    pub floor: Option<Floor<'a>>,
     pub wind: &'a [Wind],
+}
+
+/// The floors under what hangs.
+#[derive(Clone, Copy, Debug)]
+pub struct Floor<'a> {
+    pub ground: &'a Ground,
+    /// The height of the fighter's own, if it isn't one of the ground's (it moves).
+    pub own: Option<f32>,
+}
+
+impl Floor<'_> {
+    /// How high the way from `a` to `b` goes down through one.
+    fn crossed(&self, a: Vec3, b: Vec3) -> Option<f32> {
+        let own = self.own.filter(|y| a.y >= *y && b.y < *y);
+        own.or_else(|| self.ground.crossed(a.truncate(), b.truncate()))
+    }
 }
 
 fn angle(a: Vec3, b: Vec3) -> f32 {
@@ -180,13 +197,6 @@ fn turn(v: Vec3, from: Vec3, to: Vec3, by: f32) -> Vec3 {
         Some(axis) => Quat::from_axis_angle(axis, by) * v,
         None => v,
     }
-}
-
-/// Whether something going from height `a` to `b` goes down through a floor at `floor`
-/// (`lb_800103D8`).
-fn lands(a: f32, b: f32, floor: f32) -> bool {
-    let (a, b) = (a - floor, b - floor);
-    if a == b { a > 1e-10 } else { a > 0.0 && b < 0.0 }
 }
 
 /// Whether the way from `a` to `b` comes within `reach` of `p`.
@@ -479,7 +489,7 @@ impl Chain {
         tree: &JointTree,
         world: &[Mat4],
         spheres: &[(Vec3, f32)],
-        floor: Option<f32>,
+        floor: Option<Floor>,
         winds: &[Wind],
     ) {
         let Some(top) = self.links.get(first).and_then(|l| tree.joints.get(l.joint)) else {
@@ -565,17 +575,17 @@ impl Chain {
             }
             if let Some(floor) = floor {
                 to = to.normalize_or_zero();
-                let end = at.y + to.y * l.length;
+                let end = at + to * l.length;
                 let flat = |by: f32| turn(Vec3::NEG_Y, Vec3::NEG_Y, to, by);
                 if lies {
-                    lies = lands(end + 1.0, end - 1.0, floor);
+                    lies = floor.crossed(end + Vec3::Y, end - Vec3::Y).is_some();
                     to = flat(FRAC_PI_2);
-                } else if lands(at.y + 1.0, at.y, floor) {
+                } else if floor.crossed(at + Vec3::Y, at).is_some() {
                     lies = true;
                     to = flat(FRAC_PI_2);
-                } else if lands(at.y, end, floor) {
+                } else if let Some(y) = floor.crossed(at, end) {
                     lies = true;
-                    let high = (at.y - floor).abs();
+                    let high = (at.y - y).abs();
                     let out = (l.length * l.length - high * high).max(0.0).sqrt();
                     to = flat(out.atan2(high));
                 }
@@ -725,8 +735,15 @@ mod tests {
     #[test]
     fn the_floor_and_the_body_stop_it() {
         let c = chains();
+        let ground = Ground {
+            floors: vec![[[-50.0, -3.0], [50.0, -3.0]]],
+            ..Ground::default()
+        };
         let floor = Around {
-            floor: Some(-3.0),
+            floor: Some(Floor {
+                ground: &ground,
+                own: None,
+            }),
             wind: &[],
         };
         let p = after(&c, &mut start(&c), 400, floor);

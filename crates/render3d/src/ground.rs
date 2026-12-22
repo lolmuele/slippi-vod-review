@@ -4,6 +4,9 @@
 use crate::stage::StageFile;
 use glam::{Vec2, Vec3};
 
+/// How much higher than they are floors stop what hangs on fighters.
+const RAISED: f32 = 0.1;
+
 /// How near its floor a fighter is that stands on it.
 const NEAR: f32 = 0.5;
 
@@ -183,6 +186,27 @@ impl Ground {
         Some((Vec2::from(a).distance(Vec2::from(b)), [before, after]))
     }
 
+    /// The height at which the way from `a` to `b` first goes down through a floor, each taken
+    /// [`RAISED`] higher than it is (`mpCheckFloor`).
+    pub fn crossed(&self, a: Vec2, b: Vec2) -> Option<f32> {
+        let through = |l: &Line| {
+            let slope = (l[1][1] - l[0][1]) / (l[1][0] - l[0][0]);
+            let above = |p: Vec2| p.y - (l[0][1] + RAISED + slope * (p.x - l[0][0]));
+            let (from, to) = (above(a), above(b));
+            let t = from / (from - to);
+            let at = a.lerp(b, t);
+            let hit = from >= 0.0 && to < 0.0 && (l[0][0]..=l[1][0]).contains(&at.x);
+            hit.then_some((t, at.y))
+        };
+        let first = self.floors.iter().filter_map(through);
+        first.min_by(|p, q| p.0.total_cmp(&q.0)).map(|(_, y)| y)
+    }
+
+    /// Whether a fighter at (`x`, `y`) stands on a floor that is known.
+    pub fn holds(&self, x: f32, y: f32) -> bool {
+        self.under(x, y).is_some()
+    }
+
     /// Where something that reaches `r` down comes to lie on its way from `from` to `to`: how
     /// high.
     pub(crate) fn lies(&self, from: Vec3, to: Vec3, r: f32) -> Option<f32> {
@@ -252,6 +276,19 @@ mod tests {
         // above it, beside it
         assert_eq!(g.normal(15.0, 10.0), Vec2::Y);
         assert_eq!(g.normal(30.0, -5.0), Vec2::Y);
+    }
+
+    #[test]
+    fn what_goes_down_through_it_is_stopped() {
+        let g = hill();
+        let down = |x: f32, from: f32, to: f32| g.crossed(Vec2::new(x, from), Vec2::new(x, to));
+        assert!((down(5.0, 1.0, -1.0).unwrap() - RAISED).abs() < 1e-5);
+        assert!((down(15.0, 0.0, -9.0).unwrap() - (RAISED - 2.5)).abs() < 1e-5);
+        // up through it, below it, beside it
+        assert_eq!(down(5.0, -1.0, 1.0), None);
+        assert_eq!(down(5.0, -1.0, -2.0), None);
+        assert_eq!(down(-1.0, 1.0, -1.0), None);
+        assert!(g.holds(5.0, 0.0) && !g.holds(5.0, -4.0));
     }
 
     #[test]
