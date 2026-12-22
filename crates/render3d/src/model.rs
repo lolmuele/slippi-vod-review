@@ -517,6 +517,26 @@ impl PreparedModel {
                 });
             }
         }
+        // what is drawn again through an instance joint, on the copies' joints: when the tree's
+        // walk comes by the instance
+        let mut copies = false;
+        for copy in tree.joints.iter().filter(|j| !j.dobjs.is_empty()) {
+            let Some(inst) = copy.instance else { continue };
+            copies = true;
+            let again: Vec<PreparedMesh> = out
+                .iter()
+                .filter(|m| m.joint == inst.source && copy.dobjs.contains(&m.dobj))
+                .cloned()
+                .collect();
+            out.extend(again.into_iter().map(|m| PreparedMesh {
+                joint: copy.index,
+                ..m
+            }));
+        }
+        if copies {
+            let at = |j: usize| tree.joints.get(j).and_then(|j| j.instance);
+            out.sort_by_key(|m| at(m.joint).map_or((m.joint, 0), |i| (i.joint, m.joint)));
+        }
         Ok(PreparedModel {
             meshes: out,
             by_offset: tree.index_by_offset(),

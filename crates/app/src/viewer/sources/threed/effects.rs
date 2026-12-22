@@ -9,7 +9,7 @@
 
 use super::super::twod::frames::{GameFrames, Hurtbox, PlayerState, PlayerTrack};
 use super::colors::Colors;
-use super::fighters::{Fighter, shown};
+use super::fighters::{Fighter, shown, thrower};
 use super::item_effects;
 use super::items::Places;
 use super::puppets;
@@ -21,11 +21,12 @@ use std::path::Path;
 use std::rc::Rc;
 use std::sync::{Arc, Mutex};
 use svr_core::Frame;
+use svr_render3d::copies::KIRBY;
 use svr_render3d::effects::dispatch::{self, Anchor, Facing, Size, Thing};
 use svr_render3d::effects::events::{
-    Begins, DEATH_BLAST_MODEL, DeathKind, FighterFrame, STAR_KO_TWINKLE, ScreenKo, StarKo, StateFrame,
-    begins, carried_keeps_effects, damage_frames, hit_point, keeps_effects, keeps_trail, landed_between,
-    last_death, parting_events, script_events, state_left, swallowed, wipes,
+    Begins, DEATH_BLAST_MODEL, DeathKind, FighterFrame, KIRBYS_STAR, STAR_KO_TWINKLE, ScreenKo, StarKo,
+    StateFrame, begins, carried_keeps_effects, damage_frames, hit_point, keeps_effects, keeps_trail,
+    landed_between, last_death, parting_events, script_events, star, state_left, swallowed, wipes,
 };
 use svr_render3d::effects::hits::{self, Landed, SparkLimits};
 use svr_render3d::effects::items as item_list;
@@ -378,6 +379,33 @@ fn touched_down(f: &Fighter, joints: &Joints, n: Frame) -> Vec<(Frame, Event)> {
     events.into_iter().map(|e| (n, e)).collect()
 }
 
+/// The star Kirby makes as he touches something on frame `n` ([`star`]): the effect, and where.
+fn kirbys_star(f: &Fighter, joints: &Joints, n: Frame) -> Option<(Frame, Event)> {
+    if f.assets.code != KIRBY {
+        return None;
+    }
+    let run: Vec<_> = (n - 6..=n)
+        .filter_map(|n| joints.state(n).map(|s| (s.airborne, s.state)))
+        .collect();
+    let moved = |a: Frame, b: Frame| Some(joints.state(b)?.x - joints.state(a)?.x);
+    let toward = moved(n - 2, n - 1).map_or(1.0, sign);
+    let at = star(&run, toward).filter(|_| run.len() == 7)?;
+    // (as an offset from his root, which is turned the way he faces)
+    let facing = sign(joints.state(n)?.facing);
+    let offset = Vec3::new(0.0, at.y, at.x * facing) / f.assets.scale.max(0.01);
+    Some((
+        n,
+        Event::Gfx {
+            id: KIRBYS_STAR,
+            bone: 0,
+            common_bone: false,
+            ends_with_action: false,
+            offset,
+            range: Vec3::ZERO,
+        },
+    ))
+}
+
 /// Every effect the fighters' scripts started in the last [`LOOKBACK`] frames that is still
 /// showing on `frame`, placed as the game places it ([`dispatch`]), with those their colour
 /// animations started (`colors`, as `fighters`; see [`super::colors`]).
@@ -422,6 +450,7 @@ fn script_effects(
             events.extend(c.effects.iter().cloned());
         }
         events.extend((frame - LOOKBACK..=frame).flat_map(|n| touched_down(f, &joints, n)));
+        events.extend((frame - LOOKBACK..=frame).filter_map(|n| kirbys_star(f, &joints, n)));
         let own = events.len();
         let gone = wiped(f, at, frame, LOOKBACK);
         events.extend(parting_events(
@@ -1086,6 +1115,70 @@ fn hits(
             let seed = (f.track as u64) << 48 ^ (hit as u64) << 8 ^ 0x4849;
             let streaks = f.assets.attribute_int(SPARK_KIND).is_some_and(|v| v == 0);
             burst(lib, (pos, now.facing), landed, streaks, seed, frame - hit, out);
+        }
+    }
+}
+
+/// The sparks of throws' hits without damage on the one thrown (Samus's up throw, Kirby's and
+/// Peach's down throws), in the last [`HIT_SHOWS`] frames.
+fn taps(lib: &EffectLibrary, fighters: &[Fighter], game: &GameFrames, frame: Frame, out: &mut Shown) {
+    let models: Vec<(usize, u8)> = fighters.iter().map(|f| (f.track, f.character)).collect();
+    for (k, f) in fighters.iter().enumerate() {
+        let Some(track) = game.players.get(f.track) else {
+            continue;
+        };
+        for n in (frame - HIT_SHOWS).max(game.first + 1)..=frame.min(game.last) {
+            let Ok(i) = usize::try_from(n - game.first) else {
+                continue;
+            };
+            let Some(now) = track
+                .at(i)
+                .filter(|s| THROWN[0].contains(&s.state) && shown(&models, k, s.character))
+            else {
+                continue;
+            };
+            let by = thrower(fighters, &models, game, i, k);
+            let Some((by, holding)) = by.and_then(|t| Some((t, game.players.get(t.track)?))) else {
+                continue;
+            };
+            let Some(s) = holding.at(i).filter(|s| s.hitlag <= 0.0) else {
+                continue;
+            };
+            let from = holding.at(i - 1).filter(|b| b.state == s.state);
+            let Some(h) = (by.assets.script(s.state))
+                .and_then(|script| hits::taps(script, from.map(|b| b.state_age), s.state_age).next())
+            else {
+                continue;
+            };
+            let (Some(own), Some(body)) = (
+                puppets::joints(by, holding, game.first, n),
+                puppets::joints(f, track, game.first, n),
+            ) else {
+                continue;
+            };
+            let Some(at) = own.get(by.assets.script_bone(h.bone, h.common_bone)) else {
+                continue;
+            };
+            let at = at.transform_point3(h.offset);
+            let mut touched = f.assets.hurtboxes.iter().filter_map(|b| {
+                let m = *body.get(b.bone)?;
+                let ends = [b.a, b.b].map(|p| m.transform_point3(p));
+                let r = h.size * by.assets.scale;
+                let (p, overlap) = hits::touch(at, at, r, ends[0], ends[1], b.radius, m);
+                (overlap >= 0.0).then_some(p)
+            });
+            let Some(pos) = touched.next() else {
+                continue;
+            };
+            let landed = Landed {
+                element: h.element,
+                damage: 0.0,
+                severity: h.severity,
+                knockback: 0.0,
+            };
+            let seed = (f.track as u64) << 48 ^ (n as u64) << 8 ^ 0x5441;
+            let streaks = f.assets.attribute_int(SPARK_KIND).is_some_and(|v| v == 0);
+            burst(lib, (pos, now.facing), landed, streaks, seed, frame - n, out);
         }
     }
 }
@@ -2062,6 +2155,7 @@ pub fn pose(
     let mut shown = Shown::default();
     script_effects(lib, fighters, game, frame, colors, &mut shown);
     hits(lib, places, fighters, game, frame, &mut shown);
+    taps(lib, fighters, game, frame, &mut shown);
     item_hits(lib, places, fighters, game, frame, &mut shown);
     clanks(lib, places, fighters, game, frame, &mut shown);
     harmless(lib, places, fighters, game, frame, &mut shown);

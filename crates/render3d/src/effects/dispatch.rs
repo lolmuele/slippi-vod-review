@@ -242,6 +242,8 @@ pub fn spawns(id: u32) -> Vec<Spawn> {
         0x4C2 => pikachu(0x1B5A),
         0x4C4 => pikachu(0x1B5B),
         0x4C5 => pikachu(0x1B5C),
+        // the star where Kirby touches something
+        0x49E => p(particle(0x206)),
         0x4D1 => Spawn::of(particle(0x64), Joint),
         0x4D9 => p(model(0x2EE0)).facing(Facing::Facing).size(Size::Fighter),
         0x4E1 => Spawn::of(model(0x32C9), JointAbove),

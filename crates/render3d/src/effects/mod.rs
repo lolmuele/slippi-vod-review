@@ -330,7 +330,8 @@ impl PreparedEffect {
             .map(|m| {
                 let j = model.tree.joints.get(m.joint)?;
                 let k = j.dobjs.iter().position(|&d| d == m.dobj)?;
-                Some((m.joint, k))
+                // (a copy has the materials of the joint it copies)
+                Some((j.instance.map_or(m.joint, |i| i.source), k))
             })
             .collect();
         let mut tables = HashMap::new();

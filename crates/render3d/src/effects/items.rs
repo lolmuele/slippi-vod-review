@@ -47,9 +47,15 @@ pub enum When {
     /// It has been in its state for so many frames (its script sets the value its code waits
     /// for).
     Age(u32),
+    /// Someone caught it as it flew or lay there, in the middle of another action: into one of
+    /// these states. (Picking it up is an action whose script has the effect.)
+    Caught(&'static [u8]),
     /// Its owner has been in this action for one of these numbers of frames.
     Owner(u16, &'static [u32]),
 }
+
+/// Picking an item up from the ground (`LightGet`, `HeavyGet`).
+const PICKING_UP: std::ops::RangeInclusive<u16> = 92..=93;
 
 /// The "joint" of a chain's far end ([`ItemEffect::joint`]).
 pub const END: usize = usize::MAX;
@@ -65,6 +71,13 @@ pub fn starts(when: When, before: Option<&Now>, now: Option<&Now>) -> bool {
         When::Made => before.is_none(),
         When::Gone => false,
         When::Enter(states) => entered && states.contains(&n.state),
+        When::Caught(states) => {
+            let picked_up = n.owner_in.is_some_and(|(a, _)| PICKING_UP.contains(&a));
+            entered
+                && before.is_some_and(|b| !states.contains(&b.state))
+                && states.contains(&n.state)
+                && !picked_up
+        }
         When::Left(state) => entered && before.is_some_and(|b| b.state == state),
         When::While(state) => entered && state == n.state,
         When::Every { state, frames } => state == n.state && n.age.is_multiple_of(frames.max(1)),
@@ -221,6 +234,9 @@ pub const ITEMS: &[ItemEffect] = &[
     // her bombs, Link's and Young Link's
     it(&[0x5D], When::Enter(&[3]), g(0x19), Hold::Fixed),
     it(&[0x3A, 0x3B], When::Enter(&[5]), g(0x43), Hold::Fixed),
+    // a bomb or a turnip caught in the air
+    it(&[0x3A, 0x3B], When::Caught(&[0]), g(0x5B), Hold::Joint),
+    it(&[0x63], When::Caught(&[0, 4]), g(0x5B), Hold::Joint),
     // Young Link's fire arrow in the ground
     it(&[0x41], When::Enter(&[4]), g(0x92), Hold::Space).off([0.0, 0.0, 5.0]),
     // Yoshi's egg breaking, the egg he lays breaking, his down B's stars
@@ -405,6 +421,14 @@ mod tests {
         // (standing still in hitlag is not once more)
         assert!(!starts(when, Some(&grab(20)), Some(&grab(20))));
         assert!(!starts(when, Some(&grab(20)), Some(&grab(21))));
+        let held = |state, action| Now {
+            owner_in: Some((action, 3)),
+            ..now(state, 0, [0.0; 2])
+        };
+        let caught = |from, to| starts(When::Caught(&[0, 4]), Some(&fly), Some(&held(from, to)));
+        // (picked up from the ground its script has the effect)
+        assert!(caught(4, 29) && !caught(4, 92) && !caught(2, 29));
+        assert!(!starts(When::Caught(&[0]), None, Some(&held(0, 29))));
     }
 
     #[test]

@@ -29,6 +29,7 @@ use svr_render3d::wardrobe::Worn;
 use svr_render3d_gl::{Frame as GlFrame, StageRenderer, Style};
 
 /// External character ids of Zelda and Sheik (each can become the other mid-game).
+const SAMUS: u8 = 16;
 const ZELDA: u8 = 18;
 const SHEIK: u8 = 19;
 
@@ -227,12 +228,14 @@ struct Beside {
 impl Beside {
     /// By what track `t` does on frame index `i` (Nana comes on Popo's platform).
     fn of(t: &PlayerTrack, i: usize) -> Option<Beside> {
-        let state = t.at(i)?.state;
+        let now = t.at(i)?;
+        let state = now.state;
         let kind = match state {
             12 | 13 if !t.follower => Kind::Platform,
             ENTRY_START | ENTRY_END => Kind::Stand,
             277 | 332 => Kind::Egg,
             290 | 291 => Kind::Star,
+            _ if now.character == SAMUS => props::beam(state)?,
             _ => return None,
         };
         let same = |s: u16| match kind {
@@ -280,6 +283,7 @@ impl Beside {
                 size * f.props.growing.map_or(1.0, |g| g.size(self.since)),
             ),
             Kind::Star => on(moves::Y_ROT_N, size),
+            Kind::Beam(_) => on(moves::THROW_N, size),
         }
     }
 }
@@ -305,7 +309,7 @@ fn gulped(fighters: &[Fighter], game: &GameFrames, k: usize, i: usize) -> bool {
 /// shown fighters that have an animation for a victim in that state, one holding someone
 /// (grab or throw states) first, then the nearest. The replay doesn't name the thrower; this is
 /// our own choice and only matters with more than two fighters.
-fn thrower<'a>(
+pub(super) fn thrower<'a>(
     fighters: &'a [Fighter],
     models: &[(usize, u8)],
     game: &GameFrames,
@@ -449,7 +453,7 @@ pub fn pose(
                 // (Nana is on Popo's stand)
                 let own = b.kind != Kind::Stand || track.is_some_and(|t| !t.follower);
                 let p = f.props.get(b.kind).filter(|_| own)?;
-                Some((b.kind, p.pose(b.place(f, p, s, &joints)?, b.since)))
+                Some((b.kind, p.pose(b.place(f, p, s, &joints)?, b.since, s.state_age)))
             });
             let casts = !hidden && screen_at.is_none() && track.is_some_and(|t| !t.follower);
             let caster = casts.then(|| Caster {
@@ -545,6 +549,7 @@ impl FighterGpu {
                     .and_then(|l| l.iter_mut().find(|(k, _)| k == kind))
             {
                 r.update_vertices(gl, &p.meshes);
+                r.update_materials(&p.meshes.iter().map(|m| m.material).collect::<Vec<_>>());
                 r.set_visible(&p.visible);
             }
         }

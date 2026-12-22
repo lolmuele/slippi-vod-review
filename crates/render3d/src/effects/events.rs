@@ -580,6 +580,35 @@ pub fn parting_events<'s>(
     out
 }
 
+/// The star Kirby makes where he touches something (`ftKb_SpecialN_800F1DAC`,
+/// `ftKb_SpecialN_800F1F1C`).
+pub const KIRBYS_STAR: u16 = 0x49E;
+
+/// For so many frames after he touched something he makes no other star.
+const STAR_WAITS: usize = 5;
+
+/// Where from his place Kirby makes a star on the last frame of `run`, whether he was in the air
+/// on each and what he did (oldest first): under him as he lands, at his side as he bounces off a
+/// wall (`toward` it: -1 left, 1 right), over him off a ceiling. Him only touching one shows
+/// nowhere in a replay.
+pub fn star(run: &[(bool, u16)], toward: f32) -> Option<Vec3> {
+    let (&(airborne, state), past) = run.split_last()?;
+    let begins = past.last().is_some_and(|(_, s)| *s != state);
+    match state {
+        // techs on a wall, bouncing off or stopping at one
+        202 | 203 | 247 | 249 if begins => return Some(Vec3::new(SIDE * toward, MIDDLE, 0.0)),
+        // the same with a ceiling
+        204 | 248 | 250 if begins => return Some(Vec3::Y * 2.0 * MIDDLE),
+        _ => {}
+    }
+    let flew = past.len() >= STAR_WAITS && past.iter().rev().take(STAR_WAITS).all(|(a, _)| *a);
+    (!airborne && flew).then_some(Vec3::ZERO)
+}
+
+/// How far Kirby's sides are from his middle and that from the ground, about.
+const SIDE: f32 = 4.0;
+const MIDDLE: f32 = 5.0;
+
 /// The landing a fighter went through within one frame, when it touched the ground in state
 /// `before` and was grabbed or hit there before the frame was over, so that the replay shows it
 /// in state `now` instead: its action, whose script had its start.
@@ -689,6 +718,25 @@ pub fn hit_point(victim: Vec3, attackers: impl IntoIterator<Item = Vec3>, reach:
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn kirby_makes_a_star_where_he_touches() {
+        let land = |flew: usize| {
+            let mut run = vec![(false, 14); 6 - flew];
+            run.extend(vec![(true, 29); flew]);
+            run.push((false, 42));
+            star(&run, 1.0)
+        };
+        assert_eq!(land(6), Some(Vec3::ZERO));
+        assert_eq!(land(5), Some(Vec3::ZERO));
+        // not again at once
+        assert_eq!((land(4), land(0)), (None, None));
+        let bounce = |state| star(&[(true, 88), (true, state)], -1.0);
+        assert!(bounce(247).is_some_and(|v| v.x < 0.0 && v.y > 0.0));
+        assert!(bounce(248).is_some_and(|v| v.x == 0.0 && v.y > 0.0));
+        assert_eq!(bounce(88), None);
+        assert_eq!(star(&[(true, 247), (true, 247)], 1.0), None);
+    }
 
     #[test]
     fn a_star_ko_flies_away_and_is_gone() {

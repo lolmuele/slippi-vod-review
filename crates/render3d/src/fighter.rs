@@ -1111,14 +1111,14 @@ fn soles(a: &Archive, root: u32) -> Option<[u8; 2]> {
 pub struct Spread {
     /// Five all over the body, taken one after the other (`ftData` +0x54).
     pub turns: [u8; 5],
-    /// One in its middle (`ftData` +8: +0x10).
-    pub middle: u8,
+    /// The hand that holds items (`ftData` +8: +0x10).
+    pub hand: u8,
 }
 
 impl Spread {
     /// The bones a script names for them.
     pub const TURNS: u8 = 0x8D;
-    pub const MIDDLE: u8 = 0x8E;
+    pub const HAND: u8 = 0x8E;
 
     fn read(a: &Archive, root: u32) -> Option<Spread> {
         let part = |at: u32| u8::try_from(a.u32(at).ok()?).ok();
@@ -1130,7 +1130,7 @@ impl Spread {
         let at = a.ptr(root.checked_add(8)?).ok()??;
         Some(Spread {
             turns,
-            middle: a.u8(at.checked_add(0x10)?).ok()?,
+            hand: a.u8(at.checked_add(0x10)?).ok()?,
         })
     }
 
@@ -1143,7 +1143,7 @@ impl Spread {
                 *turn = turn.wrapping_add(1);
                 Some(part)
             }
-            Spread::MIDDLE => Some(self.middle),
+            Spread::HAND => Some(self.hand),
             _ => None,
         }
     }
@@ -1158,13 +1158,13 @@ mod tests {
     fn effects_spread_over_the_body_in_turn() {
         let s = Spread {
             turns: [4, 9, 13, 20, 27],
-            middle: 6,
+            hand: 6,
         };
         let mut turn = 3;
         let parts: Vec<_> = (0..4).map(|_| s.part(Spread::TURNS, &mut turn)).collect();
         assert_eq!(parts, [Some(20), Some(27), Some(4), Some(9)]);
         assert_eq!(
-            (s.part(Spread::MIDDLE, &mut turn), s.part(12, &mut turn)),
+            (s.part(Spread::HAND, &mut turn), s.part(12, &mut turn)),
             (Some(6), None)
         );
         assert_eq!(turn, 7);

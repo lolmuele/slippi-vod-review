@@ -57,6 +57,14 @@ pub fn active(script: &Script, t: f32) -> [Option<Hitbox>; HITBOXES] {
     on
 }
 
+/// The hitboxes without damage that `script` puts on as its time goes from after `from` (`None`: it
+/// starts) up to `to`, and leaves on: a throw's that only make sparks on the one thrown.
+pub fn taps(script: &Script, from: Option<f32>, to: f32) -> impl Iterator<Item = Hitbox> {
+    let new = script.between(from, to);
+    let on = active(script, to).into_iter().flatten();
+    on.filter(move |h| h.damage == 0 && new.contains(&Event::Hitbox(*h)))
+}
+
 /// Whether a hitbox of `damage` can have dealt `dealt` percent in action `state`: a move used
 /// again and again wears down to 55 %, a fresh one deals 5 % more, and a charged smash attack
 /// (`AttackS4Hi` to `AttackLw4`) up to 1.3671 times as much.
@@ -353,6 +361,30 @@ mod tests {
         let on = active(&s, 5.0);
         assert!(on[0].is_none() && on[1].is_some());
         assert_eq!(active(&s, 6.0), [None; 4]);
+    }
+
+    #[test]
+    fn a_hitbox_without_damage_taps_once() {
+        let tap = Hitbox {
+            damage: 0,
+            ..hitbox(0, 0)
+        };
+        let s = Script {
+            events: vec![
+                (2.0, Event::Hitbox(tap)),
+                (2.0, Event::Hitbox(hitbox(1, 0))),
+                (4.0, Event::HitboxesOff),
+                (5.0, Event::Hitbox(tap)),
+                (6.0, Event::HitboxesOff),
+            ],
+            ..Script::default()
+        };
+        let on = |from, to| taps(&s, from, to).collect::<Vec<_>>();
+        assert_eq!(on(None, 2.0), [tap]);
+        assert_eq!(on(Some(1.5), 2.5), [tap]);
+        assert_eq!(on(Some(2.5), 3.5), []);
+        // on and off again in one frame
+        assert_eq!(on(Some(4.5), 6.0), []);
     }
 
     #[test]

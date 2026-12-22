@@ -1,13 +1,14 @@
 //! The models a fighter's code sets beside it, one at a time (the game's `x20A0_accessory`; from
 //! the Melee decompilation, `ft_0D4D.c`, `ft_0C31.c`, `ftCo_YoshiEgg.c`, `ftCo_ThrownKirby.c`; our
 //! own code): the platform it comes back on, the stand it appears on at the start, the egg Yoshi
-//! laid it in and the star Kirby spat it out as.
+//! laid it in, the star Kirby spat it out as and the Grapple Beam Samus throws with
+//! (`ftSs_Init_CreateThrowGrappleBeam`).
 
 use crate::LoadError;
-use crate::anim::rest_pose;
-use crate::effects::{EffectModel, PosedEffect, PreparedEffect};
+use crate::anim::{Srt, rest_pose};
+use crate::effects::{Changes, EffectModel, PosedEffect, PreparedEffect};
 use crate::fighter::FighterAssets;
-use crate::hsd::aobj::load_anim_joint;
+use crate::hsd::aobj::{load_anim_joint, load_mat_anim_joint};
 use crate::hsd::archive::{Archive, HsdError, Result};
 use crate::hsd::scene::load_joint;
 use crate::iso::GameFiles;
@@ -24,6 +25,8 @@ pub enum Kind {
     Stand,
     Egg,
     Star,
+    /// The Grapple Beam in a throw: forward, back, up, down.
+    Beam(u8),
 }
 
 /// The fighter's attribute of each one's size.
@@ -34,12 +37,22 @@ const STAR_SIZE: u16 = 0xDC;
 
 /// Where the fighters' common file names the platform and the stand (`ftLoadCommonData`), and a
 /// fighter's file its own things (`ftData` +0x48): the third of Yoshi's is the egg, the fourth of
-/// Kirby's the star.
+/// Kirby's the star, the fifth of Samus's her beam.
 const PLATFORM: u32 = 0x20;
 const STAND: u32 = 0x40;
 const THINGS: u32 = 0x48;
 const EGG: (&str, u32) = ("PlYs.dat", 3);
 const STAR: (&str, u32) = ("PlKb.dat", 4);
+const BEAM: (&str, u32) = ("PlSs.dat", 4);
+/// Her first throw (`ThrowF`), and how many there are.
+const THROW: u16 = 219;
+const THROWS: u8 = 4;
+
+/// Which beam she throws with in action `state`.
+pub fn beam(state: u16) -> Option<Kind> {
+    let n = u8::try_from(state.checked_sub(THROW)?).ok()?;
+    (n < THROWS).then_some(Kind::Beam(n))
+}
 
 /// How the fighters come in, from `p_ftCommonData` (+0x6BC, +0x6C0, +0x6C4).
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -107,16 +120,23 @@ pub struct Prop {
 }
 
 impl Prop {
-    fn new(a: &Archive, kind: Kind, joint: u32, anim: Option<u32>) -> Result<Prop> {
+    /// The model `joint` with the animations `anims`, each joint's the last of them that has one
+    /// for it, and its materials' one.
+    fn new(a: &Archive, kind: Kind, joint: u32, anims: &[u32], materials: Option<u32>) -> Result<Prop> {
         let tree = load_joint(a, joint)?;
-        let anims = match anim {
-            Some(anim) => load_anim_joint(a, anim)?,
-            None => Vec::new(),
-        };
+        let mut merged = Vec::new();
+        for &anim in anims {
+            let own = load_anim_joint(a, anim)?;
+            merged.resize_with(own.len().max(merged.len()), || None);
+            for (to, from) in merged.iter_mut().zip(own) {
+                *to = from.or(to.take());
+            }
+        }
+        let mat_anims = materials.map(|m| load_mat_anim_joint(a, m)).transpose()?;
         // (the egg by its first joint inside; the platform's own place is nowhere)
         let held = usize::from(kind == Kind::Egg);
         let undo = match kind {
-            Kind::Platform => Mat4::IDENTITY,
+            Kind::Platform | Kind::Beam(_) => Mat4::IDENTITY,
             _ => pose(&tree, &rest_pose(&tree), Mat4::IDENTITY)
                 .get(held)
                 .map_or(Mat4::IDENTITY, |m| Mat4::from_translation(-m.w_axis.truncate())),
@@ -126,8 +146,8 @@ impl Prop {
             // (until the fighter leaves it)
             frames: 0.0,
             tree,
-            anims,
-            mat_anims: Vec::new(),
+            anims: merged,
+            mat_anims: mat_anims.unwrap_or_default(),
             emits: Vec::new(),
         };
         let mut textures = Textures::default();
@@ -140,9 +160,29 @@ impl Prop {
         })
     }
 
-    /// It `to` a place, `age` frames after it appeared.
-    pub fn pose(&self, to: Mat4, age: f32) -> PosedEffect {
-        self.model.pose(age, to * self.undo)
+    /// It `to` a place, `age` frames after it appeared. What of a beam doesn't go round and round
+    /// goes on with the throw, which is `action` frames in.
+    pub fn pose(&self, to: Mat4, age: f32, action: f32) -> PosedEffect {
+        let anims = &self.model.model.anims;
+        let once = |j: usize| {
+            anims
+                .get(j)
+                .and_then(Option::as_ref)
+                .is_some_and(|a| !a.looping())
+        };
+        let with_throw = |j: usize| (matches!(self.kind, Kind::Beam(_)) && once(j)).then_some(action);
+        // (the beam's first joint is put on the hand whatever its own animation says)
+        let first = |j: usize, s: &mut Srt| {
+            if j == 0 && matches!(self.kind, Kind::Beam(_)) {
+                (s.rot, s.trans, s.scale) = ([0.0; 3], [0.0; 3], [1.0; 3]);
+            }
+        };
+        let changes = Changes {
+            joints: &first,
+            clocks: &with_throw,
+            ..Changes::default()
+        };
+        self.model.pose_with(age, to * self.undo, &changes)
     }
 
     /// Its meshes, for a renderer to set up.
@@ -158,6 +198,7 @@ impl Prop {
             Kind::Stand => own(STAND_SIZE) * f.scale,
             Kind::Egg => own(EGG_SIZE),
             Kind::Star => own(STAR_SIZE),
+            Kind::Beam(_) => f.scale,
         }
     }
 }
@@ -205,6 +246,9 @@ impl Props {
         if codes.contains(&"Kb") {
             read(STAR.0, &mut out, &|b, out| out.own(b, Kind::Star, STAR.1));
         }
+        if codes.contains(&"Ss") {
+            read(BEAM.0, &mut out, &|b, out| out.beams(b));
+        }
         (out, errors)
     }
 
@@ -220,9 +264,27 @@ impl Props {
         let at = a.ptr(root.saturating_add(PLATFORM))?.ok_or_else(missing)?;
         let joint = a.ptr(at)?.ok_or_else(missing)?;
         let anim = a.ptr(at.saturating_add(4))?;
-        self.all.push(Prop::new(&a, Kind::Platform, joint, anim)?);
+        self.all
+            .push(Prop::new(&a, Kind::Platform, joint, anim.as_slice(), None)?);
         if let Some(joint) = a.ptr(root.saturating_add(STAND))? {
-            self.all.push(Prop::new(&a, Kind::Stand, joint, None)?);
+            self.all.push(Prop::new(&a, Kind::Stand, joint, &[], None)?);
+        }
+        Ok(())
+    }
+
+    /// Samus's beam: a model, a list with an animation for each throw, one for all of them and
+    /// one of its materials.
+    fn beams(&mut self, file: &[u8]) -> Result<()> {
+        let data = crate::fighter::FighterData::parse(file)?;
+        let missing = || HsdError::Malformed("Samus without her beam".into());
+        let a = &data.archive;
+        let at = |o: u32, n: u32| a.ptr(o.saturating_add(n))?.ok_or_else(missing);
+        let own = at(at(data.root(), THINGS)?, 4 * BEAM.1)?;
+        let (joint, throws, all, materials) = (at(own, 0)?, at(own, 4)?, at(own, 8)?, at(own, 12)?);
+        for n in 0..THROWS {
+            let anims = [all, at(throws, 4 * u32::from(n))?];
+            let beam = Prop::new(a, Kind::Beam(n), joint, &anims, Some(materials))?;
+            self.all.push(beam);
         }
         Ok(())
     }
@@ -233,7 +295,7 @@ impl Props {
         let a = &data.archive;
         let list = a.ptr(data.root().saturating_add(THINGS))?.ok_or_else(missing)?;
         let joint = a.ptr(list.saturating_add(4 * nth))?.ok_or_else(missing)?;
-        self.all.push(Prop::new(a, kind, joint, None)?);
+        self.all.push(Prop::new(a, kind, joint, &[], None)?);
         if kind == Kind::Egg {
             let own = data.special_attributes();
             let at = |o: usize| own.get(o / 4).copied().filter(|v| v.is_finite());
@@ -258,6 +320,12 @@ mod tests {
         let root = b.alloc(0x60);
         b.public("ftLoadCommonData", root);
         assert!(Props::default().common(&b.build()).is_err());
+    }
+
+    #[test]
+    fn a_throw_has_its_beam() {
+        assert_eq!((beam(219), beam(222)), (Some(Kind::Beam(0)), Some(Kind::Beam(3))));
+        assert_eq!((beam(218), beam(223)), (None, None));
     }
 
     #[test]
@@ -307,7 +375,7 @@ mod tests {
             eprintln!("SVR_MELEE_ISO not set: skipped");
             return;
         };
-        let (props, errors) = Props::load(&mut files, &["Ys", "Kb"]);
+        let (props, errors) = Props::load(&mut files, &["Ys", "Kb", "Ss"]);
         assert!(errors.is_empty(), "{errors:?}");
         assert!(props.entrance.is_some() && props.growing.is_some());
         let fox = FighterAssets::load_costume(&mut files, "Fx", 0).unwrap();
@@ -316,6 +384,7 @@ mod tests {
             let p = props.get(kind).unwrap();
             p.pose(
                 Mat4::from_translation(feet) * Mat4::from_scale(Vec3::splat(p.size(&fox))),
+                age,
                 age,
             )
         };
@@ -335,6 +404,11 @@ mod tests {
                 .zip(&later.meshes)
                 .any(|(a, b)| a.pos != b.pos)
         );
+        // each throw has its own beam
+        for n in 0..THROWS {
+            let shown = at(Kind::Beam(n), 10.0);
+            assert!(!shown.meshes.is_empty());
+        }
         // the stand is right under the feet, the egg and the star around their joint
         let (low, high) = bounds(&at(Kind::Stand, 0.0));
         assert!(

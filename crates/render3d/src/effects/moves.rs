@@ -454,6 +454,8 @@ const GANON: &[&str] = &["Gn"];
 pub const TRANS_N: u8 = 1;
 const X_ROT_N: u8 = 2;
 pub const Y_ROT_N: u8 = 3;
+/// Where a thrown fighter is held.
+pub const THROW_N: u8 = 51;
 const HIP_N: u8 = 4;
 const WAIST_N: u8 = 5;
 const L_FOOT: u8 = 9;
