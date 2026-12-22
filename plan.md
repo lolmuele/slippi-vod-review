@@ -83,9 +83,9 @@ It is written so that independent agents can each pick up one step, finish it, a
 | 6.5 | HQ 3D render backend (melee-3d-viewer in a headless browser → video) | R2, 6.2 | todo |
 | 6.6 | Live 3D view (Rust port of melee-3d-viewer's renderer) | R2, 2.3 | done (first version; open work in 6.7) |
 | 6.7 | 3D view polish and missing pieces (follow-ups to 6.6) | 6.6 | done (parts 1–2 merged: replay reading, shield draw order, status tints, stage backgrounds; part 3: particles, hit sparks, dust, sword trails, Fox/Falco shine and Firebird, game-like follow camera; part 4: the game's camera ported from the decompilation; part 5: Pokémon Stadium's screen, stage and hit quakes, script effects and launch smoke from the decompilation; part 6: element hit effects and the special moves' own effects from the decompilation, Firefox's body turn; part 7: the game's colour animations, shields, shield hits and breaks, the KO blast's colours, Illusion/Phantasm afterimages and more fighters' move effects, all from the decompilation; part 8: every remaining effect, items, held items, props, poses, hair and capes, stages' own logic, lighting, Kirby's copies and the game's HUD, cross-checked with the decompilation; what is left is listed in the step) |
-| 7.1 | Take-over stage A (simplest working approach from R3; trying R3's Gecko code in the playback Dolphin first, branch `step/7.1-takeover`) | R3, 6.1 | in progress |
+| 7.1 | Take-over (Gecko codes in our own playback Dolphin folder; what R3 called stage B) | R3, 6.1 | done |
 | 7.2 | Take-over UX in the viewer | 7.1, 2.3 | todo |
-| 7.3 | Take-over stage B: patched playback Dolphin (optional) | 7.2 | todo |
+| 7.3 | Take-over stage B: patched playback Dolphin (optional) | 7.2 | not needed (7.1 does it without a fork) |
 | 8.1 | Packaging: Linux AppImage + Windows installer | 0.1 | done (X11 + Mesa tested in CI; Wayland and NVIDIA untested) |
 | 8.2 | Release workflow + first-run setup wizard | 8.1, 6.1 | done (publishing runs on the first `v*` tag; dry run tested) |
 | R4  | Research: mistake taxonomy, signals and labelled ground truth (execution vs decision) ([report](docs/research/R4-mistakes.md)) | 5.1 | in progress (report and labelling sheet done; waiting for the owner's labels) |
@@ -171,6 +171,10 @@ but they aren't tested), live spectating of games in progress.
 | 2026-12-09 | Replays still missing are listed in a **non-modal "Missing replays" window** (Locate… / Search the library again; "Keep this file" when another replay is at the path). Locating one also finds the others in the picked folder, and replays the library indexes later are checked by themselves | The tabs stay usable (markers, drawings) while the user looks. A whole folder moved is one pick, and a session opened at start, before the library's first scan has finished, still finds its replays |
 | 2026-12-07 | Step backwards with an **exact seek to frame N−1**, never mpv's `frame-back-step` | `frame-back-step` stalled on 6/30 back-steps in R0b; exact seeks were 100 % exact and fast |
 | 2026-12-08 | Take-over stage A = **TM-CE Lab savestate from `tm_replay`** (MIT; what rwing uses); stage B = **spike a Gecko code + `shouldResync: false`** in our playback user folder before any fork (see [R3](docs/research/R3-takeover.md)) | The exporter exists and works on our fixtures; Dolphin savestates can't move between playback and TM-CE. Playback's overwrites are inputs, plus position/RNG only when resync is on, which the comm file can turn off |
+| 2026-12-22 | **Take-over runs in Slippi's own playback Dolphin** with two Gecko codes in our user folder (R3's stage B, as a spike first, then the main path); the TM-CE savestate route, `tm_replay` and a Dolphin fork are dropped | The spike worked at once: the game is exact up to frame N (same inputs and state as the recorded replay), needs no other ISO, no menus and no game-derived files, works in doubles and with items and stage state, and goes on after the replay's end. 5 s to the lead-in, 24 s at the end of an 8-minute game (software graphics) |
+| 2026-12-22 | The codes are **the installed Slippi codes with ours in front**, read from the user's `Sys/GameSettings/GALE01r2.ini` at launch; a Dolphin whose codes don't look as expected is refused | Dolphin allows one code per address and the last one wins, so ours must contain Slippi's. Reading them keeps working when offsets in them move, and nothing of Slippi's is copied into this repo |
+| 2026-12-22 | **Controllers come from the user's netplay Dolphin settings**, and the game itself gives the first one plugged in to the taken-over player (the next to a freed one); a keyboard layout is added when only the adapter is set up | No controller setup in this app, and no need to plug into the port the player had |
+| 2026-12-22 | **Going back = a Dolphin save state** made by the app at the start of the lead-in (a hotkey bound to a named pipe), loaded with F1; Dolphin's other hotkeys are off in this folder | A retry takes 0.4 s instead of a restart. Playback Dolphin seeks with the arrow keys and pauses with Space, which collides with playing on the keyboard |
 | 2026-12-07 | **Take-over is staged**: research first, then the simplest working approach (savestate / TM CE), then optionally a patched playback Dolphin | Smooth take-over probably needs C++/ASM changes to Slippi; it shouldn't block the rest of the app |
 | 2026-12-07 | Session files reference replays by **path + content hash**, never by path alone | Lets missing replays be relinked, and keeps portable sessions possible later |
 | 2026-12-07 | Internal time unit is the **Slippi frame index** (integer, starts at −123) everywhere: markers, events, drawings, video sync | One unit, no float drift; matches peppi and slippi-js |
@@ -1060,14 +1064,16 @@ Goal: at frame N of a replay, hand control of port X to a real controller with t
   - [x] Kirby's copy-ability hats. _Part 8, from the decompilation._
 - **Done when:** each item above is matched against the game in Dolphin or listed with the owner's decision.
 
-### 7.1 Take-over stage A
+### 7.1 Take-over
 - **Touches:** `crates/takeover/`
 - **Do:** implement the approach R3 recommends as "simplest that works". Expected shape:
-  - [ ] Given `(replay, frame, port)`, prepare whatever state is needed (Dolphin savestate, TM CE
+  - [x] Given `(replay, frame, port)`, prepare whatever state is needed (Dolphin savestate, TM CE
         Lab state, …) and launch the right Dolphin + ISO with as few manual steps as possible.
-  - [ ] Clear step-by-step instructions shown in-app for any steps that stay manual.
+  - [x] Clear step-by-step instructions shown in-app for any steps that stay manual.
 - **Done when:** the coach can go from "paused at a frame" to "controlling port X in that
   situation" in under ~30 s, on Linux and Windows.
+- _Done with R3's stage B instead: see the decision log (2026-12-22) and the notes. The texts for the user come with
+  `TakeOverEvent::Starting`; 7.2 shows them. What follows was the plan before that:_
 - _R3: export a TM-CE Lab savestate (`.gci`) with the `tm_replay` crate (MIT) into the netplay Dolphin's
   `User/GC/USA/Card A` GCI folder, launch the user's TM-CE ISO, then Lab → Import is manual. Check the frame range
   and catch panics (it indexes out of bounds); show the frame really exported (it moves back to a "safe" frame,
@@ -2820,3 +2826,26 @@ _(Append here: gotchas, deviations from the plan, things the next agent must kno
   ISO here): whether renders now dump faster than real time, keep every frame (the tail check allows 30 missing end
   frames), and have no music needs a render on a machine with Dolphin. Renders made before keep their music; the
   slider and mute work for them too.
+- **2026-12-22 · 7.1 take-over** (`crates/takeover`; `TakeOverCommand` / `TakeOverEvent` in `crates/core/src/msg.rs`, the
+  service runs in the app, no UI yet):
+  - `code.rs` builds the codes, `ppc.rs` encodes the instructions, `setup.rs` writes the user folder
+    (`<data>/dolphin/takeover/user`, separate from Watch and renders), `remote.rs` presses the save / load state hotkeys,
+    `service.rs` runs it. The codes are tested on a small PowerPC interpreter in `code.rs`; it can't tell whether an
+    address in the game is right, so changes there need a run with Dolphin.
+  - Try it: `cargo run -p svr-takeover --example takeover -- <replay> <frame> <port>`; `--record DIR` saves the take-over
+    as a replay (Dolphin's `SlippiRegenerateReplays`), which is how it was checked: inputs and state equal to the
+    original up to N (but for the last digit of `y` on one frame of the entry), the taken port follows the controller
+    from N on, the others keep the recorded inputs until the replay's end. `TakeOverConfig::record_to` could become
+    "save this take-over as a replay".
+  - Facts: at `0x8006b0dc` (once per fighter) `0x618(r31)` is the controller port the fighter reads and `0xc(r31)` its
+    player; the pads are at `0x804c21cc`, 0x44 bytes per port, `+0x41` = 0xff when nothing is plugged in. The section
+    in `Hotkeys.ini` is `[Hotkeys1]`. Dolphin's MemoryWatcher (Linux) shows game memory live; its socket path must be
+    shorter than 108 characters.
+  - `shouldResync` (position corrections) stays on before N and is switched off from N on inside the game.
+  - **Checked:** Linux, on Xvfb, keyboard and simulated controllers, 1v1, doubles, Ice Climbers, quit and finished
+    replays, going back after the end and after quitting. **Not checked:** a real GameCube adapter, Windows (there
+    Dolphin makes the pipe itself, `\\.\pipe\slippibot1`; if that fails, `Running { again: false }` and F2 then F1 still
+    work), replays older than 3.19 (none here), sound.
+  - For 7.2: show the `notes` of `Starting`; when `again` is false say to press F2 first; a take-over closes with the
+    app. Dolphin reads the controllers in the background too (`BackgroundInput`), so F1 / F2 also count while another
+    window is in front.

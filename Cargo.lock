@@ -77,6 +77,7 @@ dependencies = [
  "svr-render3d",
  "svr-render3d-gl",
  "svr-replay",
+ "svr-takeover",
  "tempfile",
  "uuid",
 ]
@@ -2955,6 +2956,15 @@ dependencies = [
 [[package]]
 name = "svr-takeover"
 version = "0.1.0"
+dependencies = [
+ "crossbeam-channel",
+ "peppi",
+ "rustix 1.1.6",
+ "svr-core",
+ "svr-dolphin",
+ "svr-replay",
+ "tempfile",
+]
 
 [[package]]
 name = "syn"

@@ -280,6 +280,8 @@ impl SvrApp {
                         services.send(Command::Dolphin(retry));
                     }
                 }
+                // Nothing in the UI starts a take-over yet (7.2).
+                Event::TakeOver(_) => {}
             }
         }
     }

@@ -111,6 +111,11 @@ impl FileKey {
     }
 }
 
+/// The ISO's status, for a caller that doesn't need its hash.
+pub fn check_iso(chosen: Option<&Path>, launcher_settings: Option<&Path>) -> IsoStatus {
+    iso_status(resolve_iso(chosen, launcher_settings), &HashMap::new()).0
+}
+
 /// The ISO's status from its header, and whether its hash still has to be computed.
 fn iso_status(
     found: Option<(PathBuf, bool)>,
@@ -346,6 +351,7 @@ impl Service<'_> {
             iso,
             comm: comm_path.clone(),
             dump: None,
+            cout: false,
             env: Vec::new(),
         };
         let child = spec

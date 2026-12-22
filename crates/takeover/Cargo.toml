@@ -8,6 +8,17 @@ license.workspace = true
 publish = false
 
 [dependencies]
+svr-core.workspace = true
+svr-dolphin.workspace = true
+svr-replay.workspace = true
+crossbeam-channel.workspace = true
+peppi.workspace = true
+
+[target.'cfg(unix)'.dependencies]
+rustix.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
 
 [lints]
 workspace = true

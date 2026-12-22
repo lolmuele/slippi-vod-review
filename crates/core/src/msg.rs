@@ -13,6 +13,7 @@ pub enum Command {
     Settings(SettingsCommand),
     Index(IndexCommand),
     Dolphin(DolphinCommand),
+    TakeOver(TakeOverCommand),
     /// Stop all services (sent when the app closes).
     Shutdown,
 }
@@ -23,6 +24,7 @@ pub enum Event {
     Settings(SettingsEvent),
     Index(IndexEvent),
     Dolphin(DolphinEvent),
+    TakeOver(TakeOverEvent),
 }
 
 // Sent once per settings change, so the size of `Update` doesn't matter (and boxing would change the API).
@@ -255,4 +257,62 @@ pub enum OpenProblem {
     NoIso(IsoStatus),
     /// Dolphin couldn't be started or its files written.
     Failed(String),
+}
+
+/// Who plays a port during a take-over (7.1).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum TakeOverRole {
+    /// Keeps doing what the replay recorded, until the replay ends.
+    #[default]
+    Replay,
+    /// The person taking over: the first controller plugged in.
+    You,
+    /// Freed from the replay: the next controller plugged in plays it, else it stands still.
+    Free,
+}
+
+/// Play on from a frame of a replay.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TakeOver {
+    pub replay: PathBuf,
+    /// The first frame the controller plays.
+    pub frame: Frame,
+    /// Frames of the replay shown before that, to get ready.
+    pub lead_in: u32,
+    /// By port (0 = P1). Ports nobody plays on are ignored.
+    pub roles: [TakeOverRole; 4],
+    /// Use this controller port (0-3) for [`TakeOverRole::You`] instead of the first plugged in.
+    pub controller: Option<u8>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum TakeOverCommand {
+    /// Start it (a take-over still running is closed first). The paths are the settings'
+    /// overrides, as in [`DolphinCommand`].
+    Start {
+        setup: TakeOver,
+        dolphin: Option<PathBuf>,
+        iso: Option<PathBuf>,
+    },
+    /// Go back to the start of the lead-in, like the key in Dolphin's window does.
+    Again,
+    /// Close the take-over's Dolphin.
+    Stop,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum TakeOverEvent {
+    /// Dolphin is starting and running through the replay up to the lead-in. `notes` are for the
+    /// user: which controller plays and which keys do what.
+    Starting {
+        setup: TakeOver,
+        notes: Vec<String>,
+    },
+    /// The lead-in is on screen. `again`: whether the retry point was saved.
+    Running {
+        again: bool,
+    },
+    /// Dolphin was closed.
+    Ended,
+    Failed(OpenProblem),
 }
