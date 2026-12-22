@@ -57,25 +57,6 @@ pub fn sphere(rings: u32, segments: u32) -> WorldMesh {
     mesh(pos, nrm, indices, Cull::Back, true)
 }
 
-/// A flat round platform: a disc of radius 1 on top (y = 0) with a rim down to y = −1, opaque.
-pub fn platform(segments: u32) -> WorldMesh {
-    let segments = segments.max(3);
-    let (mut pos, mut nrm, mut indices) = (vec![0.0, 0.0, 0.0], vec![0.0, 1.0, 0.0], Vec::new());
-    for j in 0..=segments {
-        let t = std::f32::consts::TAU * j as f32 / segments as f32;
-        let (x, z) = (t.cos(), t.sin());
-        // top rim, then the side's top and bottom
-        pos.extend([x, 0.0, z, x, 0.0, z, x * 0.8, -1.0, z * 0.8]);
-        nrm.extend([0.0, 1.0, 0.0, x, 0.0, z, x, 0.0, z]);
-    }
-    for j in 0..segments {
-        let (k, n) = (1 + 3 * j, 1 + 3 * (j + 1));
-        indices.extend([0, k, n]);
-        indices.extend([k + 1, k + 2, n + 1, n + 1, k + 2, n + 2]);
-    }
-    mesh(pos, nrm, indices, Cull::None, false)
-}
-
 /// `m` moved by `to` (positions; normals turned by its rotation) and coloured `rgba`.
 pub fn placed(m: &WorldMesh, to: Mat4, rgba: [f32; 4]) -> WorldMesh {
     let mut out = m.clone();
@@ -122,14 +103,6 @@ mod tests {
         for p in m.pos.as_chunks::<3>().0 {
             assert!((Vec3::from_array(*p).length() - 1.0).abs() < 1e-5);
         }
-    }
-
-    #[test]
-    fn platform_is_a_closed_disc() {
-        let m = platform(16);
-        assert!(m.indices.iter().all(|&i| (i as usize) < m.pos.len() / 3));
-        assert_eq!(m.indices.len(), 16 * 9);
-        assert_eq!(m.material.pass, crate::model::Pass::Opaque);
     }
 
     #[test]

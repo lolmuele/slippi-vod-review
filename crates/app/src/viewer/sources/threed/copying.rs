@@ -103,7 +103,7 @@ fn abilities(
             }
         }
         for (out, has) in out.iter_mut().zip(&has) {
-            if out.last().map_or(None, |(_, h)| *h) != *has {
+            if out.last().and_then(|(_, h)| *h) != *has {
                 out.push((i, *has));
             }
         }

@@ -11,15 +11,18 @@ use super::shade::Caster;
 use super::wear;
 use eframe::glow;
 use glam::{Mat4, Vec3};
+use std::sync::Arc;
 use svr_core::Frame;
 use svr_render3d::colanim;
 use svr_render3d::copies::KIRBY;
+use svr_render3d::effects::PosedEffect;
 use svr_render3d::effects::events::StarKo;
 use svr_render3d::fighter::{FighterAssets, NANA, character_code};
 use svr_render3d::iso::GameFiles;
 use svr_render3d::model::{Pass, WorldMesh};
-use svr_render3d::shapes::{placed, platform, sphere};
-use svr_render3d::status::{self, Status, port_rgb};
+use svr_render3d::respawn::Platform;
+use svr_render3d::shapes::{placed, sphere};
+use svr_render3d::status::{self, REBIRTH_STATES, Status, port_rgb};
 use svr_render3d::wardrobe::Worn;
 use svr_render3d_gl::{Frame as GlFrame, StageRenderer, Style};
 
@@ -72,6 +75,8 @@ pub struct Fighter {
     pub cues: super::wear::Cues,
     /// Its hair, cape or tail as last shown.
     pub hangs: hang::Last,
+    /// The platform it comes back on (one for all of them).
+    pub platform: Option<Arc<Platform>>,
 }
 
 /// Load every model of `cast` (on the loader thread).
@@ -79,6 +84,13 @@ pub fn load(files: &mut GameFiles, cast: &Cast) -> Result<Vec<Fighter>, String> 
     let mut out = Vec::new();
     // the executable's motion tables, read once for every fighter
     let motion = svr_render3d::motion::MotionTables::load(files).ok();
+    let platform = match Platform::load(files) {
+        Ok(p) => Some(Arc::new(p)),
+        Err(e) => {
+            eprintln!("3D view: no respawn platform: {e}");
+            None
+        }
+    };
     for c in cast {
         let Some(code) = character_code(c.character) else {
             continue;
@@ -100,6 +112,7 @@ pub fn load(files: &mut GameFiles, cast: &Cast) -> Result<Vec<Fighter>, String> 
             worn: Vec::new(),
             cues: Default::default(),
             hangs: hang::Last::default(),
+            platform: platform.clone(),
         });
     }
     Ok(out)
@@ -116,7 +129,7 @@ pub struct Look {
     /// The colour animation's light, if any.
     pub shine: Option<Shine>,
     pub shield: Option<WorldMesh>,
-    pub platform: Option<WorldMesh>,
+    pub platform: Option<PosedEffect>,
     /// Its shadow's camera (`None`: casts none, as Nana).
     pub caster: Option<Caster>,
 }
@@ -223,7 +236,7 @@ pub fn pose(
     star: Option<StarKo>,
     winds: &hang::Winds,
 ) -> Vec<Look> {
-    let (bubble, disc) = (sphere(12, 20), platform(24));
+    let bubble = sphere(12, 20);
     let models: Vec<(usize, u8)> = fighters.iter().map(|f| (f.track, f.character)).collect();
     (0..fighters.len())
         .map(|k| {
@@ -278,11 +291,12 @@ pub fn pose(
                 let to = Mat4::from_translation(at) * Mat4::from_scale(Vec3::splat(radius));
                 placed(&bubble, to, [r, g, b, 0.4])
             });
-            let platform = st.on_platform().then(|| {
-                let to = Mat4::from_translation(Vec3::new(s.x, s.y, 0.0))
-                    * Mat4::from_scale(Vec3::new(8.0, 1.2, 8.0));
-                let mix = |c: f32| 0.75 + 0.25 * c;
-                placed(&disc, to, [mix(r), mix(g), mix(b), 1.0])
+            // (Nana comes down on Popo's)
+            let platform = track.filter(|t| st.on_platform() && !t.follower).and_then(|t| {
+                let p = f.platform.as_ref()?;
+                let on = |j: &usize| t.at(*j).is_some_and(|p| REBIRTH_STATES.contains(&p.state));
+                let since = (0..i).rev().take_while(on).count();
+                Some(p.pose(a, Vec3::new(s.x, s.y, 0.0), since as f32))
             });
             let caster = track.is_some_and(|t| !t.follower).then(|| Caster {
                 at: a
@@ -313,7 +327,8 @@ pub fn pose(
 pub struct FighterGpu {
     bodies: Vec<StageRenderer>,
     shields: Vec<StageRenderer>,
-    platforms: Vec<StageRenderer>,
+    /// (none without its model)
+    platforms: Vec<Option<StageRenderer>>,
     /// Per fighter: what it shows.
     now: Vec<Now>,
 }
@@ -327,20 +342,24 @@ impl FighterGpu {
             platforms: Vec::new(),
             now: vec![Now::default(); fighters.len()],
         };
-        let (bubble, disc) = (sphere(12, 20), platform(24));
+        let bubble = sphere(12, 20);
         for f in fighters {
             let m = f.assets.every_mesh();
             g.bodies
                 .push(StageRenderer::new(gl, &m, &f.assets.textures.images)?);
             g.shields.push(StageRenderer::new(gl, [&bubble], &[])?);
-            g.platforms.push(StageRenderer::new(gl, [&disc], &[])?);
+            g.platforms.push(match &f.platform {
+                Some(p) => Some(StageRenderer::new(gl, &p.meshes(), &p.textures.images)?),
+                None => None,
+            });
         }
         Ok(g)
     }
 
     /// Hand over every renderer (to delete them; see `cleanup`).
     pub fn into_renderers(self) -> impl Iterator<Item = StageRenderer> {
-        self.bodies.into_iter().chain(self.shields).chain(self.platforms)
+        let platforms = self.platforms.into_iter().flatten();
+        self.bodies.into_iter().chain(self.shields).chain(platforms)
     }
 
     /// Take the new looks, if any.
@@ -366,7 +385,10 @@ impl FighterGpu {
                 r.set_visible(&look.visible);
             }
             update(self.shields.get_mut(k), look.shield);
-            update(self.platforms.get_mut(k), look.platform);
+            if let (Some(Some(r)), Some(p)) = (self.platforms.get_mut(k), &look.platform) {
+                r.update_vertices(gl, &p.meshes);
+                r.set_visible(&p.visible);
+            }
         }
     }
 
@@ -381,7 +403,7 @@ impl FighterGpu {
         if let Some(r) = self.bodies.get(k) {
             r.paint(gl, f, pass, style);
         }
-        if let (true, Some(r)) = (
+        if let (true, Some(Some(r))) = (
             self.now.get(k).is_some_and(|n| n.on_platform),
             self.platforms.get(k),
         ) {
@@ -393,7 +415,7 @@ impl FighterGpu {
     /// `scene` says.
     pub fn paint(&self, gl: &glow::Context, f: &GlFrame, pass: Pass, scene: &Style) {
         for (k, now) in self.now.iter().enumerate() {
-            if let (true, Some(r)) = (now.on_platform, self.platforms.get(k)) {
+            if let (true, Some(Some(r))) = (now.on_platform, self.platforms.get(k)) {
                 r.paint(gl, f, pass, scene);
             }
             if let (true, Some(r)) = (now.body, self.bodies.get(k)) {

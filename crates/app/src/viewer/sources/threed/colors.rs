@@ -107,7 +107,9 @@ fn one(
         // gets the frame's step after its commands; one entered later in the frame (age 1 on
         // its first frame: by input, landing, a hit) gets none until the next frame.
         let looped = at(n).is_some_and(|s| s.looped);
-        let changed = before.is_some_and(|b| b.state != now.state || now.state_age < b.state_age && !looped);
+        // (another idle animation isn't another action)
+        let goes_on = looped || colanim::IDLE.contains(&now.state);
+        let changed = before.is_some_and(|b| b.state != now.state || now.state_age < b.state_age && !goes_on);
         // (but for the techs and bounces, which show age 0 though the collision phase made them)
         let late = changed && (now.state_age > 0.0 || colanim::FROM_COLLISION.contains(&now.state));
         // the invincibility ran out: its pulse ends (`Fighter_procAnim`)
@@ -124,12 +126,14 @@ fn one(
             let between = before.is_some_and(|b| {
                 colanim::stood_between(b.state, now.state) && f.assets.ran_out(b.state, b.state_age)
             });
+            let kept = before.is_some_and(|b| colanim::kept_from(b.state, now.state));
+            let body_kept = before.is_some_and(|b| colanim::body_kept_from(b.state, now.state));
             let before = before.map(|b| (b.state, b.state_age));
             let begun = begins(before, (now.state, now.state_age));
-            if begun != Begins::Carried {
+            if begun != Begins::Carried && !kept {
                 anim.state_changed();
             }
-            if body != 0 {
+            if body != 0 && !body_kept {
                 body = 0;
                 anim.start(table, id::BODY_NORMAL, 0);
             }

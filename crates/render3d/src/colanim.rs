@@ -92,6 +92,30 @@ pub fn stood_between(before: u16, now: u16) -> bool {
     ends_standing && by_input
 }
 
+/// The actions that start another animation when one ends without starting over themselves
+/// (`ftCo_8008A7A8`): on the respawn platform, standing, crouching.
+pub const IDLE: [u16; 4] = [12, 13, 14, 40];
+
+/// Whether the common actions' code keeps the colours of the first slot *and* the second when it
+/// goes from `before` to `now` (`Ft_MF_SkipColAnim`): waiting on the respawn platform, falling,
+/// lying and getting up after a shield break, falling onto the screen, stuck in the ground,
+/// asleep.
+pub fn kept_from(before: u16, now: u16) -> bool {
+    match now {
+        13 => before == 12,
+        7 | 8 | 10 => matches!(before, 6..=10),
+        206..=210 => (205..=210).contains(&before),
+        294 | 295 | 298 => true,
+        _ => false,
+    }
+}
+
+/// Whether what the body's state set (invincible, intangible) is kept as well
+/// (`Ft_MF_KeepColAnimHitStatus`): through a shield break.
+pub fn body_kept_from(before: u16, now: u16) -> bool {
+    (206..=210).contains(&now) && kept_from(before, now)
+}
+
 /// Action states the collision phase starts at age 0 (others it starts show age 1): the techs,
 /// bouncing off a wall or ceiling. Their first colour step comes with the next frame.
 pub const FROM_COLLISION: [u16; 10] = [199, 200, 201, 202, 203, 204, 247, 248, 249, 250];
@@ -828,6 +852,13 @@ mod tests {
             id::NONE,
             "a new action state ends the second slot's"
         );
+    }
+
+    #[test]
+    fn some_actions_keep_the_colours() {
+        assert!(kept_from(12, 13) && !kept_from(13, 13) && !kept_from(13, 14));
+        assert!(kept_from(205, 206) && body_kept_from(206, 208) && !kept_from(210, 211));
+        assert!(!body_kept_from(12, 13));
     }
 
     #[test]
