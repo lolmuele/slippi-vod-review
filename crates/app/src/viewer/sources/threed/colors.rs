@@ -14,6 +14,7 @@ use svr_render3d::effects::events::{Begins, begins, damage_frames, script_events
 use svr_render3d::effects::hits::element;
 use svr_render3d::item::ItemLibrary;
 use svr_render3d::material::{LightUse, Lighting};
+use svr_render3d::rollout;
 use svr_render3d::script::Event;
 use svr_render3d::shake::Shaking;
 use svr_render3d_gl::Glow;
@@ -76,7 +77,7 @@ fn one(
     };
     let from = (frame - LOOKBACK).max(game.first);
     let at = |n: Frame| state_at(fighters, &models, track, game.first, k, n);
-    let mut events = script_events(at, |st| f.assets.script(st), from, frame)
+    let mut events = script_events(&f.assets.code, at, |st| f.assets.script(st), from, frame)
         .into_iter()
         .peekable();
     let hits = damage_frames(|n| state(n).map(|s| s.percent), from, frame);
@@ -111,7 +112,10 @@ fn one(
         let goes_on = looped || colanim::IDLE.contains(&now.state);
         let changed = before.is_some_and(|b| b.state != now.state || now.state_age < b.state_age && !goes_on);
         // (but for the techs and bounces, which show age 0 though the collision phase made them)
-        let late = changed && (now.state_age > 0.0 || colanim::FROM_COLLISION.contains(&now.state));
+        let late = changed
+            && (now.state_age > 0.0
+                || colanim::FROM_COLLISION.contains(&now.state)
+                || before.is_some_and(|b| rollout::begins_late(&f.assets.code, b.state, now.state)));
         // the invincibility ran out: its pulse ends (`Fighter_procAnim`)
         if before.is_some_and(|b| b.hurtbox != Hurtbox::Vulnerable)
             && now.hurtbox == Hurtbox::Vulnerable
@@ -122,15 +126,22 @@ fn one(
         if late {
             anim.step(table, lasting(body), &mut spawned);
         }
+        if let (Some(a), Some(b)) = (state(n - 2), before)
+            && b.hitlag <= 1.0
+            && rollout::too_slow(&f.assets, b.state, b.x - a.x)
+        {
+            anim.state_changed();
+        }
         if changed {
             let between = before.is_some_and(|b| {
                 colanim::stood_between(b.state, now.state) && f.assets.ran_out(b.state, b.state_age)
             });
-            let kept = before.is_some_and(|b| colanim::kept_from(b.state, now.state));
+            let kept = before.is_some_and(|b| colanim::kept_from(&f.assets.code, b.state, now.state));
             let body_kept = before.is_some_and(|b| colanim::body_kept_from(b.state, now.state));
             let before = before.map(|b| (b.state, b.state_age));
-            let begun = begins(before, (now.state, now.state_age));
-            if begun != Begins::Carried && !kept {
+            let begun = begins(&f.assets.code, before, (now.state, now.state_age));
+            let kept = kept || begun == Begins::Carried && !colanim::reset_carried(&f.assets.code, now.state);
+            if !kept {
                 anim.state_changed();
             }
             if body != 0 && !body_kept {

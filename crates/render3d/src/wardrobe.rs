@@ -185,7 +185,7 @@ pub struct Worn {
 pub fn same_move(code: &str, a: u16, b: u16) -> bool {
     let both = |r: std::ops::RangeInclusive<u16>| r.contains(&a) && r.contains(&b);
     match code {
-        "Ys" => both(356..=359),
+        "Ys" => both(356..=363),
         "Lk" | "Cl" => both(344..=349),
         "Kb" => {
             both(393..=398)
@@ -571,7 +571,7 @@ impl<'a> Wearing<'a> {
         match code {
             "Ms" if matches!(s.state, 178 | 179 | 181 | 182) => w.group(1, 1),
             "Ys" if matches!(s.state, 233 | 234 | 342 | 344) => w.group(0, 1),
-            "Ys" if (356..=359).contains(&s.state) => {
+            "Ys" if (356..=363).contains(&s.state) => {
                 match vars[0] {
                     1 => self.curl += 1,
                     2 => self.curl = 0,

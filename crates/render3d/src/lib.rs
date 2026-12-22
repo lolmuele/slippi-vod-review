@@ -46,6 +46,7 @@ pub mod look;
 pub mod particles;
 pub mod puppet;
 pub mod respawn;
+pub mod rollout;
 pub mod script;
 pub mod still;
 pub mod sway;

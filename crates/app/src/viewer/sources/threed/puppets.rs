@@ -11,6 +11,7 @@ use svr_render3d::actions::stand_in;
 use svr_render3d::effects::moves;
 use svr_render3d::fighter::FighterAssets;
 use svr_render3d::puppet::{Moment, Puppet};
+use svr_render3d::rollout;
 use svr_render3d::still;
 
 /// Who holds a fighter on a frame index.
@@ -69,6 +70,16 @@ pub(super) fn puppet<'a>(
         })
     };
     let mut p = f.assets.puppet(i, &at)?;
+    if let Some(ball) = rolling(f, track, i) {
+        if let (Some([tall, long]), Some(top)) = (ball.size, p.joints.first_mut()) {
+            top.scale[1] *= tall;
+            top.scale[2] *= long;
+        }
+        let leaning = f.assets.script_bone(moves::BODY_PART, true);
+        if let (Some(t), Some(body)) = (ball.turn, p.joints.get_mut(leaning)) {
+            body.rot[2] = t.lean;
+        }
+    }
     if let Some(worn) = wear::on(f, i) {
         f.assets.wardrobe.dress(&mut p.joints, worn);
     }
@@ -95,6 +106,12 @@ const SHINE_TURN: u16 = 0x9c;
 /// its way round when its action's code turns it (`ft_800CB6EC`, `ftFx_SpecialLw_Turn`).
 pub(super) fn turned(f: &Fighter, track: &PlayerTrack, i: usize) -> f32 {
     let Some(s) = track.at(i) else { return FRAC_PI_2 };
+    if rollout::one_sided(&f.assets.code, s.state) {
+        return FRAC_PI_2;
+    }
+    if let Some(t) = rolling(f, track, i).and_then(|b| b.turn) {
+        return t.way;
+    }
     let faces = s.facing * FRAC_PI_2;
     let code = f.assets.code.as_str();
     let (jump, shine) = (jumps_in_air(code, s.state), shine_turn(code, s.state));
@@ -154,16 +171,61 @@ pub(super) fn joints(f: &Fighter, track: &PlayerTrack, first: Frame, n: Frame) -
 const LOOK_BACK: i32 = 600;
 /// `DamageFlyRoll`.
 const TUMBLING: u16 = 91;
+/// The common part a Rollout turns (`FtPart_YRotN`).
+const ROLLING_PART: u8 = 3;
+
+/// The longest a Rollout is followed back (it can be held).
+const LONGEST_ROLL: usize = 3600;
+
+/// Jigglypuff's ball (or Kirby's) in her Rollout on frame index `i`, or Yoshi's egg.
+fn rolling(f: &Fighter, track: &PlayerTrack, i: usize) -> Option<rollout::Ball> {
+    let code = f.assets.code.as_str();
+    let yoshi = code == "Ys";
+    let part = |j: usize| {
+        let s = track.at(j).filter(|s| s.character == f.character);
+        s.is_some_and(|s| {
+            if yoshi {
+                rollout::EGG.contains(&s.state)
+            } else {
+                rollout::in_move(code, s.state)
+            }
+        })
+    };
+    if !part(i) {
+        return None;
+    }
+    let before = (0..i).rev().take(LONGEST_ROLL).take_while(|j| part(*j)).count();
+    let frames = (i - before..=i).filter_map(|j| {
+        let s = track.at(j)?;
+        let last = j.checked_sub(1).and_then(|p| track.at(p));
+        Some(rollout::Moment {
+            state: s.state,
+            facing: s.facing,
+            x: s.x,
+            speed: s.velocity[0],
+            up: s.velocity[1],
+            stick: s.stick[0],
+            frozen: last.is_some_and(|p| p.hitlag > 1.0),
+        })
+    });
+    if yoshi {
+        return rollout::egg(&rollout::EggNumbers::of(&f.assets)?, frames);
+    }
+    rollout::ball(code, &rollout::Numbers::of(&f.assets)?, frames)
+}
 
 /// How an action's code turns fighter `f`'s body on frame index `i` (joint, x rotation): in
 /// Firefox (see `svr_render3d::effects::moves::body_turn`), and tumbling head first along its way
-/// (`ftCo_DamageFlyRoll_Phys`).
+/// (`ftCo_DamageFlyRoll_Phys`), in Jigglypuff's Rollout and Yoshi's Egg Roll.
 fn body_turn(f: &Fighter, track: &PlayerTrack, first: Frame, i: usize) -> Option<(usize, f32)> {
     let s = track.at(i)?;
     let joint = || f.assets.script_bone(moves::BODY_PART, true);
     if s.state == TUMBLING {
         let (x, y) = (s.velocity[0] + s.knockback[0], s.velocity[1] + s.knockback[1]);
         return Some((joint(), s.facing * x.atan2(y)));
+    }
+    if let Some(ball) = rolling(f, track, i) {
+        return Some((f.assets.script_bone(ROLLING_PART, true), ball.angle));
     }
     moves::body_turn(&f.assets.code, s.state, 0.0)?;
     let n = first + i32::try_from(i).ok()?;

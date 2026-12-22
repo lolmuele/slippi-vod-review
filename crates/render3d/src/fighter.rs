@@ -524,7 +524,7 @@ pub struct FighterAssets {
 const COMMON_ATTRIBUTES_SIZE: u32 = 0x184;
 
 /// How much of a fighter's own attribute block is read (more than any fighter's).
-pub const SPECIAL_ATTRIBUTES_SIZE: u32 = 0x200;
+pub const SPECIAL_ATTRIBUTES_SIZE: u32 = 0x480;
 
 /// The shadow's reach when a data file has none (our own number: it holds any fighter).
 const DEFAULT_SHADOW_REACH: f32 = 30.0;

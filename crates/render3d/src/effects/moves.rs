@@ -330,10 +330,16 @@ pub enum Start {
         states: &'static [u16],
         from: &'static [u16],
     },
+    /// The second frame of one of these states entered from one of `from`: the animation code of a
+    /// state the hits start runs first then.
+    SecondFrom {
+        states: &'static [u16],
+        from: &'static [u16],
+    },
     /// The fighter leaving these states.
     Leave(&'static [u16]),
-    /// Every so many frames of these states on the ground, from their first: one of the
-    /// fighter's own attributes (a whole number) by its byte offset.
+    /// Every so many frames of these states on the ground, from the one after their first: one of
+    /// the fighter's own attributes (a whole number) by its byte offset.
     Every { states: &'static [u16], attribute: u16 },
     /// The fighter turned round by a wall in one of these states.
     Rebound(&'static [u16]),
@@ -530,8 +536,26 @@ pub const MOVES: &[MoveEffect] = &[
     ),
     // Raptor Boost: the flash on the head as it starts, the rush when it goes
     on(FALCON, &[349, 351], 0x491, &[At::Raw(HEAD_N)], None),
-    on(FALCON, &[350], 0x492, &[At::Raw(TRANS_N)], None),
-    on(FALCON, &[352], 0x493, &[At::Raw(TRANS_N)], None),
+    at_start(
+        FALCON,
+        Start::SecondFrom {
+            states: &[350],
+            from: &[349],
+        },
+        0x492,
+        &[At::Raw(TRANS_N)],
+        None,
+    ),
+    at_start(
+        FALCON,
+        Start::SecondFrom {
+            states: &[352],
+            from: &[351],
+        },
+        0x493,
+        &[At::Raw(TRANS_N)],
+        None,
+    ),
     // Ganondorf (the same moves, his own effects)
     toggle(GANON, &[347, 348], 0x50B, &[At::Raw(0), At::Raw(78)], Param::Zero),
     toggle(GANON, &[357], 0x50C, &[At::Part(R_FOOT)], Param::Zero),
@@ -543,8 +567,26 @@ pub const MOVES: &[MoveEffect] = &[
         Param::SpecialAttribute(0x70),
     ),
     on(GANON, &[349, 351], 0x50D, &[At::Raw(L_2ND_NB)], None),
-    on(GANON, &[350], 0x50E, &[At::Raw(TRANS_N)], None),
-    on(GANON, &[352], 0x50F, &[At::Raw(TRANS_N)], None),
+    at_start(
+        GANON,
+        Start::SecondFrom {
+            states: &[350],
+            from: &[349],
+        },
+        0x50E,
+        &[At::Raw(TRANS_N)],
+        None,
+    ),
+    at_start(
+        GANON,
+        Start::SecondFrom {
+            states: &[352],
+            from: &[351],
+        },
+        0x50F,
+        &[At::Raw(TRANS_N)],
+        None,
+    ),
     // Mario's and Dr. Mario's Tornado
     on(
         &["Mr", "Dr"],
@@ -726,15 +768,52 @@ pub const MOVES: &[MoveEffect] = &[
     on(&["Pe"], &[341], 0x4D4, &[At::Part(TRANS_N)], Some(&[341])),
     // Mewtwo's Shadow Ball fully charged
     at_start(&["Mt"], Start::Reach(&[343, 348]), 0x1B, &[At::Over(7.0)], None),
-    // Jigglypuff's Rollout: the dust, a wall turning her round
+    // Jigglypuff's Rollout and Kirby's: the dust turning round and landing, a wall turning them
     at_start(
         &["Pr"],
         Start::Every {
-            states: &[350, 351],
+            states: &[351],
             attribute: 0x70,
         },
         0x3FF,
         &[At::Position],
+        None,
+    ),
+    at_start(
+        &["Pr"],
+        Start::EnterFrom {
+            states: &[350],
+            from: &[358],
+        },
+        0x3FF,
+        &[At::Position],
+        None,
+    ),
+    at_start(
+        &["Kb"],
+        Start::Every {
+            states: &[480],
+            attribute: 0x2F0,
+        },
+        0x3FF,
+        &[At::Position],
+        None,
+    ),
+    at_start(
+        &["Kb"],
+        Start::EnterFrom {
+            states: &[479],
+            from: &[487],
+        },
+        0x3FF,
+        &[At::Position],
+        None,
+    ),
+    at_start(
+        &["Kb"],
+        Start::Rebound(&[479, 480, 487, 488]),
+        0x406,
+        &[At::Wall],
         None,
     ),
     at_start(
@@ -744,12 +823,12 @@ pub const MOVES: &[MoveEffect] = &[
         &[At::Wall],
         None,
     ),
-    // Yoshi's Egg Roll: the dust, a wall turning him round, the egg breaking as it ends; his
+    // Yoshi's Egg Roll: the dust turning round, a wall turning him round, the egg breaking as it ends; his
     // shield's egg breaking
     at_start(
         &["Ys"],
         Start::Every {
-            states: &[357, 358],
+            states: &[358],
             attribute: 0xA4,
         },
         0x3FF,
@@ -912,6 +991,7 @@ pub fn spans(
         | Start::First { states: on, .. }
         | Start::EnterFrom { states: on, .. }
         | Start::Every { states: on, .. }
+        | Start::SecondFrom { states: on, .. }
         | Start::Leave(on)
         | Start::Rebound(on) => on,
     };
@@ -943,7 +1023,13 @@ pub fn spans(
                 let raised = |g: i32| now(g).is_some_and(|s| s.flag);
                 is_on && s.flag && !(run_start(n)..n).any(raised)
             }
-            Start::Every { .. } => is_on && !s.airborne && (n - run_start(n)) % every.max(1) == 0,
+            Start::Every { .. } => {
+                let since = n - run_start(n);
+                is_on && !s.airborne && since > 0 && (since - 1) % every.max(1) == 0
+            }
+            Start::SecondFrom { from, .. } => {
+                is_on && run_start(n) == n - 1 && before(n - 1).is_some_and(|b| from.contains(&b))
+            }
             Start::Rebound(_) => is_on && s.turned && before(n).is_some_and(|b| on.contains(&b)),
         }
     };
@@ -1099,19 +1185,28 @@ mod tests {
     }
 
     #[test]
+    fn raptor_boost_blasts_a_frame_after_it_finds_someone() {
+        let blast = *moves_of("Ca").find(|m| m.id == 0x492).unwrap();
+        let of = |first: u16| move |n: i32| Some(on_frame(if n >= 10 { 350 } else { first }, false));
+        assert_eq!(spans(&blast, of(349), 30, 100, 1), [(11, None)]);
+        // not when the move only comes down to the ground
+        assert_eq!(spans(&blast, of(352), 30, 100, 1), []);
+    }
+
+    #[test]
     fn a_roll_leaves_dust_and_turns_at_walls() {
         let find = |f: fn(&Start) -> bool| *moves_of("Pr").find(|m| f(&m.start)).unwrap();
         let dust = find(|s| matches!(s, Start::Every { .. }));
-        // rolling on 10.., in the air on 18..=22, turned round on 26
+        // turning on 10.., in the air on 18..=22, turned round on 26
         let now = |n: i32| {
             Some(Now {
                 airborne: (18..=22).contains(&n),
                 turned: n == 26,
-                ..on_frame(if n >= 10 { 350 } else { 349 }, false)
+                ..on_frame(if n >= 10 { 351 } else { 350 }, false)
             })
         };
         let starts: Vec<i32> = spans(&dust, now, 30, 100, 5).iter().map(|s| s.0).collect();
-        assert_eq!(starts, [10, 15, 25, 30]);
+        assert_eq!(starts, [11, 16, 26]);
         let wall = find(|s| matches!(s, Start::Rebound(_)));
         assert_eq!(spans(&wall, now, 30, 100, 1), [(26, None)]);
     }

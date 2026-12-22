@@ -24,8 +24,8 @@ use svr_core::Frame;
 use svr_render3d::effects::dispatch::{self, Anchor, Facing, Size, Thing};
 use svr_render3d::effects::events::{
     Begins, DEATH_BLAST_MODEL, DeathKind, FighterFrame, STAR_KO_TWINKLE, ScreenKo, StarKo, StateFrame,
-    begins, damage_frames, hit_point, keeps_effects, keeps_trail, last_death, parting_events, script_events,
-    state_left, wipes,
+    begins, carried_keeps_effects, damage_frames, hit_point, keeps_effects, keeps_trail, last_death,
+    parting_events, script_events, state_left, wipes,
 };
 use svr_render3d::effects::hits::{self, Landed, SparkLimits};
 use svr_render3d::effects::items as item_list;
@@ -40,6 +40,7 @@ use svr_render3d::particles::Sprite;
 use svr_render3d::particles::place::{started_by_model, turn_of};
 use svr_render3d::particles::sim::Particle;
 use svr_render3d::particles::{ParticleBank, Put, Rng, Space, System, kind};
+use svr_render3d::rollout;
 use svr_render3d::script::{Event, Hitbox};
 use svr_render3d::shield::{self, GuardFrame};
 use svr_render3d::stage::StageFile;
@@ -314,8 +315,9 @@ fn wiped(f: &Fighter, at: impl Fn(Frame) -> Option<StateFrame>, frame: Frame, ba
         events.iter().filter(|(_, e)| ends(e)).map(|(n, _)| *n).collect()
     };
     let (from, script) = (frame - back, |st| f.assets.script(st));
-    let marked = marks(script_events(&at, script, from, frame));
-    let parting = marks(parting_events(&at, script, from, frame));
+    let code = &f.assets.code;
+    let marked = marks(script_events(code, &at, script, from, frame));
+    let parting = marks(parting_events(code, &at, script, from, frame));
     // (the code marks those it means to end with the move)
     let held: HashSet<u16> = moves::moves_of(&f.assets.code)
         .filter(|m| matches!(m.start, Start::Enter(_)))
@@ -323,9 +325,10 @@ fn wiped(f: &Fighter, at: impl Fn(Frame) -> Option<StateFrame>, frame: Frame, ba
         .flatten()
         .copied()
         .collect();
-    let keeps = |st| keeps_effects(&f.assets.code, st);
+    let keeps = |before, st, begins| keeps_effects(code, before, st, begins);
     let by_code = |n| at(n).is_some_and(|s| held.contains(&s.state));
     wipes(
+        code,
         &at,
         keeps,
         |n| marked.contains(&n) || by_code(n),
@@ -358,13 +361,27 @@ fn script_effects(
                 .at(usize::try_from(n - game.first).ok()?)
                 .map(|s| sign(s.facing))
         };
-        let mut events = script_events(at, |st| f.assets.script(st), frame - LOOKBACK, frame);
+        // the way it faced as an event of frame `n` ran
+        let faced_on = |n: Frame| {
+            let turns = at(n - 1)
+                .zip(at(n))
+                .is_some_and(|(b, s)| rollout::faces_after(&f.assets.code, b.state, s.state));
+            facing_on(if turns { n - 1 } else { n })
+        };
+        let mut events = script_events(
+            &f.assets.code,
+            at,
+            |st| f.assets.script(st),
+            frame - LOOKBACK,
+            frame,
+        );
         if let Some(c) = colors.get(k) {
             events.extend(c.effects.iter().cloned());
         }
         let own = events.len();
         let gone = wiped(f, at, frame, LOOKBACK);
         events.extend(parting_events(
+            &f.assets.code,
             at,
             |st| f.assets.script(st),
             frame - LOOKBACK,
@@ -401,7 +418,7 @@ fn script_effects(
             let joint = f.assets.script_bone(bone, common);
             // (in the pose the old action left it in)
             let posed = f0 - i32::from(parting);
-            let (Some(m), Some(facing)) = (joints.joint(posed, joint), facing_on(posed)) else {
+            let (Some(m), Some(facing)) = (joints.joint(posed, joint), faced_on(posed)) else {
                 continue;
             };
             let seed = (f.track as u64) << 48 ^ (f0 as u64) << 16 ^ n as u64 ^ u64::from(id) << 32;
@@ -1511,14 +1528,20 @@ fn moves(lib: &EffectLibrary, fighters: &[Fighter], game: &GameFrames, frame: Fr
         // the frames the script raised each flag on
         let flags: Vec<(i32, u8)> = if list.iter().any(|m| needs_flags(m)) {
             let at = |n: Frame| state_at(fighters, &models, track, game.first, k, n);
-            script_events(at, |st| f.assets.script(st), frame - MOVE_LOOKBACK, frame)
-                .into_iter()
-                .filter_map(|(n, e)| match e {
-                    Event::Flag { bit } => Some((n, bit)),
-                    Event::Var { idx, value } if value != 0 => Some((n, moves::VAR + idx)),
-                    _ => None,
-                })
-                .collect()
+            script_events(
+                &f.assets.code,
+                at,
+                |st| f.assets.script(st),
+                frame - MOVE_LOOKBACK,
+                frame,
+            )
+            .into_iter()
+            .filter_map(|(n, e)| match e {
+                Event::Flag { bit } => Some((n, bit)),
+                Event::Var { idx, value } if value != 0 => Some((n, moves::VAR + idx)),
+                _ => None,
+            })
+            .collect()
         } else {
             Vec::new()
         };
@@ -1535,8 +1558,9 @@ fn moves(lib: &EffectLibrary, fighters: &[Fighter], game: &GameFrames, frame: Fr
                 let s = state(n)?;
                 let rebound = matches!(m.start, Start::Rebound(_));
                 let before = state(n - 1).map(|b| (b.state, b.state_age));
-                let carried = match begins(before, (s.state, s.state_age)) {
-                    Begins::Carried if keeps_effects(&f.assets.code, s.state) => Carried::Keeping,
+                let code = &f.assets.code;
+                let carried = match begins(code, before, (s.state, s.state_age)) {
+                    Begins::Carried if carried_keeps_effects(code, s.state) => Carried::Keeping,
                     Begins::Carried => Carried::Ending,
                     _ => Carried::No,
                 };
@@ -1605,7 +1629,11 @@ fn moves(lib: &EffectLibrary, fighters: &[Fighter], game: &GameFrames, frame: Fr
                 Param::Zero => 0.0,
                 Param::SpecialAttribute(o) => f.assets.special_attribute(o).unwrap_or(0.0).to_radians(),
             };
-            let facing0 = sign(s0.facing);
+            // (Yoshi's dust goes by the way he moves)
+            let facing0 = match m.start {
+                Start::Every { .. } if f.assets.code == "Ys" => sign(went(f0).unwrap_or(s0.facing)),
+                _ => sign(s0.facing),
+            };
             let facing_on = |n: Frame| state(n).map_or(facing0, |s| sign(s.facing));
             let seed = (f.track as u64) << 48 ^ (f0 as u64) << 16 ^ u64::from(m.id) << 4 ^ mi as u64;
             let feet = Vec3::new(s0.x, s0.y, 0.0);
@@ -1734,7 +1762,7 @@ fn trails(fighters: &[Fighter], game: &GameFrames, frame: Frame, out: &mut Shown
         };
         let at = |n: Frame| state_at(fighters, &models, track, game.first, k, n);
         let from = frame - 2 * TRAIL_LOOKBACK;
-        let events = script_events(at, |st| f.assets.script(st), from, frame);
+        let events = script_events(&f.assets.code, at, |st| f.assets.script(st), from, frame);
         let ons: Vec<i32> = events
             .iter()
             .filter(|(_, e)| matches!(e, Event::SwordTrail { on: true, .. }))
@@ -1748,7 +1776,14 @@ fn trails(fighters: &[Fighter], game: &GameFrames, frame: Frame, out: &mut Shown
         // on at `g`: turned on in the action it is in on `g`, and not off since
         let on = |g: Frame| {
             ons.iter().filter(|&&n| n <= g).max().is_some_and(|&n| {
-                state_left(at, |st| keeps_trail(&f.assets.code, st), n, g).is_none()
+                state_left(
+                    &f.assets.code,
+                    at,
+                    |_, st, begins| begins == Begins::Carried && keeps_trail(&f.assets.code, st),
+                    n,
+                    g,
+                )
+                .is_none()
                     && !offs.iter().any(|&o| o > n && o <= g)
             })
         };

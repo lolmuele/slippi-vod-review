@@ -141,8 +141,12 @@ fn script<'a>(a: &'a FighterAssets, s: &PlayerState) -> Option<&'a Script> {
 }
 
 /// How the action that starts with `s` does, `before` being the frame before.
-fn begins_with(before: Option<&PlayerState>, s: &PlayerState) -> Begins {
-    begins(before.map(|b| (b.state, b.state_age)), (s.state, s.state_age))
+fn begins_with(a: &FighterAssets, before: Option<&PlayerState>, s: &PlayerState) -> Begins {
+    begins(
+        &a.code,
+        before.map(|b| (b.state, b.state_age)),
+        (s.state, s.state_age),
+    )
 }
 
 /// Runs through a fighter's scripts, frame by frame.
@@ -196,7 +200,7 @@ impl Scripts {
         } else if was.is_none() {
             self.pace = 0.0;
         }
-        let done = match on.map_or_else(|| begins_with(before, s), |_| Begins::Anew) {
+        let done = match on.map_or_else(|| begins_with(a, before, s), |_| Begins::Anew) {
             // (the last action's script went a step further before it was carried on)
             Begins::Carried => {
                 let old = before.and_then(|b| script(a, b));
@@ -213,7 +217,7 @@ impl Scripts {
     /// on this one, `s` (see [`svr_render3d::effects::events::parting_events`]); ask before
     /// [`Scripts::step`].
     pub fn parting(&self, a: &FighterAssets, before: Option<&PlayerState>, s: &PlayerState) -> Vec<Event> {
-        let left = before.filter(|b| b.state != s.state && begins_with(before, s) != Begins::Carried);
+        let left = before.filter(|b| b.state != s.state && begins_with(a, before, s) != Begins::Carried);
         let (Some(sc), Some((is, step))) = (left.and_then(|b| script(a, b)), self.last) else {
             return Vec::new();
         };
@@ -299,7 +303,7 @@ fn over(
         run.step(&Step {
             state: s.state,
             starts,
-            carried: starts && begins_with(before, s) == Begins::Carried,
+            carried: starts && begins_with(a, before, s) == Begins::Carried,
             events,
             stunned: DAMAGE.contains(&s.state) && s.misc > 0.0,
             hand,

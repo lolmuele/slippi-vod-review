@@ -101,13 +101,42 @@ pub const IDLE: [u16; 4] = [12, 13, 14, 40];
 /// Whether the common actions' code keeps the colours of the first slot *and* the second when it
 /// goes from `before` to `now` (`Ft_MF_SkipColAnim`): waiting on the respawn platform, falling,
 /// lying and getting up after a shield break, falling onto the screen, stuck in the ground,
-/// asleep.
-pub fn kept_from(before: u16, now: u16) -> bool {
-    match now {
+/// asleep, appearing. Some moves' code does so too: the Shield Breaker's charge, Yoshi's tongue
+/// and Kirby's cutter and stone between the ground and the air, Bowser's claw.
+pub fn kept_from(code: &str, before: u16, now: u16) -> bool {
+    let from = |r: std::ops::RangeInclusive<u16>| r.contains(&before);
+    let own = match code {
+        "Ms" | "Fe" => matches!((before, now), (341, 342) | (345, 346)),
+        "Kp" => (before, now) == (348, 350),
+        "Ys" => matches!((before, now), (347, 352) | (348, 353) | (352, 347) | (353, 348)),
+        "Kb" => match now {
+            385 | 389 => matches!(before, 385 | 389),
+            388 | 392 => from(386..=392),
+            397 => before == 394,
+            493 | 497 | 531 | 535 => before == now - 1,
+            477 | 478 => before == now + 8,
+            485 | 486 => before == now - 8,
+            _ => false,
+        },
+        _ => false,
+    };
+    own || match now {
         13 => before == 12,
         7 | 8 | 10 => matches!(before, 6..=10),
         206..=210 => (205..=210).contains(&before),
         294 | 295 | 298 => true,
+        324 => before == 323,
+        _ => false,
+    }
+}
+
+/// Whether an action of fighter `code` that carries the last one on starts the colours over all
+/// the same: Yoshi's egg turning round, Mewtwo's charge being full.
+pub fn reset_carried(code: &str, now: u16) -> bool {
+    match code {
+        "Ys" => now == 358,
+        "Mt" => matches!(now, 343 | 348),
+        "Kb" => matches!(now, 502 | 507),
         _ => false,
     }
 }
@@ -115,7 +144,7 @@ pub fn kept_from(before: u16, now: u16) -> bool {
 /// Whether what the body's state set (invincible, intangible) is kept as well
 /// (`Ft_MF_KeepColAnimHitStatus`): through a shield break.
 pub fn body_kept_from(before: u16, now: u16) -> bool {
-    (206..=210).contains(&now) && kept_from(before, now)
+    (206..=210).contains(&now) && kept_from("Fx", before, now)
 }
 
 /// Action states the collision phase starts at age 0 (others it starts show age 1): the techs,
@@ -859,9 +888,11 @@ mod tests {
 
     #[test]
     fn some_actions_keep_the_colours() {
-        assert!(kept_from(12, 13) && !kept_from(13, 13) && !kept_from(13, 14));
-        assert!(kept_from(205, 206) && body_kept_from(206, 208) && !kept_from(210, 211));
+        assert!(kept_from("Fx", 12, 13) && !kept_from("Fx", 13, 13) && !kept_from("Fx", 13, 14));
+        assert!(kept_from("Fx", 205, 206) && body_kept_from(206, 208) && !kept_from("Fx", 210, 211));
         assert!(!body_kept_from(12, 13));
+        assert!(kept_from("Ms", 341, 342) && !kept_from("Fx", 341, 342));
+        assert!(kept_from("Kb", 477, 485) && kept_from("Kb", 485, 477) && !kept_from("Kb", 477, 478));
     }
 
     #[test]

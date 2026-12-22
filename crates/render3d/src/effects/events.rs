@@ -276,9 +276,13 @@ const OWN_ACTIONS: u16 = 341;
 /// after a few steps at their own speed.)
 const FIRST_AGE: f32 = 4.5;
 
-/// How the action `now` (its state and age) starts when `before` was the last frame's.
-pub fn begins(before: Option<(u16, f32)>, now: (u16, f32)) -> Begins {
+/// How the action `now` (its state and age) of fighter `code` starts when `before` was the last
+/// frame's.
+pub fn begins(code: &str, before: Option<(u16, f32)>, now: (u16, f32)) -> Begins {
     let (state, age) = now;
+    if before.is_some_and(|(b, _)| carries_standing(code, b, state)) {
+        return Begins::Carried;
+    }
     let hurt = (75..=91).contains(&state);
     let on = before.is_some_and(|(b, a)| b != state && age > 1.01 && (age - a).abs() <= 1.6);
     let own = |s: u16| s >= OWN_ACTIONS;
@@ -289,9 +293,70 @@ pub fn begins(before: Option<(u16, f32)>, now: (u16, f32)) -> Begins {
     }
 }
 
-/// Whether the effects that end with an action of fighter `code` go on when it is carried on as
-/// `state` (see [`Begins::Carried`]): not all moves' code asks for that.
-pub fn keeps_effects(code: &str, state: u16) -> bool {
+/// Whether fighter `code`'s `state` carries `before` on although their ages don't tell: Falcon's
+/// Raptor Boost finding someone, Yoshi's egg turning round, rolling off an edge and back onto the
+/// ground (its animation stands still), Kirby's stone landing.
+fn carries_standing(code: &str, before: u16, state: u16) -> bool {
+    match code {
+        "Ca" | "Gn" => matches!((before, state), (349, 350) | (351, 352)),
+        "Ys" => matches!((before, state), (357, 358) | (357 | 358, 362) | (362, 357)),
+        "Kb" => (before, state) == (397, 394),
+        _ => false,
+    }
+}
+
+/// Whether the effects that end with an action of fighter `code` go on when it changes from
+/// `before` to `state`, which starts so (`Ft_MF_KeepGfx`): not all moves' code asks for that.
+pub fn keeps_effects(code: &str, before: u16, state: u16, begins: Begins) -> bool {
+    if begins == Begins::Carried {
+        carried_keeps_effects(code, state)
+    } else {
+        renewed_keeps_effects(code, before, state)
+    }
+}
+
+/// [`keeps_effects`] for an action that starts anew or partway: the steps of moves that go from
+/// one animation to the next.
+fn renewed_keeps_effects(code: &str, before: u16, state: u16) -> bool {
+    let from = |r: std::ops::RangeInclusive<u16>| r.contains(&before);
+    let common = match state {
+        13 => before == 12,
+        182 => from(178..=179),
+        295 => before == 294,
+        325 => before == 325,
+        _ => false,
+    };
+    let laser = |first: u16| {
+        let step = |s: u16| from(s..=s + 2) && (s + 1..=s + 2).contains(&state);
+        step(first) || step(first + 3)
+    };
+    common
+        || match code {
+            "Ca" | "Gn" => matches!(state, 355 | 356),
+            "Fx" | "Fc" => laser(341) || matches!(state, 361 | 364 | 366 | 369),
+            "Kb" => match state {
+                356 | 357 | 363..=370 | 374 | 375 | 378..=382 => true,
+                386..=392 => from(385..=392),
+                394 | 395 | 397 | 398 => from(393..=398),
+                416 | 417 | 421 | 422 => from(413..=422),
+                477..=482 | 485..=491 => from(475..=491),
+                _ => laser(423) || laser(520),
+            },
+            "Ns" => matches!(state, 366 | 368 | 373),
+            "Pe" => matches!(state, 342 | 343),
+            "Pk" | "Pc" => matches!(state, 350 | 354 | 355 | 357 | 358),
+            "Pr" => matches!(state, 348..=353 | 356..=362) && from(346..=362),
+            "Ys" => match state {
+                347..=350 | 352..=355 => from(346..=355),
+                357..=359 | 361..=363 => from(356..=363),
+                _ => false,
+            },
+            _ => false,
+        }
+}
+
+/// [`keeps_effects`] for an action that is carried on.
+pub fn carried_keeps_effects(code: &str, state: u16) -> bool {
     !match code {
         "Dk" => matches!(state, 369..=371 | 374..=376 | 381 | 382),
         "Fx" | "Fc" => matches!(state, 347 | 348 | 350 | 351 | 363 | 368),
@@ -396,6 +461,7 @@ impl Ran {
 
 /// The script's times on frames `from..=to` (see [`ScriptClock::step`]).
 fn times<'s>(
+    code: &str,
     at: &impl Fn(i32) -> Option<StateFrame>,
     script: &impl Fn(u16) -> Option<&'s Script>,
     from: i32,
@@ -431,7 +497,7 @@ fn times<'s>(
                 .unwrap_or(if before.is_some() { step } else { 1.0 });
             if frame >= from {
                 let new = last.is_none_or(|b| b.state != now.state);
-                let begins = new.then(|| begins(last.map(|b| (b.state, b.age)), (now.state, now.age)));
+                let begins = new.then(|| begins(code, last.map(|b| (b.state, b.age)), (now.state, now.age)));
                 out.push(Ran {
                     frame,
                     now,
@@ -451,12 +517,13 @@ fn times<'s>(
 /// the fighter's state on frame `f` (`None`: not in the game then); `script(state)` its script.
 /// The state's age is the script's time, so a move that waits (or hitlag) shifts them right.
 pub fn script_events<'s>(
+    code: &str,
     at: impl Fn(i32) -> Option<StateFrame>,
     script: impl Fn(u16) -> Option<&'s Script>,
     from: i32,
     to: i32,
 ) -> Vec<(i32, Event)> {
-    let all = times(&at, &script, from - 1, to);
+    let all = times(code, &at, &script, from - 1, to);
     let mut out = Vec::new();
     for (i, r) in all.iter().enumerate().filter(|(_, r)| r.frame >= from) {
         let events = match r.begins {
@@ -480,12 +547,13 @@ pub fn script_events<'s>(
 /// ran on: on the frame an action changes, the one before ran a step further first. The replay
 /// shows only the new one, so an event at an action's very end isn't in [`script_events`].
 pub fn parting_events<'s>(
+    code: &str,
     at: impl Fn(i32) -> Option<StateFrame>,
     script: impl Fn(u16) -> Option<&'s Script>,
     from: i32,
     to: i32,
 ) -> Vec<(i32, Event)> {
-    let all = times(&at, &script, from - 2, to);
+    let all = times(code, &at, &script, from - 2, to);
     let mut out = Vec::new();
     for w in all.windows(2) {
         let [last, r] = w else { continue };
@@ -508,10 +576,11 @@ pub fn parting_events<'s>(
 /// models, and what is attached to its joints. Once an effect that ends with its action was
 /// started (`marked(n)`: on frame `n`, by the action it is in then; `parting(n)`: by the one it
 /// left on `n`, in its last step), all of them go with the next change of action
-/// (`Fighter_ChangeMotionState`), unless the action is carried on as one that `keeps(state)`.
+/// (`Fighter_ChangeMotionState`), unless fighter `code` `keeps(before, state, begins)` them.
 pub fn wipes(
+    code: &str,
     at: impl Fn(i32) -> Option<StateFrame>,
-    keeps: impl Fn(u16) -> bool,
+    keeps: impl Fn(u16, u16, Begins) -> bool,
     marked: impl Fn(i32) -> bool,
     parting: impl Fn(i32) -> bool,
     from: i32,
@@ -520,7 +589,7 @@ pub fn wipes(
     let mut out = Vec::new();
     let mut mark = false;
     for n in from..=to {
-        if at(n - 1).is_some() && state_left(&at, &keeps, n - 1, n).is_some() {
+        if at(n - 1).is_some() && state_left(code, &at, &keeps, n - 1, n).is_some() {
             if mark || parting(n) {
                 out.push(n);
             }
@@ -534,10 +603,11 @@ pub fn wipes(
 /// The first frame after `from` (up to `to`) on which the fighter is no longer in the action
 /// state it was in on `from` (`None`: still in it on `to`).
 ///
-/// Not when the action is carried on as another (see [`Begins::Carried`]) that `keeps(state)`.
+/// Not when fighter `code` goes on to another that `keeps(before, state, begins)` it.
 pub fn state_left(
+    code: &str,
     at: impl Fn(i32) -> Option<StateFrame>,
-    keeps: impl Fn(u16) -> bool,
+    keeps: impl Fn(u16, u16, Begins) -> bool,
     from: i32,
     to: i32,
 ) -> Option<i32> {
@@ -546,7 +616,11 @@ pub fn state_left(
         let Some(now) = at(f) else { return true };
         let before = (last.state, last.age);
         let left = now.state != last.state
-            && !(keeps(now.state) && begins(Some(before), (now.state, now.age)) == Begins::Carried);
+            && !keeps(
+                last.state,
+                now.state,
+                begins(code, Some(before), (now.state, now.age)),
+            );
         last = now;
         left
     })
@@ -723,19 +797,22 @@ mod tests {
             _ => None,
         };
         let s = |st: u16| (st == 20).then_some(&sc);
-        let ev = script_events(at, s, 0, 30);
+        let ev = script_events("Fx", at, s, 0, 30);
         assert_eq!(ev, vec![(10, gfx(1)), (15, gfx(2))]);
-        assert_eq!(parting_events(at, s, 0, 30), vec![]);
+        assert_eq!(parting_events("Fx", at, s, 0, 30), vec![]);
         // one at its very end runs on the frame the next state shows
         let end = Script {
             events: vec![(8.0, gfx(3)), (9.0, gfx(4)), (10.0, gfx(5))],
             ..Script::default()
         };
         let s = |st: u16| (st == 20).then_some(&end);
-        assert_eq!(script_events(at, s, 0, 30), vec![(19, gfx(3))]);
-        assert_eq!(parting_events(at, s, 0, 30), vec![(20, gfx(4))]);
-        assert_eq!(state_left(at, |_| true, 10, 30), Some(20));
-        assert_eq!(state_left(at, |_| true, 20, 30), None);
+        assert_eq!(script_events("Fx", at, s, 0, 30), vec![(19, gfx(3))]);
+        assert_eq!(parting_events("Fx", at, s, 0, 30), vec![(20, gfx(4))]);
+        assert_eq!(
+            state_left("Fx", at, |_, _, b| b == Begins::Carried, 10, 30),
+            Some(20)
+        );
+        assert_eq!(state_left("Fx", at, |_, _, _| true, 20, 30), None);
     }
 
     #[test]
@@ -754,13 +831,22 @@ mod tests {
             ..Script::default()
         };
         let all = vec![(2, gfx(1)), (6, gfx(2)), (8, gfx(3))];
-        assert_eq!(script_events(at, |_| Some(&sc), 0, 20), all);
-        assert_eq!(script_events(at, |_| Some(&sc), 6, 20), all[1..]);
-        assert_eq!(parting_events(at, |_| Some(&sc), 0, 20), vec![]);
+        assert_eq!(script_events("Fx", at, |_| Some(&sc), 0, 20), all);
+        assert_eq!(script_events("Fx", at, |_| Some(&sc), 6, 20), all[1..]);
+        assert_eq!(parting_events("Fx", at, |_| Some(&sc), 0, 20), vec![]);
         // what it started goes on if its code lets it
-        assert_eq!(state_left(at, |_| true, 2, 20), None);
-        assert_eq!(state_left(at, |_| false, 2, 20), Some(6));
-        assert!(!keeps_effects("Mr", 343) && keeps_effects("Ca", 347));
+        assert_eq!(state_left("Fx", at, |_, _, _| true, 2, 20), None);
+        assert_eq!(state_left("Fx", at, |_, _, _| false, 2, 20), Some(6));
+        use Begins::{Anew, Carried};
+        assert!(!keeps_effects("Mr", 344, 343, Carried) && keeps_effects("Ca", 348, 347, Carried));
+        // a move's next step starts anew and keeps them, the shine's end doesn't
+        assert!(keeps_effects("Fx", 360, 361, Anew) && !keeps_effects("Fx", 361, 363, Anew));
+        assert!(keeps_effects("Fc", 341, 342, Anew) && !keeps_effects("Fc", 14, 341, Anew));
+        assert!(!keeps_effects("Ys", 14, 356, Anew) && keeps_effects("Ys", 361, 357, Anew));
+        // their ages don't tell that these carry on
+        assert_eq!(begins("Ys", Some((362, 0.0)), (357, 0.0)), Carried);
+        assert_eq!(begins("Ca", Some((349, 20.0)), (350, 0.0)), Carried);
+        assert_eq!(begins("Ys", Some((361, 0.0)), (357, 0.0)), Anew);
         assert!(keeps_trail("Fe", 350) && !keeps_trail("Lk", 350));
     }
 
@@ -781,12 +867,12 @@ mod tests {
             })
         };
         let s = |st: u16| (st == 357).then_some(&sc);
-        assert_eq!(script_events(at, s, 0, 20), vec![(5, set), (7, gfx(2))]);
+        assert_eq!(script_events("Fx", at, s, 0, 20), vec![(5, set), (7, gfx(2))]);
         // one shown after a step or two starts anew
-        assert_eq!(begins(Some((342, 12.0)), (90, 2.0)), Begins::Anew);
-        assert_eq!(begins(Some((89, 1.0)), (90, 2.0)), Begins::Anew);
-        assert_eq!(begins(Some((15, 7.0)), (16, 8.0)), Begins::Partway);
-        assert_eq!(begins(None, (14, 0.0)), Begins::Anew);
+        assert_eq!(begins("Fx", Some((342, 12.0)), (90, 2.0)), Begins::Anew);
+        assert_eq!(begins("Fx", Some((89, 1.0)), (90, 2.0)), Begins::Anew);
+        assert_eq!(begins("Fx", Some((15, 7.0)), (16, 8.0)), Begins::Partway);
+        assert_eq!(begins("Fx", None, (14, 0.0)), Begins::Anew);
     }
 
     #[test]
@@ -804,7 +890,7 @@ mod tests {
             events: vec![(0.0, gfx(1)), (15.0, gfx(2))],
             ..Script::default()
         };
-        let of = |sc: &Script, from| script_events(at, |_| Some(sc), from, 45);
+        let of = |sc: &Script, from| script_events("Fx", at, |_| Some(sc), from, 45);
         assert_eq!(of(&sc, 0), vec![(0, gfx(1)), (15, gfx(2))]);
         assert_eq!(of(&sc, 16), vec![]);
         // going back to its start by itself after 16 frames
@@ -842,11 +928,11 @@ mod tests {
                 looped: false,
             })
         };
-        let no = |_: u16| false;
-        assert_eq!(wipes(at, no, |n| n == 0, |_| false, 0, 30), [10]);
+        let no = |_: u16, _: u16, _: Begins| false;
+        assert_eq!(wipes("Fx", at, no, |n| n == 0, |_| false, 0, 30), [10]);
         // the mark goes with the first change
-        assert_eq!(wipes(at, no, |n| n == 12, |_| false, 0, 30), [20]);
-        assert_eq!(wipes(at, no, |_| false, |n| n == 20, 0, 30), [20]);
-        assert!(wipes(at, no, |_| false, |_| false, 0, 30).is_empty());
+        assert_eq!(wipes("Fx", at, no, |n| n == 12, |_| false, 0, 30), [20]);
+        assert_eq!(wipes("Fx", at, no, |_| false, |n| n == 20, 0, 30), [20]);
+        assert!(wipes("Fx", at, no, |_| false, |_| false, 0, 30).is_empty());
     }
 }

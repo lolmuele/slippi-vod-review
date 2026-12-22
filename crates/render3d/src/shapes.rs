@@ -1,5 +1,4 @@
-//! Simple meshes of our own for the fighter extras (plan step 6.6): the shield bubble and the
-//! respawn platform. Made once, then moved, sized and coloured each frame with [`placed`] (the
+//! Simple meshes of our own for the fighter extras (plan step 6.6): the shield bubble. Made once, then moved, sized and coloured each frame with [`placed`] (the
 //! vertex count never changes, so a renderer only updates its vertices).
 
 use crate::model::{Cull, Material, WorldMesh, rmode};
