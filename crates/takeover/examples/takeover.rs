@@ -65,6 +65,7 @@ fn main() -> Result<(), String> {
         },
         dolphin: None,
         iso,
+        spot: None,
     };
     tx.send(start).map_err(|e| e.to_string())?;
     std::thread::spawn(move || {

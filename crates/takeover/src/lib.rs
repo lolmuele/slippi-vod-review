@@ -12,5 +12,7 @@ mod ppc;
 mod remote;
 mod service;
 mod setup;
+#[cfg(target_os = "linux")]
+mod window;
 
 pub use service::{TakeOverConfig, run};

@@ -86,6 +86,8 @@ It is written so that independent agents can each pick up one step, finish it, a
 | 7.1 | Take-over (Gecko codes in our own playback Dolphin folder; what R3 called stage B) | R3, 6.1 | done |
 | 7.2 | Take-over UX in the viewer | 7.1, 2.3 | done |
 | 7.3 | Take-over stage B: patched playback Dolphin (optional) | 7.2 | not needed (7.1 does it without a fork) |
+| 7.4 | Take-over: Dolphin's window borderless over the view (owner's wish) | 7.2 | done |
+| 7.5 | Take-over: an opponent that reacts once hit: random DI, tech, recovery (owner's wish) | 7.2 | todo |
 | 8.1 | Packaging: Linux AppImage + Windows installer | 0.1 | done (X11 + Mesa tested in CI; Wayland and NVIDIA untested) |
 | 8.2 | Release workflow + first-run setup wizard | 8.1, 6.1 | done (publishing runs on the first `v*` tag; dry run tested) |
 | R4  | Research: mistake taxonomy, signals and labelled ground truth (execution vs decision) ([report](docs/research/R4-mistakes.md)) | 5.1 | in progress (report and labelling sheet done; waiting for the owner's labels) |
@@ -175,6 +177,7 @@ but they aren't tested), live spectating of games in progress.
 | 2026-12-22 | The codes are **the installed Slippi codes with ours in front**, read from the user's `Sys/GameSettings/GALE01r2.ini` at launch; a Dolphin whose codes don't look as expected is refused | Dolphin allows one code per address and the last one wins, so ours must contain Slippi's. Reading them keeps working when offsets in them move, and nothing of Slippi's is copied into this repo |
 | 2026-12-22 | **Controllers come from the user's netplay Dolphin settings**, and the game itself gives the first one plugged in to the taken-over player (the next to a freed one); a keyboard layout is added when only the adapter is set up | No controller setup in this app, and no need to plug into the port the player had |
 | 2026-12-22 | **Going back = a Dolphin save state** made by the app at the start of the lead-in (a hotkey bound to a named pipe), loaded with F1; Dolphin's other hotkeys are off in this folder | A retry takes 0.4 s instead of a restart. Playback Dolphin seeks with the arrow keys and pauses with Space, which collides with playing on the keyboard |
+| 2026-12-22 | **Dolphin's window is put over the view from outside, through the X11 window manager** (`x11rb`, pure Rust): no borders, transient for our window, moved after ours; its main window is withdrawn. Elsewhere only Dolphin's own position settings are used | Dolphin has settings for the window's place but none for its borders. Embedding (reparenting) would break its keyboard focus, and Windows would need `unsafe` |
 | 2026-12-07 | **Take-over is staged**: research first, then the simplest working approach (savestate / TM CE), then optionally a patched playback Dolphin | Smooth take-over probably needs C++/ASM changes to Slippi; it shouldn't block the rest of the app |
 | 2026-12-07 | Session files reference replays by **path + content hash**, never by path alone | Lets missing replays be relinked, and keeps portable sessions possible later |
 | 2026-12-07 | Internal time unit is the **Slippi frame index** (integer, starts at −123) everywhere: markers, events, drawings, video sync | One unit, no float drift; matches peppi and slippi-js |
@@ -1100,6 +1103,27 @@ Goal: at frame N of a replay, hand control of port X to a real controller with t
 - **Do:** only if R3 judged it feasible: a playback build where, from frame N, port X's inputs come
   from a real controller. Build it in CI for Linux and Windows; the app downloads or locates it.
 - **Done when:** take-over happens in a single Dolphin launch with no manual steps.
+
+### 7.4 Take-over: Dolphin over the view
+- **Touches:** `crates/takeover/`, viewer UI, `TakeOver*` messages
+- **Do** (the owner, 2026-12-22: "it'd be nice if the take over opened the dolphin window borderless over the main view"):
+  - [x] Dolphin's game window without borders, exactly over the view, following it when our window moves or changes size;
+        Dolphin's main window (menu, toolbar) out of sight.
+  - [x] Where that can't be done (Windows without `unsafe`, Wayland), a normal window at the view's place.
+  - [x] A way to end the take-over without a title bar.
+- **Done when:** taking over on Linux/X11 looks as if the game ran in the view.
+
+### 7.5 Take-over: an opponent that reacts
+- **Touches:** `crates/takeover/`, viewer UI, `TakeOver*` messages, `TakeOverPoint`
+- **Do** (the owner, 2026-12-22: "after getting hit (by the player's input) the opponent went into random di/recovery mode
+  (configurable) like in unclepunch combo training"):
+  - [ ] A third choice for the other players besides "keeps replaying" and "is free": replays until the person taking over
+        hits it, then reacts.
+  - [ ] Configurable: DI, tech, recovery, and what it does once it can act again.
+  - [ ] Another try can go another way (F1 must not give the same "random" DI each time).
+- **Not from TM-CE's source** (its README forbids that for LLMs): the game's own CPU does the recovering.
+- **Done when:** a combo started in a take-over can be practised against changing DI, and the opponent recovers when sent
+  off stage.
 
 ### 8.1 Packaging
 - **Touches:** packaging config (`packaging/`), CI
@@ -2859,3 +2883,14 @@ _(Append here: gotchas, deviations from the plan, things the next agent must kno
   - Dolphin closes with the app when it is quit normally, not when the app is killed.
   - Not done: choosing the controller port in the window (`TakeOver::controller` exists), taking over with two people on
     the same side, "save this take-over as a replay" (`TakeOverConfig::record_to` exists).
+- **2026-12-22 · 7.4 Dolphin over the view** (`crates/takeover/src/window.rs`, `ViewSpot` in `msg.rs`):
+  - The app sends where the view is with `Start` and again (`Place`) when that changes inside our window; the service follows our
+    window's own moves by itself, every 30 ms. The place is read after the layout: the app doesn't draw while idle.
+  - Dolphin's windows are found by `_NET_WM_PID`. The game's is called "Dolphin" until the game runs, then "… | JIT64 SC | …"; the
+    main window has the version alone, and is only put away once there is a game window.
+  - Esc in Dolphin's window ends the take-over (a key grab on that window, not a Dolphin hotkey).
+  - Tried with KWin (X11) on a hidden display: start, move, resize, Esc. Not tried: other window managers, scaled screens, Windows and
+    Wayland (there a normal window should open at the view's place; on Wayland the place isn't known, only the size).
+  - With the side panel hidden, or in fullscreen, Dolphin covers the app's take-over window; F1, F2 and Esc still work.
+  - Testing on a hidden display with the GPU: Xvfb with Mesa's zink on the NVIDIA Vulkan driver
+    (`__GLX_VENDOR_LIBRARY_NAME=mesa MESA_LOADER_DRIVER_OVERRIDE=zink LIBGL_KOPPER_DRI2=1`).

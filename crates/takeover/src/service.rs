@@ -3,7 +3,7 @@
 use crate::code::{self, Plan};
 use crate::remote::{self, Button, Remote};
 use crate::setup::{self, Sources};
-use crossbeam_channel::{Receiver, Sender, never, select, unbounded};
+use crossbeam_channel::{Receiver, Sender, after, never, select, unbounded};
 use peppi::game::PlayerType;
 use std::io::{BufRead, BufReader, Read};
 use std::path::{Path, PathBuf};
@@ -11,7 +11,9 @@ use std::process::Child;
 use std::time::Duration;
 use svr_core::Frame;
 use svr_core::consts::FIRST_FRAME;
-use svr_core::msg::{DolphinFound, OpenProblem, TakeOver, TakeOverCommand, TakeOverEvent, TakeOverRole};
+use svr_core::msg::{
+    DolphinFound, OpenProblem, TakeOver, TakeOverCommand, TakeOverEvent, TakeOverRole, ViewSpot,
+};
 use svr_dolphin::DolphinConfig;
 use svr_dolphin::comm::CommFile;
 use svr_dolphin::launch::{self, LaunchSpec};
@@ -22,6 +24,8 @@ use svr_dolphin::userdir::UserDir;
 
 /// How long Dolphin gets to close before it is killed.
 const STOP_LIMIT: Duration = Duration::from_secs(4);
+/// How often Dolphin's window is moved to where the view is.
+const FOLLOW_EVERY: Duration = Duration::from_millis(30);
 const SLIPPI_CODES: &str = "GALE01r2.ini";
 
 #[derive(Clone, Debug)]
@@ -44,6 +48,8 @@ struct Running {
     remote: Option<Remote>,
     output: Receiver<Output>,
     shown: bool,
+    #[cfg(target_os = "linux")]
+    window: Option<crate::window::Placer>,
 }
 
 /// The players in a replay by port, and its last frame.
@@ -143,9 +149,9 @@ impl Service<'_> {
         self.config.dolphin.data_dir.join("takeover")
     }
 
-    fn start(&mut self, setup: TakeOver, dolphin: Option<&Path>, iso: Option<&Path>) {
+    fn start(&mut self, setup: TakeOver, dolphin: Option<&Path>, iso: Option<&Path>, spot: Option<ViewSpot>) {
         self.stop();
-        if let Err(problem) = self.try_start(setup, dolphin, iso) {
+        if let Err(problem) = self.try_start(setup, dolphin, iso, spot) {
             (self.emit)(TakeOverEvent::Failed(problem));
         }
     }
@@ -155,6 +161,7 @@ impl Service<'_> {
         setup: TakeOver,
         dolphin: Option<&Path>,
         iso: Option<&Path>,
+        spot: Option<ViewSpot>,
     ) -> Result<(), OpenProblem> {
         let failed = OpenProblem::Failed;
         let config_dir = self.config.dolphin.config_dir.as_deref();
@@ -183,7 +190,7 @@ impl Service<'_> {
             netplay: config_dir.map(locate::launcher_netplay_user_dir),
         };
         let record_to = self.config.record_to.as_deref();
-        let controls = setup::prepare(&user, &from, &settings, remote::DEVICE, record_to)
+        let mut controls = setup::prepare(&user, &from, &settings, remote::DEVICE, record_to, spot.as_ref())
             .map_err(|e| failed(format!("couldn't set up {}: {e}", user.root.display())))?;
         // Without the pipe the take-over still works, only going back needs F2 first.
         let remote = Remote::new(&user.root).ok();
@@ -213,7 +220,14 @@ impl Service<'_> {
             launch::stop(&mut child, STOP_LIMIT);
             return Err(failed("couldn't read Dolphin's output".into()));
         }
+        #[cfg(target_os = "linux")]
+        let window = spot.and_then(|s| crate::window::Placer::new(child.id(), s));
+        #[cfg(not(target_os = "linux"))]
+        let window: Option<()> = None;
+        controls.borderless = window.is_some();
         self.running = Some(Running {
+            #[cfg(target_os = "linux")]
+            window,
             child,
             remote,
             output,
@@ -255,6 +269,23 @@ impl Service<'_> {
         }
     }
 
+    /// Keep Dolphin's window on the view.
+    #[cfg(target_os = "linux")]
+    fn place(&mut self, spot: Option<ViewSpot>) {
+        let Some(window) = self.running.as_mut().and_then(|r| r.window.as_mut()) else {
+            return;
+        };
+        if let Some(spot) = spot {
+            window.set_spot(spot);
+        }
+        if window.step() {
+            self.stop();
+        }
+    }
+
+    #[cfg(not(target_os = "linux"))]
+    fn place(&mut self, _spot: Option<ViewSpot>) {}
+
     fn again(&mut self) {
         if let Some(running) = &mut self.running
             && running.shown
@@ -290,16 +321,23 @@ pub fn run(config: TakeOverConfig, commands: Receiver<TakeOverCommand>, emit: &d
     };
     loop {
         let output = service.running.as_ref().map_or_else(never, |r| r.output.clone());
+        let tick = if service.running.is_some() {
+            after(FOLLOW_EVERY)
+        } else {
+            never()
+        };
         select! {
             recv(commands) -> cmd => match cmd {
-                Ok(TakeOverCommand::Start { setup, dolphin, iso }) => {
-                    service.start(setup, dolphin.as_deref(), iso.as_deref());
+                Ok(TakeOverCommand::Start { setup, dolphin, iso, spot }) => {
+                    service.start(setup, dolphin.as_deref(), iso.as_deref(), spot);
                 }
+                Ok(TakeOverCommand::Place(spot)) => service.place(Some(spot)),
                 Ok(TakeOverCommand::Again) => service.again(),
                 Ok(TakeOverCommand::Stop) => service.stop(),
                 Err(_) => break,
             },
             recv(output) -> out => service.output(out.unwrap_or(Output::Closed)),
+            recv(tick) -> _ => service.place(None),
         }
     }
     service.close();
@@ -418,6 +456,7 @@ mod tests {
                 },
                 dolphin: None,
                 iso,
+                spot: None,
             }
         }
 
