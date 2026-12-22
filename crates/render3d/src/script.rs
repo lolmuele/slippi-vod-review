@@ -99,6 +99,19 @@ pub enum Event {
     /// A smash attack can be held from here (code 56): the most frames, and the colour animation
     /// meanwhile.
     Charge { frames: u16, color: u8 },
+    /// A joint of the hair, a cape or a skirt (its part number) goes over to the animation, or
+    /// back (code 50, see [`crate::sway`]).
+    Sway { part: u16 },
+    /// A gust from a part (code 58) at an offset in its space: strength, what it loses a frame,
+    /// how fast it pulses, and how long it lasts.
+    Gust {
+        part: u8,
+        offset: [f32; 2],
+        strength: f32,
+        decay: f32,
+        pulse: f32,
+        frames: i16,
+    },
 }
 
 /// A hitbox as the script makes it (code 11, the game's `ftAction_8007121C`).
@@ -433,6 +446,17 @@ impl Run<'_, '_> {
             37 => Event::BodyHidden {
                 hidden: w & 0x03ff_ffff != 0,
             },
+            50 => Event::Sway {
+                part: (w & 0xffff) as u16,
+            },
+            58 => Event::Gust {
+                part: (w & 0xff) as u8,
+                offset: [f(4).ok()?, f(6).ok()?],
+                strength: f(8).ok()?,
+                decay: f(10).ok()?,
+                frames: a.i16(at + 12).ok()?,
+                pulse: f(14).ok()?,
+            },
             40 => Event::Face {
                 which: ((w >> 18) & 0x7f) as u8,
                 also: (w & (1 << 25) != 0).then_some(((w >> 11) & 0x7f) as u8),
@@ -741,5 +765,38 @@ mod tests {
                 let _ = s.between(Some(1.0), 50.0);
             }
         }
+    }
+
+    #[test]
+    fn hanging_joints_and_gusts() {
+        let mut b = Builder::default();
+        let at = script(
+            &mut b,
+            &[
+                cmd(50, 0x2c),
+                cmd(58, 0x45),
+                256 << 16 | 512, // 1, 2
+                768 << 16 | 64,  // strength 3, decay 0.25
+                30 << 16 | 128,  // frames 30, pulse 0.5
+                0,
+            ],
+        );
+        b.public("x", at);
+        let a = Archive::parse(&b.build()).unwrap();
+        let events: Vec<Event> = parse(&a, at).events.iter().map(|e| e.1).collect();
+        assert_eq!(
+            events,
+            [
+                Event::Sway { part: 0x2c },
+                Event::Gust {
+                    part: 0x45,
+                    offset: [1.0, 2.0],
+                    strength: 3.0,
+                    decay: 0.25,
+                    pulse: 0.5,
+                    frames: 30,
+                }
+            ]
+        );
     }
 }

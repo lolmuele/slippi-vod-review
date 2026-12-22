@@ -36,12 +36,14 @@ pub mod status;
 
 pub mod animjoint;
 pub mod effects;
+pub mod gusts;
 pub mod held;
 pub mod item;
 pub mod particles;
 pub mod puppet;
 pub mod script;
 pub mod still;
+pub mod sway;
 pub mod thrown;
 pub mod trail;
 pub mod wardrobe;

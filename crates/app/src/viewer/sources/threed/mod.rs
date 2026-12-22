@@ -13,6 +13,7 @@ mod colors;
 mod effects;
 mod fighters;
 mod follow;
+mod hang;
 mod item_effects;
 mod items;
 mod puppets;
@@ -50,6 +51,8 @@ pub struct Scene {
     screen_ko_delay: Option<usize>,
     /// Every character model (see [`fighters`]).
     fighters: Vec<fighters::Fighter>,
+    /// What blows through their hair and capes.
+    winds: hang::Winds,
     /// The models of the replay's items and projectiles (see `items`).
     items: svr_render3d::item::ItemLibrary,
     /// The effect models (see `effects`).
@@ -96,6 +99,7 @@ pub fn load(iso: &Path, stage: u16, cast: &Cast) -> Result<Scene, String> {
         fighters,
         items: Default::default(),
         effects: Default::default(),
+        winds: Default::default(),
     })
 }
 
@@ -195,6 +199,7 @@ impl ThreeDSource {
         let stage = game.stage;
         let kinds = items::kinds(game);
         let frames = wear::Frames::of(game);
+        let air = hang::Air::of(game);
         let (tx, rx) = crossbeam_channel::bounded(1);
         let path = iso.clone();
         let spawned = std::thread::Builder::new()
@@ -203,6 +208,7 @@ impl ThreeDSource {
                 let scene = load(&path, stage, &cast).map(|mut s| {
                     s.items = items::load(&path, &kinds);
                     wear::fit(&mut s.fighters, &s.items, &frames);
+                    s.winds = hang::Winds::new(&s.fighters, &frames.players, air, &s.stage.file);
                     let codes: Vec<&str> = s.fighters.iter().map(|f| f.assets.code.as_str()).collect();
                     s.effects = effects::load(&path, &codes, &kinds, &s.items);
                     s
@@ -325,6 +331,7 @@ impl ThreeDSource {
                 &colors,
                 table,
                 scene.effects.star,
+                &scene.winds,
             );
             // the game's shield models come with the effects; our bubble only without them
             if scene.effects.draws_shields() {

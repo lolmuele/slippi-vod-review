@@ -81,15 +81,15 @@ impl Posing {
     }
 }
 
-/// The first byte of each of the data file's (root at `root`) per-entry pairs at `ftData` +0x10:
-/// the frames the entry's animation takes to take over. As many as the action table has
-/// (`entries`).
-pub fn blend_frames(a: &Archive, root: u32, entries: usize) -> Vec<u8> {
+/// The data file's (root at `root`) per-entry pairs at `ftData` +0x10, for as many entries as the
+/// action table has (`entries`): the frames the entry's animation takes to take over (`which` 0),
+/// and which of the fighter's hanging joints it has (1, see [`crate::sway`]).
+pub fn entry_bytes(a: &Archive, root: u32, entries: usize, which: u32) -> Vec<u8> {
     let Some(at) = root.checked_add(0x10).and_then(|p| a.ptr(p).ok().flatten()) else {
         return Vec::new();
     };
     (0..entries as u32)
-        .map_while(|i| a.u8(at.checked_add(2 * i)?).ok())
+        .map_while(|i| a.u8(at.checked_add(2 * i + which)?).ok())
         .collect()
 }
 
@@ -664,7 +664,7 @@ mod tests {
                 tilt_rate: 0.25
             })
         );
-        assert_eq!(blend_frames(&a, root, 3), [0, 6, 30]);
+        assert_eq!(entry_bytes(&a, root, 3, 0), [0, 6, 30]);
         let mut b = Builder::default();
         let other = b.alloc(4);
         b.public("somethingElse", other);

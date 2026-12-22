@@ -5,6 +5,7 @@
 
 use super::super::twod::frames::{GameFrames, Hurtbox, PlayerState, PlayerTrack};
 use super::colors::{self, Colors, Shine};
+use super::hang;
 use super::puppets;
 use super::shade::Caster;
 use super::wear;
@@ -66,6 +67,8 @@ pub struct Fighter {
     pub assets: FighterAssets,
     /// What it wears from which frame index on (see [`super::wear`]).
     pub worn: Vec<(usize, Worn)>,
+    /// Its hair, cape or tail as last shown.
+    pub hangs: hang::Last,
 }
 
 /// Load every model of `cast` (on the loader thread).
@@ -84,6 +87,7 @@ pub fn load(files: &mut GameFiles, cast: &Cast) -> Result<Vec<Fighter>, String> 
             assets: FighterAssets::load_costume_with(files, code, c.costume, motion.as_ref())
                 .map_err(|e| e.to_string())?,
             worn: Vec::new(),
+            hangs: hang::Last::default(),
         });
     }
     Ok(out)
@@ -195,7 +199,8 @@ const STAR_KO: [u16; 2] = [4, 5];
 
 /// Pose every fighter for frame index `i` (frame `frame`) of `game`.
 /// `colors`: the fighters' colour animations (as `fighters`, see [`super::colors`]); `table`
-/// their table, for the team shades.
+/// their table, for the team shades; `winds` what blows.
+#[allow(clippy::too_many_arguments)]
 pub fn pose(
     fighters: &[Fighter],
     game: &GameFrames,
@@ -204,6 +209,7 @@ pub fn pose(
     colors: &[Colors],
     table: Option<&colanim::Table>,
     star: Option<StarKo>,
+    winds: &hang::Winds,
 ) -> Vec<Look> {
     let (bubble, disc) = (sphere(12, 20), platform(24));
     let models: Vec<(usize, u8)> = fighters.iter().map(|f| (f.track, f.character)).collect();
@@ -224,9 +230,12 @@ pub fn pose(
             }
             let by = |j: usize| thrower(fighters, &models, game, j, k).map(|t| &t.assets);
             // (an action without an animation: hidden, or the pose the fighter had, `still`)
-            let Some(puppet) = track.and_then(|t| puppets::puppet(f, t, game.first, i, &by)) else {
+            let Some(mut puppet) = track.and_then(|t| puppets::puppet(f, t, game.first, i, &by)) else {
                 return Look::default();
             };
+            if let Some(t) = track {
+                hang::dress(f, t, game.first, i, &by, winds, &mut puppet);
+            }
             let st = track.map_or_else(Status::default, |t| status(s, frame, t, i));
             // a star KO flies into the background
             let depth = match star.filter(|_| STAR_KO.contains(&s.state)) {

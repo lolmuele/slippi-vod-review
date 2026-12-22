@@ -495,7 +495,7 @@ pub struct FighterAssets {
     /// has none).
     pub hurtboxes: Vec<crate::effects::hits::Hurtbox>,
     /// The frames each action-table entry's animation takes to take over
-    /// ([`crate::puppet::blend_frames`]).
+    /// ([`crate::puppet::entry_bytes`]).
     pub blends: Vec<u8>,
     /// The joints of the shield pose (`ftData` +0x20).
     pub shield_pose: Option<Vec<Srt>>,
@@ -505,6 +505,8 @@ pub struct FighterAssets {
     pub posing: crate::puppet::Posing,
     /// What its model shows, and what scripts change of it.
     pub wardrobe: crate::wardrobe::Wardrobe,
+    /// Its hair, cape, skirt or tail.
+    pub chains: crate::sway::Chains,
 }
 
 /// The size of the common attribute block (the game's `ftCo_DatAttrs`).
@@ -604,7 +606,7 @@ impl FighterAssets {
         let mut anims = AnimationFile::parse(&aj);
         let own = anims.animations.len();
         // Nana's animations and what goes with them are Popo's
-        let mut blends = crate::puppet::blend_frames(&data.archive, data.root(), 4096);
+        let mut blends = crate::puppet::entry_bytes(&data.archive, data.root(), 4096, 0);
         let mut shield_pose = data.shield_pose();
         let mut tables = vec![ActionTable::parse(&data.archive, data.root()).unwrap_or_default()];
         if code == NANA {
@@ -616,7 +618,7 @@ impl FighterAssets {
             anims.damaged += more.damaged;
             if let Ok(pp) = FighterData::load(files, "PlPp.dat") {
                 tables.push(ActionTable::parse(&pp.archive, pp.root()).unwrap_or_default());
-                blends = crate::puppet::blend_frames(&pp.archive, pp.root(), 4096);
+                blends = crate::puppet::entry_bytes(&pp.archive, pp.root(), 4096, 0);
                 shield_pose = shield_pose.or_else(|| pp.shield_pose());
             }
         }
@@ -698,6 +700,14 @@ impl FighterAssets {
             throws.parts.as_ref(),
             &mut textures,
         );
+        let chains = crate::sway::Chains::read(
+            &data.archive,
+            data.root(),
+            code,
+            &model.tree,
+            &|p| throws.parts.as_ref().map_or(Some(p), |m| m.joint_of_part(p)),
+            crate::puppet::entry_bytes(&data.archive, data.root(), 4096, 1),
+        );
         // (another count of joints than the model's: not this fighter's pose)
         let shield_pose = shield_pose.filter(|p| p.len() == model.tree.joints.len());
         blends.truncate(tables.iter().map(|t| t.entries.len()).max().unwrap_or(0));
@@ -733,6 +743,7 @@ impl FighterAssets {
             shield_raise: 0.0,
             posing,
             wardrobe,
+            chains,
         };
         assets.shield_raise = assets.raise_frames();
         Ok(assets)
@@ -911,10 +922,14 @@ impl FighterAssets {
         if common && let Some(Some(j)) = parts.joints.get(usize::from(bone)) {
             return usize::from(*j);
         }
-        // a part number (`fp->parts[n]`): the parts the model leaves out (some of Kirby's and
-        // Link's) have no joint, so later joints are that many earlier
-        let part = usize::from(bone);
-        parts.joint_of_part(part).unwrap_or(part)
+        self.script_joint(usize::from(bone))
+    }
+
+    /// The joint of part number `part` (the game's `fp->parts[n]`): the parts the model leaves
+    /// out (some of Kirby's and Link's) have no joint, so later joints are that many earlier.
+    pub fn script_joint(&self, part: usize) -> usize {
+        let parts = self.throws.parts.as_ref();
+        parts.and_then(|p| p.joint_of_part(part)).unwrap_or(part)
     }
 }
 

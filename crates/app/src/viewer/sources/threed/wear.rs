@@ -3,8 +3,10 @@
 
 use super::super::twod::frames::{GameFrames, PlayerState, PlayerTrack};
 use super::fighters::Fighter;
+use svr_render3d::fighter::FighterAssets;
 use svr_render3d::held;
 use svr_render3d::item::ItemLibrary;
+use svr_render3d::script::Event;
 use svr_render3d::wardrobe::{InHand, Step, Wearing, Worn};
 
 /// `DamageHi1` to `DamageFlyRoll`: the state's own value is the hitstun left.
@@ -17,7 +19,7 @@ const REBIRTH: u16 = 12;
 
 /// What the loader thread needs of the replay for this: the fighters' frames, and what they hold.
 pub struct Frames {
-    players: Vec<PlayerTrack>,
+    pub players: Vec<PlayerTrack>,
     /// Frame index, owner's port and kind of the items in a hand, by frame.
     in_hand: Vec<(usize, u8, u16)>,
 }
@@ -51,6 +53,27 @@ pub fn fit(fighters: &mut [Fighter], items: &ItemLibrary, frames: &Frames) {
     }
 }
 
+/// Whether an action starts with `s`, `before` being the frame before.
+pub(super) fn starts(a: &FighterAssets, before: Option<&PlayerState>, s: &PlayerState) -> bool {
+    before.is_none_or(|b| b.state != s.state || s.state_age < b.state_age && !a.looped(s.state, b.state_age))
+}
+
+/// The action-table entry a fighter plays.
+pub(super) fn entry(a: &FighterAssets, s: &PlayerState) -> Option<usize> {
+    match s.animation {
+        Some(e) => e.map(usize::from),
+        None => a.state_entries.get(usize::from(s.state)).copied().flatten(),
+    }
+}
+
+/// What its script did since the action's age `from` (`None`: since it started).
+pub(super) fn events(a: &FighterAssets, s: &PlayerState, from: Option<f32>) -> Vec<Event> {
+    entry(a, s)
+        .and_then(|e| a.scripts.get(e))
+        .map(|sc| sc.between(from, s.state_age))
+        .unwrap_or_default()
+}
+
 fn over(
     f: &Fighter,
     track: &PlayerTrack,
@@ -79,9 +102,7 @@ fn over(
             before = None;
             continue;
         };
-        let starts = before.is_none_or(|b| {
-            b.state != s.state || s.state_age < b.state_age && !a.looped(s.state, b.state_age)
-        });
+        let starts = starts(a, before, s);
         if starts {
             let was = before.map_or(0, |b| b.state);
             if BUCKET_CATCH.contains(&s.state) && !BUCKET_CATCH.contains(&was) {
@@ -92,15 +113,8 @@ fn over(
                 bucket = 0;
             }
         }
-        let entry = match s.animation {
-            Some(e) => e.map(usize::from),
-            None => a.state_entries.get(usize::from(s.state)).copied().flatten(),
-        };
         let from = before.filter(|_| !starts).map(|b| b.state_age);
-        let events = entry
-            .and_then(|e| a.scripts.get(e))
-            .map(|sc| sc.between(from, s.state_age))
-            .unwrap_or_default();
+        let events = events(a, s, from);
         run.step(&Step {
             state: s.state,
             starts,
