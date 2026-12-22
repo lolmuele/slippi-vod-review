@@ -13,7 +13,7 @@
 use crate::hsd::scene::JointTree;
 use crate::item::ItemModel;
 use crate::motion;
-use glam::Vec3;
+use glam::{Mat4, Vec3};
 use std::f32::consts::{FRAC_PI_2, PI, TAU};
 
 /// An item on one frame, as a replay has it.
@@ -51,6 +51,10 @@ pub struct Around {
     pub thrown_spin: Option<f32>,
     /// How big its owner's model is.
     pub owner_size: Option<f32>,
+    /// Frames since a Thunder Jolt last touched down.
+    pub landed: Option<u32>,
+    /// Where it was from there on the frame after.
+    pub hop: Option<[f32; 2]>,
     /// Something of the item's own to pick at random by, where the replay doesn't say.
     pub dice: u32,
 }
@@ -154,6 +158,8 @@ pub const FIRST_SPIN_AT: u32 = 0x6c;
 
 /// A frame's length of flight that makes a laser one longer (`itFoxlaser_UnkMotion1_Anim`).
 const LASER_LENGTH: f32 = 11.25;
+/// The joint of a Thunder Jolt's model its ball is at.
+const JOLT: usize = 6;
 /// Longer than this an item's frames aren't followed back.
 const LONGEST: u32 = 1200;
 
@@ -453,6 +459,22 @@ pub fn look(m: &ItemModel, kind: u16, back: &dyn Fn(u32) -> Option<Seen>, around
             let left = 1.0 - fell * (now.age as f32 + 1.0) / own(1);
             l.changes.push((0, Change::Size(1, left.max(0.01))));
         }
+        // Thunder Jolts hop from where they last touched something, away from it
+        0x5a | 0x5c => {
+            if let Some(n) = around.landed {
+                l.clock = (n + 1) as f32;
+            }
+            if let Some([x, y]) = around.hop.filter(|h| *h != [0.0; 2]) {
+                let start = Look {
+                    clock: 1.0,
+                    ..l.clone()
+                };
+                if let Some(ball) = m.joints(now.state, &start, Mat4::IDENTITY).get(JOLT) {
+                    let plain = ball.w_axis.y.atan2(ball.w_axis.x);
+                    l.changes.push((0, Change::Turn(2, y.atan2(x) - plain)));
+                }
+            }
+        }
         // Samus's bomb blinks faster near its end
         0x5d if now.state <= 2 && own(0) > 0.0 => {
             let faster = (own(1) - 1.0 - now.timer).max(0.0);
@@ -511,10 +533,8 @@ pub fn look(m: &ItemModel, kind: u16, back: &dyn Fn(u32) -> Option<Seen>, around
 }
 
 /// Items that point the way they fly: Kirby's cutter wave, lasers, boomerangs, arrows, PK Fire,
-/// needles, crawling Thunder Jolts, missiles.
-const TILTS: [u16; 12] = [
-    0x32, 0x36, 0x37, 0x3c, 0x3d, 0x40, 0x41, 0x42, 0x4f, 0x5a, 0x5c, 0x5f,
-];
+/// needles, missiles.
+const TILTS: [u16; 10] = [0x32, 0x36, 0x37, 0x3c, 0x3d, 0x40, 0x41, 0x42, 0x4f, 0x5f];
 
 /// How far an item is tipped from the way it faces to the way it flies (or last
 /// flew, when it is stuck in something).
@@ -630,6 +650,37 @@ mod tests {
             (n < 10).then(|| flying(v, 1.0, 9 - n))
         };
         assert!((tilt(0x40, &stuck) - PI / 4.0).abs() < 1e-5);
+    }
+
+    #[test]
+    fn a_jolt_arcs_from_where_it_touched_down() {
+        let mut m = model(&[None, Some(0), Some(1), Some(2), Some(3), Some(4), Some(5)], &[]);
+        // the ball stands up from where the lightning starts
+        for j in &mut m.article.tree.joints {
+            j.scale = [1.0; 3];
+        }
+        m.article.tree.joints[JOLT].trans = [0.0, 3.0, 0.0];
+        let look_at = |landed, hop| {
+            let around = Around {
+                landed,
+                hop,
+                ..Around::default()
+            };
+            // (a state without an animation)
+            let s = Seen {
+                state: 1,
+                ..flying([1.0, 0.0], 1.0, 30)
+            };
+            look(&m, 0x5a, &since(s), &around)
+        };
+        let l = look_at(Some(4), Some([2.0, 0.0]));
+        assert_eq!(l.clock, 5.0);
+        let [(0, Change::Turn(2, by))] = l.changes[..] else {
+            panic!("{:?}", l.changes)
+        };
+        assert!((by + PI / 2.0).abs() < 1e-5);
+        // it hasn't gone anywhere yet
+        assert!(look_at(Some(0), Some([0.0; 2])).changes.is_empty());
     }
 
     #[test]

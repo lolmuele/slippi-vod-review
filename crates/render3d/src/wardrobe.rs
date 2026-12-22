@@ -71,6 +71,8 @@ pub struct Step {
     pub state: u16,
     /// The action started (or started over) on this frame.
     pub starts: bool,
+    /// It carries the last one on ([`crate::effects::events::Begins::Carried`]).
+    pub carried: bool,
     /// The script commands that ran on it.
     pub events: Vec<Event>,
     /// Still in hitstun (in the damage states).
@@ -120,6 +122,15 @@ pub fn same_move(code: &str, a: u16, b: u16) -> bool {
         }
         _ => false,
     }
+}
+
+/// Whether the face goes back to the model's as a move of fighter `code` is carried on as `state`:
+/// the end of a shine, Mario's and Luigi's fireballs, the end of a Peach Bomber.
+fn drops_faces(code: &str, state: u16) -> bool {
+    matches!(
+        (code, state),
+        ("Fx" | "Fc", 363 | 368) | ("Mr" | "Dr", 343 | 344) | ("Lg", 341 | 342) | ("Pe", 354 | 357)
+    )
 }
 
 /// Whether action `state` of fighter `code` doesn't draw it (the actions whose code sets the
@@ -429,6 +440,11 @@ impl<'a> Wearing<'a> {
             w.groups.clone_from(&self.base);
             if keeps {
                 w.groups = std::mem::take(&mut self.worn.groups);
+            }
+            if s.carried && !drops_faces(code, s.state) {
+                w.faces = std::mem::take(&mut self.worn.faces);
+            }
+            if keeps || s.carried {
                 w.empty_handed = self.worn.empty_handed;
             } else {
                 self.vars = [0; 4];
@@ -684,6 +700,25 @@ mod tests {
         assert!(!one.hidden);
         assert!(w.wear("Gn", &run[..2]).hidden);
         assert_eq!(w.wear("Gn", &run), w.plain());
+    }
+
+    #[test]
+    fn a_carried_move_keeps_the_face_unless_its_code_drops_it() {
+        let w = wardrobe();
+        let faces = |code, state| {
+            let face = Event::Face {
+                which: 0,
+                also: None,
+                frame: 5,
+            };
+            let mut run = [step(347, true, vec![face]), step(state, true, Vec::new())];
+            let anew = w.wear(code, &run).faces[0];
+            run[1].carried = true;
+            (anew, w.wear(code, &run).faces[0])
+        };
+        assert_eq!(faces("Ms", 343), (0.0, 5.0));
+        // the end of a shine
+        assert_eq!(faces("Fx", 363), (0.0, 0.0));
     }
 
     #[test]

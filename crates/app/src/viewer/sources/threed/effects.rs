@@ -23,13 +23,14 @@ use std::sync::{Arc, Mutex};
 use svr_core::Frame;
 use svr_render3d::effects::dispatch::{self, Anchor, Facing, Size, Thing};
 use svr_render3d::effects::events::{
-    DEATH_BLAST_MODEL, DeathKind, FighterFrame, STAR_KO_TWINKLE, StarKo, StateFrame, damage_frames,
-    hit_point, last_death, parting_events, script_events, state_left,
+    Begins, DEATH_BLAST_MODEL, DeathKind, FighterFrame, STAR_KO_TWINKLE, StarKo, StateFrame, begins,
+    damage_frames, hit_point, keeps_effects, keeps_trail, last_death, parting_events, script_events,
+    state_left,
 };
 use svr_render3d::effects::hits::{self, Landed, SparkLimits};
 use svr_render3d::effects::items as item_list;
 use svr_render3d::effects::launch::{self, FlyFrame, SmokeTimes};
-use svr_render3d::effects::moves::{self, At, Hold, MoveEffect, Param, Start, Turn};
+use svr_render3d::effects::moves::{self, At, Carried, Hold, MoveEffect, Param, Start, Turn};
 use svr_render3d::effects::{EffectFile, PosedEffect, PreparedEffect};
 use svr_render3d::hsd::archive::Archive;
 use svr_render3d::iso::GameFiles;
@@ -355,9 +356,14 @@ fn script_effects(
                     spawns.len()
                 );
             }
-            if spawns.is_empty() || (ends_with_action && (parting || state_left(at, f0, frame).is_some())) {
+            if spawns.is_empty() || (ends_with_action && parting) {
                 continue;
             }
+            // with its action a model goes, a generator stops; its particles live on
+            let keeps = |st| keeps_effects(&f.assets.code, st);
+            let end = ends_with_action
+                .then(|| state_left(at, keeps, f0, frame))
+                .flatten();
             let joint = f.assets.script_bone(bone, common);
             // (in the pose the old action left it in)
             let posed = f0 - i32::from(parting);
@@ -433,7 +439,7 @@ fn script_effects(
                             &placed,
                             Clock::running(age),
                             0,
-                            Length::Animation(sp.lifetime.map(i32::from)),
+                            Length::Until(sp.lifetime.map(i32::from), end.map(|e| e - f0)),
                             seed,
                             out,
                         );
@@ -464,7 +470,10 @@ fn script_effects(
                         let run = Run {
                             joint: Some(&on),
                             flip: sp.anchor == Anchor::Point && sp.facing.mirrors(way(0)),
-                            stop: sp.lifetime.map(|l| i32::from(l) - 1),
+                            stop: (sp.lifetime.map(|l| i32::from(l) - 1))
+                                .into_iter()
+                                .chain(end.map(|e| e - f0))
+                                .min(),
                             ..Run::of(gid, put)
                         };
                         particles(lib, &run, seed, age, &mut out.particles);
@@ -480,6 +489,8 @@ fn script_effects(
 pub(super) enum Length {
     /// For its own length, or as long as the code that starts it says.
     Animation(Option<i32>),
+    /// The same, but ended this many frames after it started, if it is.
+    Until(Option<i32>, Option<i32>),
     /// For its own length, if it has one, or until this many frames after it started when the
     /// code that started it ends it sooner.
     Game(Option<i32>),
@@ -545,8 +556,10 @@ pub(super) fn show_model(
         return;
     };
     // (the game counts a length it is given down from it, its own from one more)
+    let own = |l: Option<i32>| Some(l.map_or(model.lifetime().unwrap_or(0), |l| l - 1));
     let (life, ended) = match length {
-        Length::Animation(l) => (Some(l.map_or(model.lifetime().unwrap_or(0), |l| l - 1)), None),
+        Length::Animation(l) => (own(l), None),
+        Length::Until(l, ended) => (own(l), ended),
         Length::Game(l) => (model.lifetime(), l),
     };
     let life = life.into_iter().chain(ended).min();
@@ -724,15 +737,12 @@ pub(super) fn landing(
             Some((m.transform_point3(h.a), m.transform_point3(h.b), h.radius, m))
         })
         .collect();
-    let (p, h, by_item) = touching(fighters, places, game, k, hit, &hurt)?;
+    // what it dealt, as worn down or charged up as it was
+    let dealt = now.percent - before.percent;
+    let (p, h, _) = touching(fighters, places, game, k, hit, &hurt, Some(dealt))?;
     let landed = Landed {
         element: h.element,
-        // (the items' own code changes what their scripts say: a charge shot's, a turnip's)
-        damage: if by_item {
-            now.percent - before.percent
-        } else {
-            f32::from(h.damage)
-        },
+        damage: dealt,
         severity: h.severity,
         knockback: if DAMAGE.contains(&now.state) {
             now.misc / 0.4
@@ -748,7 +758,8 @@ pub(super) type Target = (Vec3, Vec3, f32, Mat4);
 
 /// Where on `hit` another fighter's or an item's hitbox touched one of fighter `k`'s `targets`,
 /// which, and whether it was an item's: the first that touches, as in the game, else the nearest within [`NEAR_MISS`] (our poses can
-/// be a little off the game's).
+/// be a little off the game's). When it `dealt` damage, hitboxes that can't have dealt so much
+/// or so little are only taken when none that could is on.
 fn touching(
     fighters: &[Fighter],
     places: &Places,
@@ -756,6 +767,7 @@ fn touching(
     k: usize,
     hit: Frame,
     targets: &[Target],
+    dealt: Option<f32>,
 ) -> Option<(Vec3, Hitbox, bool)> {
     let models: Vec<(usize, u8)> = fighters.iter().map(|f| (f.track, f.character)).collect();
     let state = |j: usize, n: Frame| {
@@ -790,8 +802,12 @@ fn touching(
         let last = state(j, hit - 1).filter(|p| p.state == s.state && p.state_age <= s.state_age);
         let last_on = last.map(|p| hits::active(script, p.state_age));
         let last_joints = last.and_then(|_| puppets::joints(o, track, game.first, hit - 1));
+        let could = |h: &Hitbox| dealt.is_none_or(|d| hits::could_deal(f32::from(h.damage), d, s.state));
+        let any = on.iter().flatten().any(could);
         for (id, h) in on.iter().enumerate() {
-            let Some(h) = h else { continue };
+            let Some(h) = h.as_ref().filter(|h| !any || could(h)) else {
+                continue;
+            };
             let scale = if h.ignore_scale { 1.0 } else { o.assets.scale };
             let offset = if h.ignore_scale {
                 h.offset / o.assets.scale.max(0.01)
@@ -1002,7 +1018,7 @@ fn clanks(
                 })
                 .collect();
             // the point is on this hitbox toward the other one: about between the two
-            let at = match touching(fighters, places, game, k, n, &targets) {
+            let at = match touching(fighters, places, game, k, n, &targets, None) {
                 Some((p, ..)) => p,
                 None => match targets.first() {
                     Some(t) => t.0,
@@ -1111,7 +1127,7 @@ fn shields(
             };
             let radius = radius(before.shield);
             let ball = [(centre, centre, radius, Mat4::IDENTITY)];
-            let pos = match touching(fighters, places, game, k, n, &ball) {
+            let pos = match touching(fighters, places, game, k, n, &ball, None) {
                 Some((p, ..)) => p,
                 None => {
                     let others = fighters
@@ -1413,6 +1429,12 @@ fn moves(lib: &EffectLibrary, fighters: &[Fighter], game: &GameFrames, frame: Fr
             let now = |n: Frame| {
                 let s = state(n)?;
                 let rebound = matches!(m.start, Start::Rebound(_));
+                let before = state(n - 1).map(|b| (b.state, b.state_age));
+                let carried = match begins(before, (s.state, s.state_age)) {
+                    Begins::Carried if keeps_effects(&f.assets.code, s.state) => Carried::Keeping,
+                    Begins::Carried => Carried::Ending,
+                    _ => Carried::No,
+                };
                 Some(moves::Now {
                     state: s.state,
                     flag: bit.is_some_and(|b| flags.contains(&(n, b))),
@@ -1421,6 +1443,7 @@ fn moves(lib: &EffectLibrary, fighters: &[Fighter], game: &GameFrames, frame: Fr
                         && went(n - 1).zip(went(n)).is_some_and(|(a, b)| {
                             a * b < 0.0 && a.abs() > REBOUND_SPEED && b.abs() > REBOUND_SPEED
                         }),
+                    carried,
                 })
             };
             let every = match m.start {
@@ -1607,10 +1630,10 @@ fn trails(fighters: &[Fighter], game: &GameFrames, frame: Frame, out: &mut Shown
             .collect();
         // on at `g`: turned on in the action it is in on `g`, and not off since
         let on = |g: Frame| {
-            ons.iter()
-                .filter(|&&n| n <= g)
-                .max()
-                .is_some_and(|&n| state_left(at, n, g).is_none() && !offs.iter().any(|&o| o > n && o <= g))
+            ons.iter().filter(|&&n| n <= g).max().is_some_and(|&n| {
+                state_left(at, |st| keeps_trail(&f.assets.code, st), n, g).is_none()
+                    && !offs.iter().any(|&o| o > n && o <= g)
+            })
         };
         let mut keys = Vec::new();
         let mut scale = 1.0;

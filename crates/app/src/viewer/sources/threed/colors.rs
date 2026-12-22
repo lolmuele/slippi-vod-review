@@ -10,7 +10,7 @@ use super::items::Places;
 use glam::Vec3;
 use svr_core::Frame;
 use svr_render3d::colanim::{self, Lasting, Look, Table, id};
-use svr_render3d::effects::events::{damage_frames, script_events};
+use svr_render3d::effects::events::{Begins, begins, damage_frames, script_events};
 use svr_render3d::effects::hits::element;
 use svr_render3d::item::ItemLibrary;
 use svr_render3d::material::{LightUse, Lighting};
@@ -121,7 +121,10 @@ fn one(
             anim.step(table, lasting(body), &mut spawned);
         }
         if changed {
-            anim.state_changed();
+            let before = before.map(|b| (b.state, b.state_age));
+            if begins(before, (now.state, now.state_age)) != Begins::Carried {
+                anim.state_changed();
+            }
             if body != 0 {
                 body = 0;
                 anim.start(table, id::BODY_NORMAL, 0);

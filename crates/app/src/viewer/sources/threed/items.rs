@@ -204,6 +204,25 @@ impl<'a> Places<'a> {
             // the PK Flash or Din's Fire it was
             0x4e => out.before = held_for(game, it, born(), if it.kind == 0x4e { 0x44 } else { 0x91 }),
             0x6d => out.before = held_for(game, it, born(), 0x6c),
+            // the jolt whose hops it shows, and where it last touched down
+            0x5a | 0x5c => {
+                let here = |i: &ItemState| i.x == it.x && i.y == it.y;
+                let landed = (1..MAX_LIFE)
+                    .take_while(|n| then(game, it, frame - n).is_some_and(here))
+                    .count() as i32;
+                out.landed = Some(landed as u32);
+                let next = frame - landed + 1;
+                let of = |i: &&ItemState| {
+                    matches!(look::original(i.kind), 0x59 | 0x5b)
+                        && i.owner == it.owner
+                        && i.spawn_id < it.spawn_id
+                };
+                if then(game, it, next).is_some_and(here)
+                    && let Some(jolt) = game.items(next).iter().rfind(of)
+                {
+                    out.hop = Some([jolt.x - it.x, jolt.y - it.y]);
+                }
+            }
             // the ball it follows went by here, and two frames before that by the next piece
             0x46..=0x49 => {
                 let of = |i: &&ItemState| i.kind == 0x45 && i.owner == it.owner && i.spawn_id < it.spawn_id;

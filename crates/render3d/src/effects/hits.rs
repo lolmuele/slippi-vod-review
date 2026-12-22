@@ -47,6 +47,15 @@ pub fn active(script: &Script, t: f32) -> [Option<Hitbox>; HITBOXES] {
     on
 }
 
+/// Whether a hitbox of `damage` can have dealt `dealt` percent in action `state`: a move used
+/// again and again wears down to 55 %, a fresh one deals 5 % more, and a charged smash attack
+/// (`AttackS4Hi` to `AttackLw4`) up to 1.3671 times as much.
+pub fn could_deal(damage: f32, dealt: f32, state: u16) -> bool {
+    let most = if (58..=64).contains(&state) { 1.3671 } else { 1.0 } * 1.05;
+    // (percents are recorded rounded down now and then: a point of leeway)
+    (damage * 0.55 - 1.0..=damage * most + 1.0).contains(&dealt)
+}
+
 /// A hurtbox: a capsule from `a` to `b` (in its joint's space) of radius `radius` (also in the
 /// joint's space: it grows with the joint's scale).
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -277,6 +286,15 @@ mod tests {
             severity: 1,
             ignore_scale: false,
         }
+    }
+
+    #[test]
+    fn a_hitbox_deals_about_its_damage() {
+        // Zelda's lightning kick: 20 on the foot, 8 beside it
+        assert!(could_deal(20.0, 20.0, 66) && !could_deal(8.0, 20.0, 66));
+        assert!(could_deal(8.0, 5.0, 66) && !could_deal(20.0, 8.0, 66));
+        // a charged forward smash
+        assert!(could_deal(20.0, 28.0, 60) && !could_deal(20.0, 28.0, 66));
     }
 
     #[test]

@@ -204,9 +204,9 @@ pub const ITEMS: &[ItemEffect] = &[
     it(&[0x58], When::Gone, g(0x4B), Hold::Fixed),
     // Sheik's needles leaving her hand
     it(&[0x4F, 0x98], When::Made, g(0x6A), Hold::Fixed),
-    // Thunder Jolt along the ground
-    it(&[0x59, 0x5B], When::Made, g(0x1B58), Hold::Joint),
-    it(&[0x93, 0x95], When::Made, g(0x8CA0), Hold::Joint),
+    // Thunder Jolt until it touches the ground
+    it(&[0x59, 0x5B], When::While(0), g(0x1B58), Hold::Joint),
+    it(&[0x93, 0x95], When::While(0), g(0x8CA0), Hold::Joint),
     // Thunder reaching the ground (`itPikachuthunder` attribute +8 below the bolt)
     it(&[0x51, 0x52], When::Enter(&[2]), g(0x19), Hold::Fixed).off([0.0, -38.0, 0.0]),
     // the Ice Climbers' ice: made, then struck

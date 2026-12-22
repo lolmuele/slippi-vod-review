@@ -177,6 +177,69 @@ pub struct StateFrame {
     pub looped: bool,
 }
 
+/// How an action starts.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Begins {
+    /// From its first frame: its script from its first command.
+    Anew,
+    /// Partway in (a walk after a turn, a move's landing): of what its script would have done by
+    /// then, only what lasts is done, such as the values it sets and the model's parts; no
+    /// effects, hits or colours (`ftAction_80073354`).
+    Partway,
+    /// It carries the last one on, as a special move started in the air does on the ground: its
+    /// script goes on from there with nothing done again (`Ft_MF_UpdateCmd`), and faces and
+    /// colours stay.
+    Carried,
+}
+
+/// The fighters' own actions, their special moves.
+const OWN_ACTIONS: u16 = 341;
+/// Actions that start on a later frame than this one don't start anew. (Some are shown first
+/// after a few steps at their own speed.)
+const FIRST_AGE: f32 = 4.5;
+
+/// How the action `now` (its state and age) starts when `before` was the last frame's.
+pub fn begins(before: Option<(u16, f32)>, now: (u16, f32)) -> Begins {
+    let (state, age) = now;
+    let hurt = (75..=91).contains(&state);
+    let on = before.is_some_and(|(b, a)| b != state && age > 1.01 && (age - a).abs() <= 1.6);
+    let own = |s: u16| s >= OWN_ACTIONS;
+    match before {
+        Some((b, _)) if on && own(b) && own(state) => Begins::Carried,
+        _ if on && !hurt || age > FIRST_AGE => Begins::Partway,
+        _ => Begins::Anew,
+    }
+}
+
+/// Whether the effects that end with an action of fighter `code` go on when it is carried on as
+/// `state` (see [`Begins::Carried`]): not all moves' code asks for that.
+pub fn keeps_effects(code: &str, state: u16) -> bool {
+    !match code {
+        "Dk" => matches!(state, 369..=371 | 374..=376 | 381 | 382),
+        "Fx" | "Fc" => matches!(state, 347 | 348 | 350 | 351 | 363 | 368),
+        "Gw" => matches!(state, 353..=372),
+        "Kb" => matches!(state, 377 | 399..=412 | 431..=442 | 449..=457 | 460..=462 | 467..=472 | 500..=511),
+        "Kp" => matches!(state, 341..=356),
+        "Lg" => matches!(state, 341..=343 | 349),
+        "Lk" | "Cl" => matches!(state, 344..=355 | 358 | 359),
+        "Mr" | "Dr" => matches!(state, 343..=346),
+        "Ms" | "Fe" => matches!(state, 341..=366 | 369 | 371),
+        "Mt" => matches!(state, 341..=350),
+        "Ns" => matches!(state, 348..=355 | 358..=360 | 362..=364 | 370 | 375),
+        "Pe" => matches!(state, 352..=358 | 365..=368),
+        "Pk" | "Pc" => matches!(state, 343 | 348 | 353 | 356),
+        "Sk" => matches!(state, 341..=354 | 356 | 359),
+        "Ss" => matches!(state, 341..=348 | 355 | 356),
+        "Zd" => matches!(state, 344 | 345 | 347 | 348),
+        _ => false,
+    }
+}
+
+/// Whether the sword's trail goes on so: Marth's and Roy's side specials' does.
+pub fn keeps_trail(code: &str, state: u16) -> bool {
+    matches!(code, "Ms" | "Fe") && (349..=366).contains(&state)
+}
+
 /// How far an action's script is beyond the action's age: the age starts over with a looping
 /// animation, the script goes on unless it waits for that ([`Script::restarts`]).
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -214,14 +277,32 @@ impl ScriptClock {
 /// How many frames back an action's start is looked for.
 const LONGEST_ACTION: i32 = 600;
 
-/// The script's times on frames `from..=to`: on each the frame, its action, and the time on the
-/// frame before and on it (see [`ScriptClock::step`]).
+/// What a fighter's script went through on a frame.
+#[derive(Clone, Copy, Debug)]
+struct Ran {
+    frame: i32,
+    now: StateFrame,
+    /// How the action started, on its first frame.
+    begins: Option<Begins>,
+    /// The script's time on the frame before (`None`: it starts) and on this one.
+    was: Option<f32>,
+    is: f32,
+}
+
+impl Ran {
+    /// The time it goes a frame further (it stands still in hitlag).
+    fn next(&self) -> f32 {
+        self.is + self.was.map_or(1.0, |w| self.is - w)
+    }
+}
+
+/// The script's times on frames `from..=to` (see [`ScriptClock::step`]).
 fn times<'s>(
     at: &impl Fn(i32) -> Option<StateFrame>,
     script: &impl Fn(u16) -> Option<&'s Script>,
     from: i32,
     to: i32,
-) -> Vec<(i32, StateFrame, Option<f32>, f32)> {
+) -> Vec<Ran> {
     // from the start of the action it is in then
     let same = |f: i32| matches!((at(f), at(f - 1)), (Some(a), Some(b)) if a.state == b.state);
     let start = (from - LONGEST_ACTION..=from)
@@ -230,20 +311,29 @@ fn times<'s>(
         .unwrap_or(from - LONGEST_ACTION);
     let mut clock = ScriptClock::default();
     let mut out = Vec::new();
-    let mut last: Option<StateFrame> = None;
+    let mut last = at(start - 1);
     let mut step = 1.0;
-    for f in start..=to {
-        let now = at(f);
+    for frame in start..=to {
+        let now = at(frame);
         if let Some(now) = now {
-            let before = last.filter(|b| b.state == now.state).map(|b| (b.age, step));
+            let same = last.filter(|b| b.state == now.state && frame > start);
+            let before = same.map(|b| (b.age, step));
             let restarts = script(now.state).is_some_and(|s| s.restarts);
             let (was, is) = clock.step(before, now.age, now.looped, restarts);
             step = before
                 .map(|b| now.age - b.0)
                 .filter(|d| *d >= 0.0)
                 .unwrap_or(if before.is_some() { step } else { 1.0 });
-            if f >= from {
-                out.push((f, now, was, is));
+            if frame >= from {
+                let new = last.is_none_or(|b| b.state != now.state);
+                let begins = new.then(|| begins(last.map(|b| (b.state, b.age)), (now.state, now.age)));
+                out.push(Ran {
+                    frame,
+                    now,
+                    begins,
+                    was,
+                    is,
+                });
             }
         }
         last = now;
@@ -252,19 +342,27 @@ fn times<'s>(
 }
 
 /// The script events that ran on frames `from..=to`, with the frame each ran on. `at(f)` gives
-/// the fighter on frame `f` (`None`: not in the game), `script(state)` the state's script. On the
-/// frame a state starts, its events up to its age run; after that, those past the last frame's
-/// age (none while the age stands still, as in hitlag).
+/// the fighter's state on frame `f` (`None`: not in the game then); `script(state)` its script.
+/// The state's age is the script's time, so a move that waits (or hitlag) shifts them right.
 pub fn script_events<'s>(
     at: impl Fn(i32) -> Option<StateFrame>,
     script: impl Fn(u16) -> Option<&'s Script>,
     from: i32,
     to: i32,
 ) -> Vec<(i32, Event)> {
+    let all = times(&at, &script, from - 1, to);
     let mut out = Vec::new();
-    for (f, now, was, is) in times(&at, &script, from, to) {
-        let Some(sc) = script(now.state) else { continue };
-        out.extend(sc.between(was, is).into_iter().map(|e| (f, e)));
+    for (i, r) in all.iter().enumerate().filter(|(_, r)| r.frame >= from) {
+        let events = match r.begins {
+            // (the last action's script went a step further before it was carried on)
+            Some(Begins::Carried) => {
+                let last = i.checked_sub(1).and_then(|i| all.get(i));
+                last.and_then(|l| Some(script(l.now.state)?.between(Some(l.is), l.next())))
+            }
+            Some(Begins::Partway) => script(r.now.state).map(|s| s.skipped(r.is)),
+            _ => script(r.now.state).map(|s| s.between(r.was, r.is)),
+        };
+        out.extend(events.into_iter().flatten().map(|e| (r.frame, e)));
     }
     out
 }
@@ -281,16 +379,17 @@ pub fn parting_events<'s>(
     let all = times(&at, &script, from - 2, to);
     let mut out = Vec::new();
     for w in all.windows(2) {
-        let [(f0, last, was, is), (f, now, ..)] = w else {
-            continue;
-        };
-        if *f != f0 + 1 || *f < from || now.state == last.state {
+        let [last, r] = w else { continue };
+        if r.frame != last.frame + 1
+            || r.frame < from
+            || r.now.state == last.now.state
+            || r.begins == Some(Begins::Carried)
+        {
             continue;
         }
-        // (it stands still in hitlag)
-        let step = was.map_or(1.0, |w| is - w);
-        if let Some(sc) = script(last.state) {
-            out.extend(sc.between(Some(*is), is + step).into_iter().map(|e| (*f, e)));
+        if let Some(sc) = script(last.now.state) {
+            let events = sc.between(Some(last.is), last.next());
+            out.extend(events.into_iter().map(|e| (r.frame, e)));
         }
     }
     out
@@ -298,9 +397,23 @@ pub fn parting_events<'s>(
 
 /// The first frame after `from` (up to `to`) on which the fighter is no longer in the action
 /// state it was in on `from` (`None`: still in it on `to`).
-pub fn state_left(at: impl Fn(i32) -> Option<StateFrame>, from: i32, to: i32) -> Option<i32> {
-    let start = at(from)?.state;
-    (from + 1..=to).find(|&f| at(f).is_none_or(|s| s.state != start))
+///
+/// Not when the action is carried on as another (see [`Begins::Carried`]) that `keeps(state)`.
+pub fn state_left(
+    at: impl Fn(i32) -> Option<StateFrame>,
+    keeps: impl Fn(u16) -> bool,
+    from: i32,
+    to: i32,
+) -> Option<i32> {
+    let mut last = at(from)?;
+    (from + 1..=to).find(|&f| {
+        let Some(now) = at(f) else { return true };
+        let before = (last.state, last.age);
+        let left = now.state != last.state
+            && !(keeps(now.state) && begins(Some(before), (now.state, now.age)) == Begins::Carried);
+        last = now;
+        left
+    })
 }
 
 /// The frames in `from..=to` on which the fighter took damage: its percent (`at(f)`; `None`:
@@ -461,8 +574,59 @@ mod tests {
         let s = |st: u16| (st == 20).then_some(&end);
         assert_eq!(script_events(at, s, 0, 30), vec![(19, gfx(3))]);
         assert_eq!(parting_events(at, s, 0, 30), vec![(20, gfx(4))]);
-        assert_eq!(state_left(at, 10, 30), Some(20));
-        assert_eq!(state_left(at, 20, 30), None);
+        assert_eq!(state_left(at, |_| true, 10, 30), Some(20));
+        assert_eq!(state_left(at, |_| true, 20, 30), None);
+    }
+
+    #[test]
+    fn a_move_carried_on_doesnt_run_its_script_again() {
+        // a special move in the air (344) lands on frame 6 and goes on as 343
+        let gfx = |id| Event::SoundGfx { id };
+        let at = |f: i32| {
+            (f >= 0).then_some(StateFrame {
+                state: if f < 6 { 344 } else { 343 },
+                age: f as f32,
+                looped: false,
+            })
+        };
+        let sc = Script {
+            events: vec![(2.0, gfx(1)), (6.0, gfx(2)), (8.0, gfx(3))],
+            ..Script::default()
+        };
+        let all = vec![(2, gfx(1)), (6, gfx(2)), (8, gfx(3))];
+        assert_eq!(script_events(at, |_| Some(&sc), 0, 20), all);
+        assert_eq!(script_events(at, |_| Some(&sc), 6, 20), all[1..]);
+        assert_eq!(parting_events(at, |_| Some(&sc), 0, 20), vec![]);
+        // what it started goes on if its code lets it
+        assert_eq!(state_left(at, |_| true, 2, 20), None);
+        assert_eq!(state_left(at, |_| false, 2, 20), Some(6));
+        assert!(!keeps_effects("Mr", 343) && keeps_effects("Ca", 347));
+        assert!(keeps_trail("Fe", 350) && !keeps_trail("Lk", 350));
+    }
+
+    #[test]
+    fn an_action_that_starts_partway_only_sets_what_lasts() {
+        let set = Event::Var { idx: 0, value: 1 };
+        let gfx = |id| Event::SoundGfx { id };
+        let sc = Script {
+            events: vec![(2.0, gfx(1)), (3.0, set), (22.0, gfx(2))],
+            ..Script::default()
+        };
+        // a landing from its 20th frame
+        let at = |f: i32| {
+            Some(StateFrame {
+                state: if f < 5 { 354 } else { 357 },
+                age: if f < 5 { f as f32 } else { (f + 15) as f32 },
+                looped: false,
+            })
+        };
+        let s = |st: u16| (st == 357).then_some(&sc);
+        assert_eq!(script_events(at, s, 0, 20), vec![(5, set), (7, gfx(2))]);
+        // one shown after a step or two starts anew
+        assert_eq!(begins(Some((342, 12.0)), (90, 2.0)), Begins::Anew);
+        assert_eq!(begins(Some((89, 1.0)), (90, 2.0)), Begins::Anew);
+        assert_eq!(begins(Some((15, 7.0)), (16, 8.0)), Begins::Partway);
+        assert_eq!(begins(None, (14, 0.0)), Begins::Anew);
     }
 
     #[test]

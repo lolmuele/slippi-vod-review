@@ -174,6 +174,25 @@ impl Script {
         out
     }
 
+    /// What it does when the action starts at time `t` instead of its beginning: of all up to
+    /// then only what lasts (`ftAction_80073354`).
+    pub fn skipped(&self, t: f32) -> Vec<Event> {
+        let lasts = |e: &Event| {
+            matches!(
+                e,
+                Event::Var { .. }
+                    | Event::BodyState { .. }
+                    | Event::Group { .. }
+                    | Event::GroupsBack
+                    | Event::GroupsOff
+                    | Event::HandShown { .. }
+                    | Event::BodyHidden { .. }
+                    | Event::Face { .. }
+            )
+        };
+        self.between(None, t).into_iter().filter(lasts).collect()
+    }
+
     /// The last value its code variable `idx` was set to by script time `t`, if it was.
     pub fn var(&self, idx: u8, t: f32) -> Option<u32> {
         self.between(None, t).into_iter().rev().find_map(|e| match e {

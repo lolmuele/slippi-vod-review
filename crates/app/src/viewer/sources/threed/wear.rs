@@ -3,7 +3,7 @@
 
 use super::super::twod::frames::{GameFrames, PlayerState, PlayerTrack};
 use super::fighters::Fighter;
-use svr_render3d::effects::events::ScriptClock;
+use svr_render3d::effects::events::{Begins, ScriptClock, begins};
 use svr_render3d::fighter::FighterAssets;
 use svr_render3d::gamecam::Quake;
 use svr_render3d::held;
@@ -140,6 +140,11 @@ fn script<'a>(a: &'a FighterAssets, s: &PlayerState) -> Option<&'a Script> {
     entry(a, s).and_then(|e| a.scripts.get(e))
 }
 
+/// How the action that starts with `s` does, `before` being the frame before.
+fn begins_with(before: Option<&PlayerState>, s: &PlayerState) -> Begins {
+    begins(before.map(|b| (b.state, b.state_age)), (s.state, s.state_age))
+}
+
 /// Runs through a fighter's scripts, frame by frame.
 #[derive(Default)]
 pub(super) struct Scripts {
@@ -176,15 +181,25 @@ impl Scripts {
             on.is_some_and(|b| s.state_age < b),
             sc.is_some_and(|s| s.restarts),
         );
-        self.last = Some((is, was.map_or(1.0, |w| is - w)));
-        sc.map(|sc| sc.between(was, is)).unwrap_or_default()
+        let last = self.last.replace((is, was.map_or(1.0, |w| is - w)));
+        let done = match on.map_or_else(|| begins_with(before, s), |_| Begins::Anew) {
+            // (the last action's script went a step further before it was carried on)
+            Begins::Carried => {
+                let old = before.and_then(|b| script(a, b));
+                old.zip(last)
+                    .map(|(sc, (is, step))| sc.between(Some(is), is + step))
+            }
+            Begins::Partway => sc.map(|sc| sc.skipped(is)),
+            Begins::Anew => sc.map(|sc| sc.between(was, is)),
+        };
+        done.unwrap_or_default()
     }
 
     /// What the script of the action on the last frame, `before`, does as the fighter leaves it
     /// on this one, `s` (see [`svr_render3d::effects::events::parting_events`]); ask before
     /// [`Scripts::step`].
     pub fn parting(&self, a: &FighterAssets, before: Option<&PlayerState>, s: &PlayerState) -> Vec<Event> {
-        let left = before.filter(|b| b.state != s.state);
+        let left = before.filter(|b| b.state != s.state && begins_with(before, s) != Begins::Carried);
         let (Some(sc), Some((is, step))) = (left.and_then(|b| script(a, b)), self.last) else {
             return Vec::new();
         };
@@ -261,6 +276,7 @@ fn over(
         run.step(&Step {
             state: s.state,
             starts,
+            carried: starts && begins_with(before, s) == Begins::Carried,
             events,
             stunned: DAMAGE.contains(&s.state) && s.misc > 0.0,
             hand,

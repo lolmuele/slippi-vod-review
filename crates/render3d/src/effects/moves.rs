@@ -305,8 +305,10 @@ pub const SHELL: u32 = 0x4CF;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Start {
     /// The fighter entering one of these states (from a state the effect doesn't last through,
-    /// or starting the state again).
+    /// or starting the state again), not when it only carries its move on as another state.
     Enter(&'static [u16]),
+    /// The fighter getting into one of these states from another, in whatever way.
+    Reach(&'static [u16]),
     /// A flag command of the state's script in one of these states (`throw_flags` bit `bit`),
     /// which starts it the first time and ends it the next.
     Toggle { states: &'static [u16], bit: u8 },
@@ -338,6 +340,19 @@ pub struct Now {
     pub airborne: bool,
     /// It goes the other way than the frame before.
     pub turned: bool,
+    /// The state carries the last one on ([`super::events::Begins::Carried`]).
+    pub carried: Carried,
+}
+
+/// Whether a state carries the last one on, as a move that lands does.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Carried {
+    #[default]
+    No,
+    /// It does, and the last one's effects end.
+    Ending,
+    /// It does, and the last one's effects go on ([`super::events::keeps_effects`]).
+    Keeping,
 }
 
 /// The flag number [`Start::Raised`] gives the script's values (`cmd_vars`): `VAR` + index.
@@ -702,7 +717,7 @@ pub const MOVES: &[MoveEffect] = &[
     // Peach floating
     on(&["Pe"], &[341], 0x4D4, &[At::Part(TRANS_N)], Some(&[341])),
     // Mewtwo's Shadow Ball fully charged
-    on(&["Mt"], &[343, 348], 0x1B, &[At::Over(7.0)], None),
+    at_start(&["Mt"], Start::Reach(&[343, 348]), 0x1B, &[At::Over(7.0)], None),
     // Jigglypuff's Rollout: the dust, a wall turning her round
     at_start(
         &["Pr"],
@@ -789,7 +804,7 @@ pub const MOVES: &[MoveEffect] = &[
     on(&["Kb"], &[536, 537], 0x4B9, &[At::Raw(0)], Some(&[536, 537])),
     on(&["Kb"], &[465], 0x4B6, &[At::Raw(TRANS_N)], Some(&[465])),
     on(&["Kb"], &[466], 0x4B7, &[At::Raw(TRANS_N)], Some(&[466])),
-    on(&["Kb"], &[502, 507], 0x1B, &[At::Over(7.0)], None),
+    at_start(&["Kb"], Start::Reach(&[502, 507]), 0x1B, &[At::Over(7.0)], None),
     at_start(
         &["Kb"],
         Start::Rebound(&[479, 480, 487]),
@@ -883,6 +898,7 @@ pub fn spans(
 ) -> Vec<(i32, Option<i32>)> {
     let on = match m.start {
         Start::Enter(on)
+        | Start::Reach(on)
         | Start::Toggle { states: on, .. }
         | Start::Raised { states: on, .. }
         | Start::First { states: on, .. }
@@ -907,8 +923,11 @@ pub fn spans(
         let is_on = on.contains(&s.state);
         match m.start {
             Start::Enter(_) => {
-                is_on && before(n).is_none_or(|b| b != s.state && (m.keep.is_none() || !keep(b)))
+                is_on
+                    && s.carried == Carried::No
+                    && before(n).is_none_or(|b| b != s.state && (m.keep.is_none() || !keep(b)))
             }
+            Start::Reach(_) => is_on && before(n).is_none_or(|b| !on.contains(&b)),
             Start::EnterFrom { from, .. } => is_on && before(n).is_some_and(|b| from.contains(&b)),
             Start::Leave(_) => !is_on && before(n).is_some_and(|b| on.contains(&b)),
             Start::Raised { .. } | Start::Toggle { .. } => is_on && s.flag,
@@ -938,9 +957,17 @@ pub fn spans(
         (from..=frame).filter(|&n| starts(n)).collect()
     };
     let end = |start: i32| {
-        (start + 1..=frame).find(|&n| match now(n) {
-            None => true,
-            Some(s) => m.keep.is_some() && !keep(s.state),
+        // a state beyond its own it goes on through
+        let mut also = None;
+        (start + 1..=frame).find(|&n| {
+            let Some(s) = now(n) else { return true };
+            if m.keep.is_none() || keep(s.state) {
+                return false;
+            }
+            if s.carried == Carried::Keeping {
+                also = Some(s.state);
+            }
+            also != Some(s.state)
         })
     };
     started.into_iter().map(|n| (n, end(n))).collect()
@@ -1004,6 +1031,7 @@ mod tests {
             flag,
             airborne: false,
             turned: false,
+            carried: Carried::No,
         }
     }
 
@@ -1027,6 +1055,39 @@ mod tests {
         let st = |n: i32| Some((if n < 20 { 277 } else { 29 }, false));
         assert_eq!(span(&egg, st, 19, 15), None);
         assert_eq!(span(&egg, st, 25, 15), Some((20, None)));
+    }
+
+    #[test]
+    fn a_carried_move_keeps_its_effect_and_starts_no_other() {
+        let of = |id| moves_of("Ms").find(|m| m.id == id).unwrap();
+        // Shield Breaker let go in the air on frame 10, landing on 30, over on 50
+        let now = |n: i32, carried| {
+            let state = match n {
+                10..30 => 347,
+                30..50 => 343,
+                _ => 14,
+            };
+            let carried = if n == 30 { carried } else { Carried::No };
+            Some(Now {
+                carried,
+                ..on_frame(state, false)
+            })
+        };
+        let kept = |n| now(n, Carried::Keeping);
+        assert_eq!(spans(of(0x4F2), kept, 40, 100, 1), []);
+        assert_eq!(spans(of(0x4F3), kept, 40, 100, 1), [(10, None)]);
+        assert_eq!(spans(of(0x4F3), kept, 60, 100, 1), [(10, Some(50))]);
+        let cut = |n| now(n, Carried::Ending);
+        assert_eq!(spans(of(0x4F3), cut, 40, 100, 1), [(10, Some(30))]);
+        // a full Shadow Ball blinks although the state goes on from the charge
+        let full = moves_of("Mt").find(|m| m.id == 0x1B).unwrap();
+        let now = |n: i32| {
+            Some(Now {
+                carried: if n == 20 { Carried::Keeping } else { Carried::No },
+                ..on_frame(if n < 20 { 342 } else { 343 }, false)
+            })
+        };
+        assert_eq!(spans(full, now, 30, 100, 1), [(20, None)]);
     }
 
     #[test]
