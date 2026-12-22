@@ -330,7 +330,9 @@ impl SvrApp {
         let scale = ctx.pixels_per_point();
         let px = |v: f32| (v * scale).round() as i32;
         let x11_window = match frame.window_handle().ok()?.as_raw() {
+            #[cfg(target_os = "linux")]
             RawWindowHandle::Xlib(h) => u32::try_from(h.window).ok(),
+            #[cfg(target_os = "linux")]
             RawWindowHandle::Xcb(h) => Some(h.window.get()),
             _ => None,
         };
