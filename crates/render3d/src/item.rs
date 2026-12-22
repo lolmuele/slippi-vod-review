@@ -16,16 +16,18 @@ use crate::LoadError;
 use crate::anim::{Srt, rest_pose};
 use crate::animjoint::JointAnimation;
 use crate::fighter::FighterData;
-use crate::hsd::aobj::jtrack;
+use crate::gamecam::SubjectBox;
+use crate::hsd::aobj::{MatAnim, jtrack, load_mat_anim_joint};
 use crate::hsd::archive::{Archive, HsdError, Result};
-use crate::hsd::scene::{JointTree, load_joint};
+use crate::hsd::scene::{JObj, JointTree, load_joint};
 use crate::iso::GameFiles;
-use crate::material::hidden_joints;
+use crate::look::{Change, FIRST_SPIN_AT, Look, Play, SPIN_AT, Tables, original};
+use crate::material::{TexTable, animate, hidden_joints, tex_table};
 use crate::model::{PreparedModel, Textures, WorldMesh};
 use crate::motion;
 use crate::pose::pose;
 use crate::script::{self, Script};
-use glam::{Mat4, Vec3};
+use glam::Mat4;
 use std::collections::HashMap;
 
 const ARTICLE_SIZE: usize = 0x18;
@@ -34,13 +36,29 @@ const STATE_SIZE: u32 = 0x10;
 const MODEL_SIZE: usize = 0x10;
 /// More articles or states than this in one list is a damaged file.
 const MAX_LIST: usize = 256;
+/// As many words of an article's own attributes are kept (more than any item's code reads).
+const MAX_OWN: usize = 64;
 
 /// One state of an article: its joint animation, if it has one (a state without one leaves the
 /// model in its rest pose), and its script (the state's +0xC: hitboxes and values its code reads).
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct StateAnimation {
     pub joints: Option<JointAnimation>,
+    /// Its materials' animations: per joint one for each DObj (empty: none).
+    pub materials: Vec<Vec<MatAnim>>,
     pub script: Script,
+}
+
+/// How an item turns in the air by itself (the common attributes +0xC and +1, the model's
+/// +0xC; `it_80274658`, `it_80274A64`).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Spin {
+    /// How fast, in hundredths of the speed the game's code asks for.
+    pub speed: f32,
+    /// The axis of its joint it turns about.
+    pub axis: usize,
+    /// The joint that turns.
+    pub joint: usize,
 }
 
 /// A particle generator an item's animation starts on a joint.
@@ -92,8 +110,24 @@ impl StateAnimation {
     }
 }
 
+/// The camera's box around an item in `itPublicData`'s first structure: left, right, up, down.
+const FRAME_BOX_AT: u32 = 0x14c;
+/// The most articles one of Kirby's copy files has.
+const COPY_ARTICLES: u32 = 8;
 /// How long an item's state is searched for the particles it starts (frames).
 const MAX_EMIT_AGE: u32 = 1200;
+
+/// Whether the match camera keeps an item in its picture (the common attributes' second byte,
+/// bits 1 and 2).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Framed {
+    #[default]
+    Never,
+    /// Like a fighter (PK Thunder's ball).
+    Always,
+    /// While it is near the middle of the camera's limits (PK Flash).
+    Inside,
+}
 
 /// An article: an item's model, scale and states.
 #[derive(Clone, Debug)]
@@ -104,8 +138,17 @@ pub struct Article {
     /// The common attributes' second byte has 0x20: the item is turned to face the way it faces
     /// (as melee-3d-viewer, MIT, reads it). Items without attributes turn.
     pub turns: bool,
+    /// Whether the camera keeps it in the picture.
+    pub framed: Framed,
+    pub spin: Spin,
     /// One per state of the replay's item (see [`StateEntries`]); as parsed, the article's list.
     pub states: Vec<StateAnimation>,
+    /// The article's own list, whatever the states use of it.
+    pub entries: Vec<StateAnimation>,
+    /// Which of them each state uses.
+    pub entry_of: Vec<Option<usize>>,
+    /// Its own attributes (+4), word by word: numbers its code reads.
+    pub own: Vec<u32>,
     /// The joint the item is held by (`SBM_ItemModel` +8), 0 when out of range.
     pub held_by: usize,
     /// How a hand holds it.
@@ -122,18 +165,22 @@ pub fn pointer_list(a: &Archive, list: u32) -> Vec<Option<u32>> {
 }
 
 impl Article {
-    /// Read the article at `at`; `Ok(None)` when it has no model (some articles are only data).
+    /// Read the article at `at`; `Ok(None)` when it has no model. Items that are only an effect
+    /// have a model without a joint: the game gives them an empty one.
     pub fn parse(a: &Archive, at: u32) -> Result<Option<Article>> {
         a.bytes(at, ARTICLE_SIZE)?;
         let Some(model) = a.ptr(at + 0x10)? else {
             return Ok(None);
         };
         a.bytes(model, MODEL_SIZE)?;
-        let Some(root) = a.ptr(model)? else {
-            return Ok(None);
+        let tree = match a.ptr(model)? {
+            Some(root) => load_joint(a, root)?,
+            None => JointTree {
+                joints: vec![JObj::default()],
+                dobjs: Vec::new(),
+            },
         };
-        let tree = load_joint(a, root)?;
-        let (scale, turns, in_hand) = match a.ptr(at)? {
+        let (scale, turns, framed, in_hand, mut spin) = match a.ptr(at)? {
             Some(attrs) => {
                 a.bytes(attrs, ATTRIBUTES_SIZE)?;
                 let s = a.f32(attrs + 0x60)?;
@@ -147,10 +194,35 @@ impl Article {
                     hold: first & 7,
                     heavy: first & 0x80 != 0,
                 };
-                (s, a.u8(attrs + 1)? & 0x20 != 0, in_hand)
+                let speed = a.f32(attrs + 0x0c)?;
+                let spin = Spin {
+                    speed: if speed.is_finite() {
+                        speed.clamp(-1e4, 1e4)
+                    } else {
+                        0.0
+                    },
+                    axis: match a.u8(attrs + 1)? >> 6 {
+                        0 => 2,
+                        1 => 0,
+                        _ => 1,
+                    },
+                    joint: 0,
+                };
+                let second = a.u8(attrs + 1)?;
+                let framed = match (second >> 1) & 3 {
+                    0 => Framed::Never,
+                    1 => Framed::Always,
+                    _ => Framed::Inside,
+                };
+                (s, second & 0x20 != 0, framed, in_hand, spin)
             }
-            None => (1.0, true, Default::default()),
+            None => (1.0, true, Framed::Never, Default::default(), Spin::default()),
         };
+        // (so many first children down from the root)
+        for _ in 0..(a.u32(model + 0x0c)? >> 6) & 3 {
+            let child = tree.joints.iter().position(|j| j.parent == Some(spin.joint));
+            spin.joint = child.unwrap_or(spin.joint);
+        }
         let held_by = usize::try_from(a.i32(model + 0x08)?)
             .ok()
             .filter(|&j| j < tree.joints.len())
@@ -169,13 +241,32 @@ impl Article {
                     Some(at) => script::parse_item(a, at),
                     None => Script::default(),
                 };
-                states.push(StateAnimation { joints, script });
+                let materials = match a.ptr(s + 0x04)? {
+                    Some(at) => load_mat_anim_joint(a, at).unwrap_or_default(),
+                    None => Vec::new(),
+                };
+                states.push(StateAnimation {
+                    joints,
+                    materials,
+                    script,
+                });
             }
         }
+        let own = match a.ptr(at + 0x04)? {
+            Some(o) => (0..(a.extent(o) / 4).min(MAX_OWN) as u32)
+                .map_while(|i| a.u32(o + i * 4).ok())
+                .collect(),
+            None => Vec::new(),
+        };
         Ok(Some(Article {
             tree,
             scale,
             turns,
+            framed,
+            spin,
+            entries: states.clone(),
+            entry_of: (0..states.len()).map(Some).collect(),
+            own,
             states,
             held_by,
             in_hand,
@@ -229,14 +320,16 @@ impl StateEntries {
         out
     }
 
-    /// The states of item type `kind` in the replay's order, from its article's list `list`
+    /// Put the states of an article of item type `kind` in the replay's order, from its list
     /// (unchanged when the type isn't in the table).
-    fn arrange(&self, kind: u16, list: Vec<StateAnimation>) -> Vec<StateAnimation> {
+    fn arrange(&self, kind: u16, article: &mut Article) {
         let Some(entries) = self.by_kind.get(&kind) else {
-            return list;
+            return;
         };
+        let list = &article.entries;
         let entry = |e: &Option<usize>| e.and_then(|i| list.get(i).cloned()).unwrap_or_default();
-        entries.iter().map(entry).collect()
+        article.states = entries.iter().map(entry).collect();
+        article.entry_of = entries.clone();
     }
 }
 
@@ -245,9 +338,11 @@ impl StateEntries {
 pub enum Source {
     /// Index into `ItCo.dat`'s common item list.
     Common(usize),
-    /// Article `index` of the fighter with file code `code` (`PlFx.dat`). Kirby's copies' files
-    /// (`PlKbCpFx.dat`) are named by their whole code (`KbCpFx`).
+    /// Article `index` of the fighter with file code `code` (`PlFx.dat`).
     Article { code: &'static str, index: usize },
+    /// Article `index` of what Kirby copies from the fighter with file code `code`
+    /// (`PlKbCpFx.dat`).
+    Copy { code: &'static str, index: usize },
 }
 
 impl Source {
@@ -256,6 +351,7 @@ impl Source {
         match self {
             Source::Common(_) => COMMON_FILE.to_owned(),
             Source::Article { code, .. } => format!("Pl{code}.dat"),
+            Source::Copy { code, .. } => format!("PlKbCp{code}.dat"),
         }
     }
 }
@@ -274,6 +370,7 @@ const LAST_COMMON: u16 = 0x2a;
 /// states replays show (see the plan's notes); melee-3d-viewer (MIT) has the same indices.
 pub fn source(kind: u16) -> Option<Source> {
     let art = |code, index| Some(Source::Article { code, index });
+    let copy = |code, index| Some(Source::Copy { code, index });
     match kind {
         0..=LAST_COMMON => Some(Source::Common(usize::from(kind))),
         0x30 => art("Mr", 0), // Mario's fireball
@@ -311,7 +408,10 @@ pub fn source(kind: u16) -> Option<Source> {
         0x52 => art("Pc", 0), // Pichu's
         0x53 => art("Mr", 2), // Mario's cape
         0x54 => art("Dr", 3), // Dr. Mario's sheet
+        0x55 => art("Sk", 2), // Sheik's vanishing
         0x56 => art("Ys", 0), // Yoshi's egg, thrown
+        0x57 => art("Ys", 2), // the one he lays with a fighter in it
+        0x58 => art("Ys", 1), // the star of his bomb
         0x59 => art("Pk", 1), // Thunder Jolt
         0x5a => art("Pk", 2),
         0x5b => art("Pc", 1),
@@ -319,13 +419,18 @@ pub fn source(kind: u16) -> Option<Source> {
         0x5d => art("Ss", 0),  // Samus's bomb
         0x5e => art("Ss", 1),  // charge shot
         0x5f => art("Ss", 2),  // missile
+        0x62 => art("Pe", 0),  // Peach Bomber's blast
         0x63 => art("Pe", 1),  // Peach's turnip
+        0x64 => art("Kp", 0),  // Bowser's fire
         0x65 => art("Ns", 9),  // Ness's bat
         0x66 => art("Ns", 10), // yo-yo
         0x67 => art("Pe", 2),  // Peach's parasol
         0x68 => art("Pe", 3),  // Toad
         0x69 => art("Lg", 0),  // Luigi's fireball
         0x6a => art("Pp", 0),  // the Ice Climbers' ice
+        0x6b => art("Pp", 1),  // their blizzard
+        0x6c => art("Zd", 0),  // Zelda's Din's Fire
+        0x6d => art("Zd", 1),  // and its explosion
         0x6f => art("Pe", 4),  // Toad's spores
         0x70 => art("Mt", 1),  // Mewtwo's Shadow Ball
         0x6e => art("Mt", 0),  // Disable
@@ -340,6 +445,35 @@ pub fn source(kind: u16) -> Option<Source> {
         0x7a => art("Gw", 8),
         0x7c => art("Gw", 9),
         0x7b => art("Cl", 5), // Young Link's milk
+        // what Kirby copies
+        0x82 => copy("Mr", 0),
+        0x83 => copy("Dr", 0),
+        0x84 => copy("Lg", 0),
+        0x85 => copy("Pp", 0),
+        0x86 => copy("Pe", 0),
+        0x87 => copy("Pe", 1),
+        0x88 => copy("Fx", 0),
+        0x89 => copy("Fc", 3),
+        0x8a => copy("Fx", 1),
+        0x8b => copy("Fc", 4),
+        0x8c => copy("Lk", 0),
+        0x8d => copy("Cl", 0),
+        0x8e => copy("Lk", 1),
+        0x8f => copy("Cl", 1),
+        0x90 => copy("Mt", 3),
+        0x91 => copy("Ns", 0),
+        0x92 => copy("Ns", 1),
+        0x93 => copy("Pk", 0),
+        0x94 => copy("Pk", 1),
+        0x95 => copy("Pc", 0),
+        0x96 => copy("Pc", 1),
+        0x97 => copy("Ss", 0),
+        0x98 => copy("Sk", 0),
+        0x99 => copy("Sk", 1),
+        0x9a => copy("Kp", 0),
+        0x9b => copy("Gw", 5),
+        0x9c => copy("Gw", 6),
+        0x9d => copy("Ys", 5),
         _ => None,
     }
 }
@@ -350,6 +484,18 @@ pub struct ItemModel {
     pub article: Article,
     pub prepared: PreparedModel,
     pub textures: Textures,
+    /// Per mesh: its joint and its DObj's place in the joint's list (to find its animation).
+    mesh_mat: Vec<Option<(usize, usize)>>,
+    /// The pictures of the texture animations, by list entry, joint and DObj.
+    pictures: HashMap<(usize, usize, usize), Vec<TexTable>>,
+    /// Numbers of the items' code (see [`crate::look`]).
+    pub tables: Tables,
+    /// The spin falling items ask for (degrees a frame).
+    pub falling_spin: f32,
+    /// The spin items are made with, in degrees a frame.
+    pub first_spin: f32,
+    /// Models that follow it: a boomerang's and an arrow's trail.
+    pub ghosts: Vec<ItemModel>,
 }
 
 /// How an item was posed for one frame.
@@ -365,44 +511,88 @@ impl ItemModel {
     pub fn new(a: &Archive, article: Article) -> Result<ItemModel> {
         let mut textures = Textures::default();
         let prepared = PreparedModel::with_hidden(a, &article.tree, &mut textures, &|_| true)?;
+        let mesh_mat = prepared
+            .meshes
+            .iter()
+            .map(|m| {
+                let j = article.tree.joints.get(m.joint)?;
+                let k = j.dobjs.iter().position(|&d| d == m.dobj)?;
+                Some((m.joint, k))
+            })
+            .collect();
+        let mut pictures = HashMap::new();
+        for (e, entry) in article.entries.iter().enumerate() {
+            for (j, list) in entry.materials.iter().enumerate() {
+                for (k, ma) in list.iter().enumerate().filter(|(_, ma)| !ma.tex.is_empty()) {
+                    let t = ma.tex.iter().map(|t| tex_table(a, t, &mut textures)).collect();
+                    pictures.insert((e, j, k), t);
+                }
+            }
+        }
         Ok(ItemModel {
             article,
             prepared,
             textures,
+            mesh_mat,
+            pictures,
+            tables: Tables::default(),
+            falling_spin: 0.0,
+            first_spin: 0.0,
+            ghosts: Vec::new(),
         })
     }
 
-    /// The joint values of the item in state `state`, `age` frames into it.
-    ///
-    /// The state's animation plays from its first frame (looping when the animation says so);
-    /// a state without one shows the rest pose.
-    pub fn srt(&self, state: u8, age: f32) -> (Vec<Srt>, bool) {
-        let tree = &self.article.tree;
-        match self
-            .article
-            .states
-            .get(usize::from(state))
-            .and_then(|s| s.joints.as_ref())
-        {
-            Some(j) => (j.tree.pose(tree, j.frame_at(age)), true),
-            None => (rest_pose(tree), false),
-        }
+    /// The entry of the article's list that plays in state `state` looking like `look`.
+    fn entry(&self, state: u8, look: &Look) -> Option<(usize, &StateAnimation)> {
+        let i = match look.play {
+            Play::State => self.article.entry_of.get(usize::from(state)).copied().flatten()?,
+            Play::Entry(i) => i,
+        };
+        Some((i, self.article.entries.get(i)?))
     }
 
-    /// Per joint, whether its meshes are drawn in state `state`, `age` frames into it: as
-    /// [`hidden_joints`] says with the state's visibility tracks. Items such as Mr. Game &
-    /// Watch's props switch their pictures this way.
-    pub fn visible(&self, state: u8, age: f32) -> Vec<bool> {
+    /// The joint values of the item in state `state` looking like `look` (its root with the item's
+    /// size), and whether they are animated.
+    ///
+    /// The animation plays from its first frame (looping when the animation says so); a state
+    /// without one shows the rest pose.
+    pub fn srt(&self, state: u8, look: &Look) -> (Vec<Srt>, bool) {
+        let tree = &self.article.tree;
+        let anim = self.entry(state, look).and_then(|(_, s)| s.joints.as_ref());
+        let mut srt = match anim {
+            Some(j) => j.tree.pose(tree, j.frame_at(look.clock)),
+            None => rest_pose(tree),
+        };
+        // the item's size is its root's, and so is its place, whatever the model says
+        if let Some(root) = srt.first_mut() {
+            let size = self.article.scale;
+            root.trans = [0.0; 3];
+            root.scale = look.size.map_or(root.scale.map(|x| x * size), |s| s.to_array());
+        }
+        for &(j, change) in &look.changes {
+            let Some(s) = srt.get_mut(j) else { continue };
+            match change {
+                Change::Turn(a, v) => s.rot[a] += v,
+                Change::TurnTo(a, v) => s.rot[a] = v,
+                Change::Move(a, v) => s.trans[a] += v,
+                Change::MoveTo(a, v) => s.trans[a] = v,
+                Change::Mirror(v) => s.trans = s.trans.map(|x| x * v),
+                Change::Size(a, v) => s.scale[a] = v,
+                Change::SizeAll(v) => s.scale = [v; 3],
+            }
+        }
+        (srt, anim.is_some())
+    }
+
+    /// Per joint, whether its meshes are drawn in state `state` looking like `look`: as
+    /// [`hidden_joints`] says with the animation's visibility tracks, less the ones the look
+    /// hides. Items such as Mr. Game & Watch's props switch their pictures this way.
+    pub fn visible(&self, state: u8, look: &Look) -> Vec<bool> {
         let tree = &self.article.tree;
         let n = tree.joints.len();
         let (mut node, mut branch) = (vec![None; n], vec![None; n]);
-        let anim = self
-            .article
-            .states
-            .get(usize::from(state))
-            .and_then(|s| s.joints.as_ref());
-        if let Some(j) = anim {
-            let f = j.frame_at(age);
+        if let Some(j) = self.entry(state, look).and_then(|(_, s)| s.joints.as_ref()) {
+            let f = j.frame_at(look.clock);
             for (k, tracks) in j.tree.nodes.iter().enumerate().take(n) {
                 let value = |kind: u8| {
                     let t = tracks.iter().rev().find(|t| t.kind == kind)?;
@@ -411,40 +601,93 @@ impl ItemModel {
                 (node[k], branch[k]) = (value(jtrack::NODE), value(jtrack::BRANCH));
             }
         }
-        hidden_joints(tree, &node, &branch).iter().map(|h| !h).collect()
+        let mut shown: Vec<bool> = hidden_joints(tree, &node, &branch).iter().map(|h| !h).collect();
+        // (a joint comes after its parent)
+        let mut gone = vec![false; n];
+        for (k, j) in tree.joints.iter().enumerate() {
+            gone[k] = look.hidden.contains(&k) || j.parent.is_some_and(|p| gone.get(p) == Some(&true));
+            shown[k] &= !gone[k];
+        }
+        shown
     }
 
-    /// Every joint's world matrix for the item in state `state`, `age` frames into it, at
-    /// `place` (as [`ItemModel::pose`] takes it).
-    pub fn joints(&self, state: u8, age: f32, place: Mat4) -> Vec<Mat4> {
-        let (srt, _) = self.srt(state, age);
-        let place = place * Mat4::from_scale(Vec3::splat(self.article.scale));
+    /// Every joint's world matrix for the item in state `state` looking like `look`, at `place`
+    /// (as [`ItemModel::pose`] takes it).
+    pub fn joints(&self, state: u8, look: &Look, place: Mat4) -> Vec<Mat4> {
+        let (srt, _) = self.srt(state, look);
         pose(&self.article.tree, &srt, place)
     }
 
-    /// The item in state `state`, `age` frames into it, at `place` (its position and facing; the
+    /// The item in state `state` looking like `look`, at `place` (its position and facing; the
     /// article's scale is applied here). Meshes of joints not shown (see [`ItemModel::visible`])
     /// keep their place in the list but are collapsed to a point, so the list's layout stays the
     /// same from frame to frame.
-    pub fn pose(&self, state: u8, age: f32, place: Mat4) -> PosedItem {
-        let (srt, animated) = self.srt(state, age);
-        let place = place * Mat4::from_scale(Vec3::splat(self.article.scale));
+    pub fn pose(&self, state: u8, look: &Look, place: Mat4) -> PosedItem {
+        let (srt, animated) = self.srt(state, look);
         let tree = &self.article.tree;
-        let visible = self.visible(state, age);
-        let mut meshes = self.prepared.pose_with(tree, &srt, &pose(tree, &srt, place));
-        for m in &mut meshes {
+        let visible = self.visible(state, look);
+        let entry = self.entry(state, look);
+        let world = pose(tree, &srt, place);
+        let mut meshes = self.prepared.pose_with(tree, &srt, &world);
+        for (i, m) in meshes.iter_mut().enumerate() {
             if !visible.get(m.joint).copied().unwrap_or(true) {
                 m.pos.fill(0.0);
+                continue;
+            }
+            if let (Some((e, entry)), Some(Some((j, k)))) = (entry, self.mesh_mat.get(i))
+                && let Some(ma) = entry.materials.get(*j).and_then(|l| l.get(*k))
+            {
+                let pictures = self.pictures.get(&(e, *j, *k)).map_or(&[][..], Vec::as_slice);
+                m.material = animate(&m.material, ma, pictures, look.clock, false);
             }
         }
         PosedItem { meshes, animated }
     }
 }
 
+/// The models that follow an item of type `kind` whose article is at `at`: two of a boomerang's,
+/// two of an arrow's, each a joint tree in its own attributes and maybe its animation.
+fn ghosts(a: &Archive, kind: u16, at: u32) -> Vec<ItemModel> {
+    let places: [(u32, Option<u32>); 2] = match original(kind) {
+        0x3c | 0x3d => [(0x44, Some(0x4c)), (0x48, Some(0x58))],
+        0x40 | 0x41 => [(0x24, None), (0x28, None)],
+        _ => return Vec::new(),
+    };
+    let one = |(joint, anim): (u32, Option<u32>)| -> Option<ItemModel> {
+        let own = a.ptr(at + 0x04).ok()??;
+        let tree = load_joint(a, a.ptr(own + joint).ok()??).ok()?;
+        let part = |o: u32| a.ptr(own + anim? + o).ok()?;
+        let entry = StateAnimation {
+            joints: part(0).and_then(|j| JointAnimation::parse(a, j).ok()),
+            materials: part(4)
+                .and_then(|m| load_mat_anim_joint(a, m).ok())
+                .unwrap_or_default(),
+            script: Script::default(),
+        };
+        let article = Article {
+            tree,
+            scale: 1.0,
+            turns: false,
+            framed: Framed::Never,
+            spin: Spin::default(),
+            states: vec![entry.clone()],
+            entries: vec![entry],
+            entry_of: vec![Some(0)],
+            own: Vec::new(),
+            held_by: 0,
+            in_hand: Default::default(),
+        };
+        ItemModel::new(a, article).ok()
+    };
+    places.into_iter().filter_map(one).collect()
+}
+
 /// The item models a replay needs, by item type. Each game file is read once.
 #[derive(Debug, Default)]
 pub struct ItemLibrary {
     pub models: HashMap<u16, ItemModel>,
+    /// The box the camera keeps around an item it frames.
+    pub frame_box: SubjectBox,
 }
 
 /// Why an item type isn't drawn.
@@ -491,6 +734,21 @@ fn list_file(files: &mut GameFiles, s: &Source) -> std::result::Result<ListFile,
             let list = list.map(|l| pointer_list(&archive, l)).unwrap_or_default();
             Ok(ListFile { archive, list })
         }
+        // what a hat brings along (`KirbyHatStruct`: its articles from +0xC)
+        Source::Copy { .. } => {
+            let bytes = files.read(&name).map_err(|e| LoadError::read(&name, e))?;
+            let archive = Archive::parse(&bytes).map_err(damaged)?;
+            let root = archive
+                .publics
+                .iter()
+                .find(|(n, _)| n.starts_with("ftDataKirbyCopy"))
+                .map(|&(_, at)| at)
+                .ok_or_else(|| damaged(HsdError::NotAnArchive("no ftDataKirbyCopy".into())))?;
+            let list = (0..COPY_ARTICLES)
+                .map(|i| archive.ptr(root + 0x0c + 4 * i).ok().flatten())
+                .collect();
+            Ok(ListFile { archive, list })
+        }
         Source::Article { .. } => {
             let data = FighterData::load(files, &name)?;
             let list = data.article_list().map_err(damaged)?;
@@ -527,10 +785,12 @@ impl ItemLibrary {
         let mut out = ItemLibrary::default();
         let mut skipped = Vec::new();
         let mut opened: HashMap<String, std::result::Result<ListFile, String>> = HashMap::new();
-        let entries = files
-            .read_dol()
-            .map(|d| StateEntries::from_dol(&d))
-            .unwrap_or_default();
+        let dol = files.read_dol().unwrap_or_default();
+        let entries = StateEntries::from_dol(&dol);
+        let tables = Tables::from_dol(&dol);
+        let common = common_values(files);
+        let [falling_spin, first_spin] = common.map_or([0.0; 2], |c| c.0);
+        out.frame_box = common.map(|c| c.1).unwrap_or_default();
         let mut kinds: Vec<u16> = kinds.into_iter().collect();
         kinds.sort_unstable();
         kinds.dedup();
@@ -567,13 +827,18 @@ impl ItemLibrary {
                 }
             };
             let index = match s {
-                Source::Common(i) | Source::Article { index: i, .. } => i,
+                Source::Common(i) | Source::Article { index: i, .. } | Source::Copy { index: i, .. } => i,
             };
             let article = file.list.get(index).copied().flatten();
             let model = article.and_then(|at| match Article::parse(&file.archive, at) {
                 Ok(Some(mut art)) => {
-                    art.states = entries.arrange(kind, art.states);
-                    ItemModel::new(&file.archive, art).ok()
+                    entries.arrange(kind, &mut art);
+                    let mut m = ItemModel::new(&file.archive, art).ok()?;
+                    m.tables = tables.clone();
+                    m.falling_spin = falling_spin;
+                    m.first_spin = first_spin;
+                    m.ghosts = ghosts(&file.archive, kind, at);
+                    Some(m)
                 }
                 _ => None,
             });
@@ -586,6 +851,26 @@ impl ItemLibrary {
         }
         (out, skipped)
     }
+}
+
+/// The spins the items' code asks for in a fall and as they are made, and the camera's box around
+/// an item, from the common items' file.
+fn common_values(files: &mut GameFiles) -> Option<([f32; 2], SubjectBox)> {
+    let a = Archive::parse(&files.read(COMMON_FILE).ok()?).ok()?;
+    let common = a.ptr(a.public("itPublicData")?).ok()??;
+    let spins = [SPIN_AT, FIRST_SPIN_AT].map(|at| {
+        let spin = a.f32(common + at).ok();
+        spin.filter(|v| v.is_finite() && v.abs() < 360.0).unwrap_or(0.0)
+    });
+    let side = |i: u32| a.f32(common + FRAME_BOX_AT + 4 * i).ok();
+    let frame_box = SubjectBox {
+        y_offset: 0.0,
+        back: side(0)?,
+        front: side(1)?,
+        up: side(2)?,
+        down: side(3)?,
+    };
+    Some((spins, frame_box.checked().unwrap_or_default()))
 }
 
 /// A copy of a load error for the first item that hit it (`LoadError` isn't `Clone`).
@@ -643,15 +928,21 @@ pub(crate) mod tests {
         assert_eq!(t.by_kind.get(&0), Some(&vec![None, Some(0), Some(0)]));
         let one = StateAnimation {
             joints: None,
+            materials: Vec::new(),
             script: Script {
                 events: vec![(3.0, script::Event::HitboxesOff)],
                 ..Script::default()
             },
         };
-        let got = t.arrange(0, vec![one.clone()]);
-        assert_eq!(got, vec![StateAnimation::default(), one.clone(), one.clone()]);
+        let mut article = one_joint_model().article;
+        article.entries = vec![one.clone()];
+        t.arrange(0, &mut article);
+        let used = [StateAnimation::default(), one.clone(), one.clone()];
+        assert_eq!(article.states, used);
+        assert_eq!(article.entry_of, [None, Some(0), Some(0)]);
         // a type the table doesn't have keeps its list
-        assert_eq!(t.arrange(5, vec![one.clone()]), vec![one]);
+        t.arrange(5, &mut article);
+        assert_eq!(article.states, used);
         assert_eq!(StateEntries::from_dol(&[]), StateEntries::default());
     }
 
@@ -718,13 +1009,14 @@ pub(crate) mod tests {
         assert!(art.states[1].joints.is_none());
         let m = ItemModel::new(&a, art).unwrap();
         // state 0 moves joint 0 along x (the test tree's root track), state 1 is the rest pose
-        let (srt, animated) = m.srt(0, 5.0);
+        let (srt, animated) = m.srt(0, &Look::plain(5.0));
         assert!(animated);
-        assert_eq!(srt[0].trans[0], 5.0);
-        let (srt, animated) = m.srt(1, 5.0);
+        // (its place is the item's, so the root's own way isn't taken)
+        assert_eq!(srt[0].trans[0], 0.0);
+        let (srt, animated) = m.srt(1, &Look::plain(5.0));
         assert!(!animated);
         assert_eq!(srt[0].trans[0], 0.0);
-        assert!(!m.srt(200, 0.0).1);
+        assert!(!m.srt(200, &Look::plain(0.0)).1);
     }
 
     #[test]
@@ -749,6 +1041,7 @@ pub(crate) mod tests {
         }];
         let s = StateAnimation {
             joints: Some(joints),
+            materials: Vec::new(),
             script: Script::default(),
         };
         let e = s.emits(0);
@@ -781,9 +1074,39 @@ pub(crate) mod tests {
         let built = b.build();
         let a = Archive::parse(&built).unwrap();
         let m = ItemModel::new(&a, Article::parse(&a, art).unwrap().unwrap()).unwrap();
-        assert_eq!(m.visible(0, 0.0), [false], "no branch track: the flag decides");
-        assert_eq!(m.visible(1, 0.0), [false]);
-        assert_eq!(m.visible(1, 5.0), [true]);
+        assert_eq!(
+            m.visible(0, &Look::plain(0.0)),
+            [false],
+            "no branch track: the flag decides"
+        );
+        assert_eq!(m.visible(1, &Look::plain(0.0)), [false]);
+        assert_eq!(m.visible(1, &Look::plain(5.0)), [true]);
+    }
+
+    #[test]
+    fn a_look_moves_sizes_and_hides_joints() {
+        let m = one_joint_model();
+        let look = Look {
+            size: Some(glam::Vec3::splat(3.0)),
+            changes: vec![
+                (0, Change::Turn(1, 0.5)),
+                (0, Change::Turn(1, 0.25)),
+                (9, Change::SizeAll(0.0)),
+            ],
+            hidden: vec![0],
+            ..Look::plain(0.0)
+        };
+        let (srt, _) = m.srt(1, &look);
+        assert_eq!((srt[0].scale, srt[0].rot[1]), ([3.0; 3], 0.75));
+        assert_eq!(m.srt(1, &Look::plain(0.0)).0[0].scale, [2.0; 3]);
+        assert_eq!(m.visible(1, &look), [false]);
+        assert_eq!(m.visible(1, &Look::plain(0.0)), [true]);
+        // an entry of the article's own list, whatever the state's is
+        let first = Look {
+            play: Play::Entry(0),
+            ..Look::plain(0.0)
+        };
+        assert!(m.srt(1, &first).1 && !m.srt(1, &Look::plain(0.0)).1);
     }
 
     #[test]
@@ -814,6 +1137,9 @@ pub(crate) mod tests {
         assert_eq!(source(0x36), Some(Source::Article { code: "Fx", index: 0 }));
         assert_eq!(source(0x36).unwrap().file(), "PlFx.dat");
         assert_eq!(source(0).unwrap().file(), COMMON_FILE);
+        // what Kirby copies has files of its own
+        assert_eq!(source(0x88), Some(Source::Copy { code: "Fx", index: 0 }));
+        assert_eq!(source(0x88).unwrap().file(), "PlKbCpFx.dat");
         assert_eq!(source(0xa0), None, "Pokémon aren't drawn yet");
         assert_eq!(source(0xffff), None);
     }
@@ -829,7 +1155,7 @@ pub(crate) mod tests {
                 && let Ok(m) = ItemModel::new(a, art)
             {
                 for s in 0..3 {
-                    m.pose(s, 4.0, Mat4::IDENTITY);
+                    m.pose(s, &Look::plain(4.0), Mat4::IDENTITY);
                 }
             }
             if let Some(&(_, at)) = a.publics.first() {
@@ -856,7 +1182,7 @@ pub(crate) mod tests {
             v
         } {
             let animated = m.article.states.iter().filter(|s| s.joints.is_some()).count();
-            let p = m.pose(0, 3.0, Mat4::IDENTITY);
+            let p = m.pose(0, &Look::plain(3.0), Mat4::IDENTITY);
             assert!(
                 p.meshes.iter().all(|w| w.pos.iter().all(|v| v.is_finite())),
                 "{k:#x}"
@@ -871,7 +1197,7 @@ pub(crate) mod tests {
                     .iter()
                     .filter(|j| j.flags & jflag::HIDDEN != 0)
                     .count(),
-                m.visible(0, 3.0).iter().filter(|v| **v).count(),
+                m.visible(0, &Look::plain(3.0)).iter().filter(|v| **v).count(),
                 m.article.tree.dobjs.len(),
                 m.prepared.meshes.len(),
                 m.article.scale,

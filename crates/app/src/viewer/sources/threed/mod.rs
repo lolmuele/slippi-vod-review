@@ -70,6 +70,7 @@ impl Scene {
             shakes: &self.shakes,
             screen_ko_delay: self.screen_ko_delay,
             fighters: &self.fighters,
+            items: &self.items,
         }
     }
 

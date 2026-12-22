@@ -12,7 +12,7 @@ use svr_render3d::effects::dispatch::Thing;
 use svr_render3d::effects::hits;
 use svr_render3d::effects::items::{self, Hold, ITEMS, ItemEffect, Now, SHELL_LIFE, What, When};
 use svr_render3d::particles::place::{scale_of, started_by_model};
-use svr_render3d::particles::{Put, Rng, Space};
+use svr_render3d::particles::{Put, Space};
 use svr_render3d::script::Hitbox;
 
 /// How far back an item's effect is followed (longer than any projectile flies).
@@ -60,12 +60,9 @@ impl Track {
 /// Joint `joint` of `it` in the world: its model's, or its place when it has no model or no such
 /// joint.
 fn joint_of(places: &Places, frame: Frame, it: &ItemState, joint: usize) -> Mat4 {
-    let at = places.of(it, frame);
-    places
-        .model(it.kind)
-        .and_then(|m| m.joints(it.state, it.state_age as f32, at).get(joint).copied())
-        .filter(|m| m.is_finite())
-        .unwrap_or(at)
+    let m = places.joints(it, frame).get(joint).copied();
+    m.filter(|m| m.is_finite())
+        .unwrap_or_else(|| places.of(it, frame))
 }
 
 /// Add the effects the items' code started that still show on `frame`.
@@ -204,10 +201,7 @@ fn one(
     };
     let thing = match e.what {
         What::Thing(t) => t,
-        What::AnyOf(id, n) => {
-            let pick = (Rng::new(seed ^ 0x5a).unit() * n as f32) as u32;
-            Thing::Generator(id + pick.min(n.saturating_sub(1)))
-        }
+        What::Flame(id) => Thing::Generator(id + items::flame(it.spawn_id)),
         What::Shell => {
             shell(lib, start, age, seed, out);
             return;
@@ -322,8 +316,7 @@ pub fn touching(
         if on.iter().all(Option::is_none) {
             continue;
         }
-        let joints = |it: &ItemState, f| m.joints(it.state, it.state_age as f32, places.of(it, f));
-        let (a, b) = (joints(&from, hit - 1), joints(&to, hit));
+        let (a, b) = (places.joints(&from, hit - 1), places.joints(&to, hit));
         for h in on.into_iter().flatten() {
             let bone = usize::from(h.bone);
             let (Some(from), Some(to)) = (a.get(bone), b.get(bone)) else {
@@ -363,6 +356,7 @@ mod tests {
             facing: 1.0,
             vel: [1.0, 0.0],
             spawn_id: 3,
+            timer: 0.0,
             misc: None,
         }
     }

@@ -3,9 +3,14 @@
 //! frame.
 
 use super::fighters::Fighter;
-use crate::viewer::sources::twod::frames::{GameFrames, PlayerTrack};
+use super::items;
+use crate::viewer::sources::twod::frames::{GameFrames, ItemState, PlayerTrack};
 use glam::Vec2;
-use svr_render3d::gamecam::{GameCamera, Quake, QuakeModel, StageCamera, Subject, SubjectBox, subject_for};
+use svr_core::Frame;
+use svr_render3d::gamecam::{
+    GameCamera, ItemSubject, Quake, QuakeModel, StageCamera, Subject, SubjectBox, subject_for,
+};
+use svr_render3d::item::{Framed, ItemLibrary};
 
 /// How many frames before the one shown the camera starts from: by then it has settled (its
 /// slowest part, the look-at point, moves at least 5 % of the way a frame).
@@ -64,6 +69,7 @@ pub struct CameraSetup<'a> {
     /// Frames from a screen KO's hit to its second shake ([`svr_render3d::gamecam::screen_ko_quake_delay`]).
     pub screen_ko_delay: Option<usize>,
     pub fighters: &'a [Fighter],
+    pub items: &'a ItemLibrary,
 }
 
 /// The game camera after frame index `i` of `game`.
@@ -112,7 +118,13 @@ pub fn run(
                 boxes[t] = camera_box(setup.fighters, t, s.character);
             }
             quakes.extend(quake(track, k, setup.screen_ko_delay));
+            quakes.extend(by_move(track, setup.fighters, t, k));
         }
+        for it in game.items(frame) {
+            quakes.extend(by_item(setup.items, game, frame, it));
+        }
+        let items = framed_items(setup.items, game.items(frame));
+        cam.frame_items(&items, &setup.items.frame_box);
         cam.step(&subjects, &boxes, &quakes);
         if k == start && start > 0 {
             cam.settle();
@@ -120,6 +132,23 @@ pub fn run(
         each(k, &cam);
     }
     cam
+}
+
+/// The items among `items` that the camera frames.
+fn framed_items(lib: &ItemLibrary, items: &[ItemState]) -> Vec<ItemSubject> {
+    let framed = |i: &ItemState| Some(lib.models.get(&i.kind)?.article.framed);
+    let subject = |i: &ItemState| {
+        Some(ItemSubject {
+            id: i.spawn_id,
+            pos: Vec2::new(i.x, i.y),
+            inside: match framed(i)? {
+                Framed::Never => return None,
+                Framed::Always => false,
+                Framed::Inside => true,
+            },
+        })
+    };
+    items.iter().filter_map(subject).collect()
 }
 
 /// The camera box of the character `character` of track `track`.
@@ -242,6 +271,70 @@ fn quake(track: &PlayerTrack, k: usize, screen_ko_delay: Option<usize>) -> Optio
     entered(&|v| v == state::DOWN_REFLECT).then_some(Quake::Small)
 }
 
+/// Bowser's external character id, his fire breath (ground, air) and which of his special
+/// attributes says how many frames apart it shakes the camera.
+const BOWSER: u8 = 5;
+const BREATH: [u16; 2] = [342, 345];
+const BREATH_SHAKES: usize = 0x20 / 4;
+/// Kirby as a stone landing: from its start or its fall in the air to the same on the ground.
+const STONE_LANDS: [(u16, u16); 2] = [(396, 393), (397, 394)];
+
+/// The screen shakes track `t`'s fighter's move asks for on frame index `k`: by its script, or
+/// by its code.
+fn by_move(track: &PlayerTrack, fighters: &[Fighter], t: usize, k: usize) -> Vec<Quake> {
+    let state_at = |j: usize| track.at(j).filter(|p| p.present);
+    let Some(s) = state_at(k) else {
+        return Vec::new();
+    };
+    let Some(f) = fighters
+        .iter()
+        .find(|f| f.track == t && f.character == s.character)
+    else {
+        return Vec::new();
+    };
+    let mut out: Vec<Quake> = f.cues.shakes(k).collect();
+    let before = k.checked_sub(1).and_then(state_at);
+    if s.character == BOWSER && BREATH.contains(&s.state) {
+        let for_ = (0..k)
+            .rev()
+            .take_while(|&j| state_at(j).is_some_and(|p| BREATH.contains(&p.state)));
+        let apart = f.assets.special_attributes.get(BREATH_SHAKES);
+        let apart = apart.map_or(0, |v| v.to_bits() as usize);
+        let frames = for_.take(3600).count();
+        if frames > 0 && (frames - 1).checked_rem(apart) == Some(0) {
+            out.push(Quake::Small);
+        }
+    }
+    if s.character == KIRBY && before.is_some_and(|b| STONE_LANDS.contains(&(b.state, s.state))) {
+        out.push(Quake::Large);
+    }
+    out
+}
+
+/// PK Flash's explosion and Din's Fire's, and what they come from.
+const BLASTS: [(u16, u16); 3] = [(0x4e, 0x44), (0x92, 0x91), (0x6d, 0x6c)];
+
+/// The screen shakes `it` asks for on `frame`: by its script, or an explosion when it goes off.
+fn by_item(lib: &ItemLibrary, game: &GameFrames, frame: Frame, it: &ItemState) -> Vec<Quake> {
+    let Some(m) = lib.models.get(&it.kind) else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    if let Some(s) = m.article.states.get(usize::from(it.state)) {
+        let age = it.state_age as f32;
+        let from = (it.state_age > 0).then_some(age - 1.0);
+        out.extend(s.script.between(from, age).iter().filter_map(Quake::asked));
+    }
+    if it.state_age == 0
+        && let Some(&(_, from)) = BLASTS.iter().find(|(k, _)| *k == it.kind)
+        && let Some(held) = items::held_for(game, it, frame, from)
+        && let Some(full) = m.article.own.first().map(|w| f32::from_bits(*w))
+    {
+        out.extend(Quake::of_blast((held as f32 / full).min(1.0), it.kind == 0x6d));
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -284,12 +377,26 @@ mod tests {
             shakes: &[],
             screen_ko_delay: Some(43),
             fighters: &[],
+            items: &ItemLibrary::default(),
         };
         for i in (0..=index(&g, g.last)).step_by(100) {
             let c = camera_at(&setup, &g, i);
             assert!(c.eye.is_finite() && c.interest.is_finite(), "{i}");
             assert!(c.eye.z > 0.0 && c.interest.x.abs() < 400.0, "{i}: {c:?}");
         }
+    }
+
+    #[test]
+    fn items_without_a_model_neither_shake_nor_draw_the_camera() {
+        let g = fixture("broken-truncated.slp");
+        let lib = ItemLibrary::default();
+        let mut seen = 0;
+        for f in g.first..=g.last {
+            seen += g.items(f).len();
+            assert!(framed_items(&lib, g.items(f)).is_empty());
+            assert!(g.items(f).iter().all(|i| by_item(&lib, &g, f, i).is_empty()));
+        }
+        assert!(seen > 0);
     }
 
     #[test]

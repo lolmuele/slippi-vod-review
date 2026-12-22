@@ -145,6 +145,9 @@ pub struct Script {
     /// A loop back (a go-to into what already ran): from script time `.0` the timeline repeats
     /// from time `.1`.
     pub repeat: Option<(f32, f32)>,
+    /// It waits for the animation to start over, and starts over with it. One that doesn't goes
+    /// on by itself, however often the animation loops.
+    pub restarts: bool,
 }
 
 impl Script {
@@ -169,6 +172,14 @@ impl Script {
             }
         }
         out
+    }
+
+    /// The last value its code variable `idx` was set to by script time `t`, if it was.
+    pub fn var(&self, idx: u8, t: f32) -> Option<u32> {
+        self.between(None, t).into_iter().rev().find_map(|e| match e {
+            Event::Var { idx: i, value } if i == idx => Some(value),
+            _ => None,
+        })
     }
 }
 
@@ -311,9 +322,11 @@ impl Run<'_, '_> {
                     }
                 }
                 6 => return End::Return,
-                // waits for the animation to start over, and the script with it: so does the
-                // action's age
-                8 => return End::Stop,
+                // waits for the animation to start over, and the script with it
+                8 => {
+                    self.script.restarts = true;
+                    return End::Stop;
+                }
                 _ => {
                     let e = if self.item {
                         self.item_event(code, w, at)
@@ -744,6 +757,20 @@ mod tests {
                 },
             ]
         );
+    }
+
+    #[test]
+    fn a_variable_has_the_value_last_set() {
+        let set = |t, idx, value| (t, Event::Var { idx, value });
+        let s = Script {
+            events: vec![set(2.0, 0, 1), set(3.0, 1, 7), set(9.0, 0, 4)],
+            ..Script::default()
+        };
+        assert_eq!(
+            [1.0, 2.0, 8.0, 9.0].map(|t| s.var(0, t)),
+            [None, Some(1), Some(1), Some(4)]
+        );
+        assert_eq!(s.var(2, 20.0), None);
     }
 
     #[test]

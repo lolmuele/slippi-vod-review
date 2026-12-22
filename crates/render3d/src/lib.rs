@@ -41,6 +41,7 @@ pub mod effects;
 pub mod gusts;
 pub mod held;
 pub mod item;
+pub mod look;
 pub mod particles;
 pub mod puppet;
 pub mod script;

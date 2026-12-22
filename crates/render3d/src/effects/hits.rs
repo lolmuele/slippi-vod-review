@@ -288,7 +288,7 @@ mod tests {
                 (4.0, Event::HitboxOff { id: 0 }),
                 (6.0, Event::HitboxesOff),
             ],
-            repeat: None,
+            ..Script::default()
         };
         assert_eq!(active(&s, 1.0), [None; 4]);
         let on = active(&s, 3.0);

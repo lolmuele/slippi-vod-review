@@ -24,7 +24,7 @@ use svr_core::Frame;
 use svr_render3d::effects::dispatch::{self, Anchor, Facing, Size, Thing};
 use svr_render3d::effects::events::{
     DEATH_BLAST_MODEL, DeathKind, FighterFrame, STAR_KO_TWINKLE, StarKo, StateFrame, damage_frames,
-    hit_point, last_death, script_events, state_left,
+    hit_point, last_death, parting_events, script_events, state_left,
 };
 use svr_render3d::effects::hits::{self, Landed, SparkLimits};
 use svr_render3d::effects::items as item_list;
@@ -232,13 +232,17 @@ pub(super) fn state_at(
     k: usize,
     f: Frame,
 ) -> Option<StateFrame> {
-    let s = track.at(usize::try_from(f - first).ok()?)?;
-    (s.present && shown(models, k, s.character))
-        .then_some(StateFrame {
-            state: s.state,
-            age: s.state_age,
-        })
-        .filter(|_| fighters.get(k).is_some())
+    let i = usize::try_from(f - first).ok()?;
+    let s = track.at(i)?;
+    let assets = &fighters.get(k)?.assets;
+    let before = i.checked_sub(1).and_then(|i| track.at(i));
+    (s.present && shown(models, k, s.character)).then(|| StateFrame {
+        state: s.state,
+        age: s.state_age,
+        looped: before.is_some_and(|b| {
+            b.state == s.state && s.state_age < b.state_age && assets.looped(b.state, b.state_age)
+        }),
+    })
 }
 
 /// A fighter's joints on the frames asked for, each frame posed once.
@@ -321,7 +325,15 @@ fn script_effects(
         if let Some(c) = colors.get(k) {
             events.extend(c.effects.iter().cloned());
         }
+        let own = events.len();
+        events.extend(parting_events(
+            at,
+            |st| f.assets.script(st),
+            frame - LOOKBACK,
+            frame,
+        ));
         for (n, (f0, e)) in events.into_iter().enumerate() {
+            let parting = n >= own;
             let (id, bone, common, offset, range, ends_with_action) = match e {
                 Event::Gfx {
                     id,
@@ -343,11 +355,13 @@ fn script_effects(
                     spawns.len()
                 );
             }
-            if spawns.is_empty() || (ends_with_action && state_left(at, f0, frame).is_some()) {
+            if spawns.is_empty() || (ends_with_action && (parting || state_left(at, f0, frame).is_some())) {
                 continue;
             }
             let joint = f.assets.script_bone(bone, common);
-            let (Some(m), Some(facing)) = (joints.joint(f0, joint), facing_on(f0)) else {
+            // (in the pose the old action left it in)
+            let posed = f0 - i32::from(parting);
+            let (Some(m), Some(facing)) = (joints.joint(posed, joint), facing_on(posed)) else {
                 continue;
             };
             let seed = (f.track as u64) << 48 ^ (f0 as u64) << 16 ^ n as u64 ^ u64::from(id) << 32;

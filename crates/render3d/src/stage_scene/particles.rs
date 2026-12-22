@@ -57,7 +57,7 @@ struct Source {
     endless: bool,
 }
 
-/// `(first frame, frame its generators stop)` of the pieces of `s` that may have live
+/// `(first frame, frame its generators are stopped)` of the pieces of `s` that may have live
 /// particles on `frame`.
 fn pieces(s: &Source, desc_frames: i32, desc_life: i32, frame: i32) -> Vec<(i32, i32)> {
     let runs = if s.endless || desc_frames <= 0 {
@@ -71,7 +71,8 @@ fn pieces(s: &Source, desc_frames: i32, desc_life: i32, frame: i32) -> Vec<(i32,
         return Vec::new();
     }
     if runs <= 2 * PIECE {
-        return vec![(s.from, end)];
+        // (its own frames end it; what it started goes on)
+        return vec![(s.from, s.until.unwrap_or(i32::MAX))];
     }
     let first = ((frame - s.from - PIECE - tail).max(0) + PIECE - 1) / PIECE;
     (first..=(frame - s.from) / PIECE)
@@ -468,8 +469,9 @@ mod tests {
     fn short_generators_run_in_one_piece() {
         let s = source(10, None, false);
         assert!(pieces(&s, 60, 30, 9).is_empty());
-        assert_eq!(pieces(&s, 60, 30, 10), [(10, 70)]);
-        assert_eq!(pieces(&s, 60, 30, 299), [(10, 70)]);
+        // (generators it starts go on after it)
+        assert_eq!(pieces(&s, 60, 30, 10), [(10, i32::MAX)]);
+        assert_eq!(pieces(&s, 60, 30, 299), [(10, i32::MAX)]);
         assert!(pieces(&s, 60, 30, 300).is_empty());
         // stopped early
         let s = source(10, Some(20), false);

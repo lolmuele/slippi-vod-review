@@ -106,12 +106,18 @@ pub struct Worn {
 }
 
 /// The actions of fighter `code` that pass on what is worn to each other (their changes keep the
-/// model's parts): Yoshi's Egg Roll, Kirby's Stone.
+/// model's parts): Yoshi's Egg Roll, Kirby's Stone, his bow and his mouth full, the Links' bows.
 pub fn same_move(code: &str, a: u16, b: u16) -> bool {
     let both = |r: std::ops::RangeInclusive<u16>| r.contains(&a) && r.contains(&b);
     match code {
         "Ys" => both(356..=359),
-        "Kb" => both(393..=398),
+        "Lk" | "Cl" => both(344..=349),
+        "Kb" => {
+            both(393..=398)
+                || both(401..=406)
+                // (breathing in, the ends of it, and swallowing begin afresh)
+                || both(353..=382) && !matches!(b, 353 | 355 | 367 | 368 | 371 | 373 | 378 | 379)
+        }
         _ => false,
     }
 }
@@ -232,6 +238,15 @@ impl Wardrobe {
         }
     }
 
+    /// The hand that held `hand` opens.
+    fn release(&self, w: &mut Worn, code: &str, hand: Option<InHand>) {
+        if let Some((slot, _)) = hand.filter(|h| !h.heavy).and_then(|h| grip(code, h.hold))
+            && let Some(p) = w.slots.get_mut(slot)
+        {
+            *p = None;
+        }
+    }
+
     /// The face a hit makes (`on`), and the one after its hitstun.
     fn wince(&self, w: &mut Worn, code: &str, on: bool) {
         if let Some(second) = hit_face(code) {
@@ -276,7 +291,6 @@ impl Wardrobe {
     fn event(&self, w: &mut Worn, code: &str, s: &Step, e: &Event) {
         match *e {
             Event::Group { group, option } => w.group(usize::from(group), option),
-            Event::GroupsBack => w.groups = self.start.clone(),
             Event::GroupsOff => w.groups.iter_mut().for_each(|g| *g = -1),
             Event::HandShown { on } => {
                 w.empty_handed = !on;
@@ -375,6 +389,10 @@ pub struct Wearing<'a> {
     curling: i32,
     /// The last frame's action, and whether it was in hitstun.
     last: Option<(u16, bool)>,
+    /// What the hand held then.
+    held: Option<InHand>,
+    /// Each mesh group's option as an action starts.
+    base: Vec<i8>,
 }
 
 impl<'a> Wearing<'a> {
@@ -387,6 +405,8 @@ impl<'a> Wearing<'a> {
             curl: -1,
             curling: 0,
             last: None,
+            held: None,
+            base: of.start.clone(),
         }
     }
 
@@ -394,17 +414,28 @@ impl<'a> Wearing<'a> {
     pub fn step(&mut self, s: &Step) {
         let (of, code) = (self.of, self.code);
         let starts = s.starts || self.last.is_none();
+        // the Links put their sword away for what they hold, and the shield too if it is heavy:
+        // from the next action on (the scripts do it on the way)
+        if matches!(code, "Lk" | "Cl") {
+            for (group, away) in [(1, s.hand.is_some_and(|h| h.heavy)), (2, s.hand.is_some())] {
+                if let Some(g) = self.base.get_mut(group) {
+                    *g = i8::from(away);
+                }
+            }
+        }
         if starts {
             let keeps = self.last.is_some_and(|(l, _)| same_move(code, l, s.state));
             let mut w = of.plain();
+            w.groups.clone_from(&self.base);
             if keeps {
                 w.groups = std::mem::take(&mut self.worn.groups);
+                w.empty_handed = self.worn.empty_handed;
             } else {
                 self.vars = [0; 4];
                 (self.curl, self.curling) = (-1, 0);
             }
             w.hidden = unseen(code, s.state);
-            if let Some(h) = s.hand {
+            if let Some(h) = s.hand.filter(|_| !w.empty_handed) {
                 of.hold(&mut w, code, h);
             }
             self.worn = w;
@@ -413,10 +444,21 @@ impl<'a> Wearing<'a> {
                 // (still once it is there)
                 p.done = (p.done + 1.0).min(p.whole.max(1.0));
             }
+            // the hand closes around what it picks up during an action, and opens as it lets go
+            if s.hand != self.held {
+                of.release(&mut self.worn, code, self.held);
+                if let Some(h) = s.hand.filter(|_| !self.worn.empty_handed) {
+                    of.hold(&mut self.worn, code, h);
+                }
+            }
         }
+        self.held = s.hand;
         let (w, vars) = (&mut self.worn, &mut self.vars);
         for e in &s.events {
-            of.event(w, code, s, e);
+            match e {
+                Event::GroupsBack => w.groups.clone_from(&self.base),
+                _ => of.event(w, code, s, e),
+            }
             if let Event::Var { idx, value } = e
                 && let Some(v) = vars.get_mut(usize::from(*idx))
             {
@@ -471,10 +513,6 @@ impl<'a> Wearing<'a> {
                 for k in 0..3u8 {
                     w.group(6 + usize::from(k), if s.bucket > k { 0 } else { -1 });
                 }
-            }
-            "Lk" | "Cl" => {
-                w.group(2, i8::from(s.hand.is_some()));
-                w.group(1, i8::from(s.hand.is_some_and(|h| h.heavy)));
             }
             _ => {}
         }
@@ -696,6 +734,80 @@ mod tests {
         s.events = vec![Event::HandShown { on: false }];
         let worn = w.wear("Mr", &[s]);
         assert!(worn.empty_handed && worn.slots[1].is_none());
+    }
+
+    #[test]
+    fn the_hand_follows_what_it_holds_during_an_action() {
+        let w = wardrobe();
+        let hold = Some(InHand {
+            hold: 3,
+            heavy: false,
+        });
+        let mut run: Vec<Step> = (0..4).map(|i| step(14, i == 0, Vec::new())).collect();
+        (run[1].hand, run[2].hand) = (hold, hold);
+        let closed = |run: &[Step], n: usize| w.wear("Mr", &run[..n]).slots[1].is_some();
+        assert_eq!([1, 2, 3, 4].map(|n| closed(&run, n)), [false, true, true, false]);
+        // not around an item the script hid
+        run[0].events = vec![Event::HandShown { on: false }];
+        assert!(!closed(&run, 2));
+    }
+
+    #[test]
+    fn a_links_sword_goes_away_with_the_next_action() {
+        let mut w = wardrobe();
+        w.visibility.high.push(vec![vec![4], vec![5]]);
+        w.start = vec![0, 0, 0];
+        let hold = |heavy| Some(InHand { hold: 9, heavy });
+        let mut run = vec![
+            step(14, true, Vec::new()),
+            step(14, false, Vec::new()),
+            step(20, true, vec![Event::Group { group: 2, option: 0 }]),
+            step(20, false, vec![Event::GroupsBack]),
+            step(14, true, Vec::new()),
+        ];
+        for s in &mut run[1..] {
+            s.hand = hold(false);
+        }
+        let groups = |code, run: &[Step], n: usize| w.wear(code, &run[..n]).groups;
+        // picked up: still shown, away from the next action on, unless its script takes it out
+        assert_eq!(groups("Lk", &run, 2), [0, 0, 0]);
+        assert_eq!(groups("Lk", &run, 3), [0, 0, 0]);
+        assert_eq!(groups("Lk", &run, 4), [0, 0, 1]);
+        assert_eq!(groups("Cl", &run, 5), [0, 0, 1]);
+        assert_eq!(groups("Mr", &run, 5), [0, 0, 0]);
+        // the shield too for a heavy one
+        run[4].hand = hold(true);
+        assert_eq!(groups("Lk", &run, 5), [0, 1, 1]);
+    }
+
+    #[test]
+    fn some_moves_keep_what_is_worn() {
+        // a Link's bow through its aiming and shot
+        assert!(same_move("Lk", 344, 346) && !same_move("Lk", 349, 14));
+        assert!(!same_move("Mr", 344, 346));
+        // Kirby's full mouth, but not on breathing in again or swallowing
+        assert!(same_move("Kb", 358, 359) && !same_move("Kb", 359, 367));
+        let w = wardrobe();
+        let run = [
+            step(
+                344,
+                true,
+                vec![
+                    Event::Group { group: 1, option: 1 },
+                    Event::HandShown { on: false },
+                ],
+            ),
+            step(345, true, Vec::new()),
+        ];
+        let worn = w.wear(
+            "Kb",
+            &[
+                step(358, true, run[0].events.clone()),
+                step(359, true, Vec::new()),
+            ],
+        );
+        assert!(worn.groups[1] == 1 && worn.empty_handed);
+        assert_eq!(w.wear("Mr", &run), w.plain());
     }
 
     #[test]

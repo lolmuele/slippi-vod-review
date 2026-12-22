@@ -67,6 +67,8 @@ pub struct Fighter {
     pub assets: FighterAssets,
     /// What it wears from which frame index on (see [`super::wear`]).
     pub worn: Vec<(usize, Worn)>,
+    /// What its scripts told its code, for what it holds (see [`super::wear::Cues`]).
+    pub cues: super::wear::Cues,
     /// Its hair, cape or tail as last shown.
     pub hangs: hang::Last,
 }
@@ -87,6 +89,7 @@ pub fn load(files: &mut GameFiles, cast: &Cast) -> Result<Vec<Fighter>, String> 
             assets: FighterAssets::load_costume_with(files, code, c.costume, motion.as_ref())
                 .map_err(|e| e.to_string())?,
             worn: Vec::new(),
+            cues: Default::default(),
             hangs: hang::Last::default(),
         });
     }

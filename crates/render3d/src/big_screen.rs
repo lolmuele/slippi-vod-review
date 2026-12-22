@@ -301,7 +301,7 @@ pub struct Now {
 /// `gm_8016AF0C`); all zeros without a limit.
 pub fn clock(limit: Option<u32>, frame: i32) -> [u32; 3] {
     let Some(limit) = limit else { return [0; 3] };
-    let ticks = u32::try_from(frame - 2).unwrap_or(0);
+    let ticks = u32::try_from(frame - 1).unwrap_or(0);
     let left = match ticks {
         0 => return [limit / 60, limit % 60, 0],
         t => limit.saturating_sub(t / 60 + 1),
@@ -489,8 +489,8 @@ mod tests {
     #[test]
     fn the_clock_runs_down() {
         assert_eq!(clock(Some(480), -50), [8, 0, 0]);
-        assert_eq!(clock(Some(480), 8), [7, 59, 89]);
-        assert_eq!(clock(Some(480), 3692), [6, 58, 49]);
+        assert_eq!(clock(Some(480), 7), [7, 59, 89]);
+        assert_eq!(clock(Some(480), 3691), [6, 58, 49]);
         assert_eq!(clock(None, 3692), [0, 0, 0]);
         assert_eq!(clock(Some(10), 100_000)[..2], [0, 0]);
     }

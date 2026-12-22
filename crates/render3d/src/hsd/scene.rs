@@ -54,6 +54,26 @@ pub struct JObj {
     pub instance: Option<Instance>,
 }
 
+impl Default for JObj {
+    /// A joint that does nothing.
+    fn default() -> Self {
+        JObj {
+            offset: 0,
+            index: 0,
+            parent: None,
+            flags: 0,
+            rot: [0.0; 3],
+            scale: [1.0; 3],
+            trans: [0.0; 3],
+            inv_bind: None,
+            children: Vec::new(),
+            dobjs: Vec::new(),
+            spline: None,
+            instance: None,
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Instance {
     pub joint: usize,

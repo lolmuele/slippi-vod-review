@@ -94,8 +94,8 @@ pub enum Hold {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum What {
     Thing(Thing),
-    /// One of so many generators from this id on.
-    AnyOf(u32, u32),
+    /// One of the four flames of Bowser's breath from this generator's id on ([`flame`]).
+    Flame(u32),
     /// The pieces of an egg's shell ([`shell`]).
     Shell,
 }
@@ -225,8 +225,8 @@ pub const ITEMS: &[ItemEffect] = &[
     it(&[0x6F, 0x87], When::Made, g(0x172), Hold::Space),
     it(&[0x6F, 0x87], When::Made, g(0x173), Hold::Space),
     // Bowser's flames (each one of four at random)
-    it(&[0x64], When::Made, What::AnyOf(0x2EE5, 4), Hold::SpaceSized),
-    it(&[0x9A], When::Made, What::AnyOf(0xA028, 4), Hold::SpaceSized),
+    it(&[0x64], When::Made, What::Flame(0x2EE5), Hold::SpaceSized),
+    it(&[0x9A], When::Made, What::Flame(0xA028), Hold::SpaceSized),
     // Mewtwo letting go of a Shadow Ball
     it(&[0x70, 0x90], When::Launched, g(0x43), Hold::Fixed).joint(2),
     // the blasters' flash where a laser leaves them
@@ -246,7 +246,7 @@ pub fn files_for(kinds: impl IntoIterator<Item = u16>) -> Vec<usize> {
         for e in ITEMS.iter().filter(|e| e.kinds.contains(&kind)) {
             let file = match e.what {
                 What::Thing(Thing::Model { file, .. }) => file,
-                What::Thing(Thing::Generator(id)) | What::AnyOf(id, _) => (id / 1000) as usize,
+                What::Thing(Thing::Generator(id)) | What::Flame(id) => (id / 1000) as usize,
                 What::Shell => 0,
             };
             if !out.contains(&file) {
@@ -284,6 +284,25 @@ pub fn shell(seed: u64) -> Vec<Piece> {
             }
         })
         .collect()
+}
+
+/// Which of the four flames the item numbered `spawn` of Bowser's breath is. He picks each by
+/// the one before it: after the first or the last kind, any of the four; after one of the middle
+/// two, the first or the last (`ftKp_SpecialN_80134ACC`). Which it was isn't recorded: the picks
+/// are ours, the same each time.
+pub fn flame(spawn: u32) -> u32 {
+    /// Enough flames back for the first one's pick not to matter.
+    const BACK: u32 = 32;
+    // (from a round number on, so that a flame is the same seen from the next one)
+    let first = (spawn / BACK).saturating_sub(1) * BACK;
+    (first..=spawn).fold(0, |before, n| {
+        let dice = (Rng::new(u64::from(n) ^ 0x464c_414d).unit() * 4.0) as u32;
+        match (before, dice) {
+            (1 | 2, 0 | 1) => 0,
+            (1 | 2, _) => 3,
+            (_, d) => d.min(3),
+        }
+    })
 }
 
 impl Piece {
@@ -353,6 +372,19 @@ mod tests {
         assert_eq!(p[0].flown(0), p[0].vel - Vec3::Y * 0.1);
         assert!((p[0].flown(1) - (p[0].vel * 2.0 - Vec3::Y * 0.3)).length() < 1e-5);
         assert_eq!(p, shell(7));
+    }
+
+    #[test]
+    fn flames_middle_kinds_are_never_followed_by_each_other() {
+        let all: Vec<u32> = (0..4000).map(flame).collect();
+        let middle = |k: &u32| (1..=2).contains(k);
+        // (a round number's walk starts afresh)
+        let broken = all.windows(2).filter(|w| w.iter().all(middle)).count();
+        assert!(broken < 8, "{broken}");
+        for (kind, share) in [(0, 1.0 / 3.0), (1, 1.0 / 6.0), (2, 1.0 / 6.0), (3, 1.0 / 3.0)] {
+            let had = all.iter().filter(|k| **k == kind).count() as f32 / all.len() as f32;
+            assert!((had - share).abs() < 0.03, "{kind}: {had}");
+        }
     }
 
     #[test]

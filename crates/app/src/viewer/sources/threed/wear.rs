@@ -3,10 +3,12 @@
 
 use super::super::twod::frames::{GameFrames, PlayerState, PlayerTrack};
 use super::fighters::Fighter;
+use svr_render3d::effects::events::ScriptClock;
 use svr_render3d::fighter::FighterAssets;
+use svr_render3d::gamecam::Quake;
 use svr_render3d::held;
 use svr_render3d::item::ItemLibrary;
-use svr_render3d::script::Event;
+use svr_render3d::script::{Event, Script};
 use svr_render3d::wardrobe::{InHand, Step, Wearing, Worn};
 
 /// `DamageHi1` to `DamageFlyRoll`: the state's own value is the hitstun left.
@@ -16,6 +18,73 @@ const BUCKET_CATCH: [u16; 2] = [376, 379];
 const BUCKET_EMPTIED: [u16; 2] = [377, 380];
 /// `Rebirth`.
 const REBIRTH: u16 = 12;
+
+/// What a fighter's scripts and moves say about the things it holds.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Cues {
+    /// The variables its scripts set for its code: frame index, which, value.
+    vars: Vec<(usize, u8, u32)>,
+    /// How many needles Sheik has, from which frame index on.
+    needles: Vec<(usize, u32)>,
+    /// The camera shakes its scripts ask for, by frame index.
+    shakes: Vec<(usize, Quake)>,
+}
+
+impl Cues {
+    /// The last value variable `idx` was set to on the frame indices `over`, and when.
+    pub fn var(&self, idx: u8, over: std::ops::RangeInclusive<usize>) -> Option<(usize, u32)> {
+        let end = self.vars.partition_point(|(i, ..)| i <= over.end());
+        let set = self.vars.get(..end)?.iter().rev();
+        set.take_while(|(i, ..)| over.contains(i))
+            .find(|(_, k, _)| *k == idx)
+            .map(|&(i, _, v)| (i, v))
+    }
+
+    /// The camera shakes asked for on frame index `i`.
+    pub fn shakes(&self, i: usize) -> impl Iterator<Item = Quake> + '_ {
+        let from = self.shakes.partition_point(|(n, _)| *n < i);
+        let on = self.shakes.iter().skip(from);
+        on.take_while(move |(n, _)| *n == i).map(|(_, q)| *q)
+    }
+
+    /// The needles held on frame index `i`.
+    pub fn needles(&self, i: usize) -> u32 {
+        let k = self.needles.partition_point(|(n, _)| *n <= i);
+        k.checked_sub(1)
+            .and_then(|k| self.needles.get(k))
+            .map_or(0, |(_, n)| *n)
+    }
+}
+
+/// Sheik's needle storm: start, loop, cancel, end; on the ground and (from here on) in the air.
+const NEEDLES: [std::ops::RangeInclusive<u16>; 2] = [341..=344, 345..=348];
+/// The frames of the throw a needle leaves on.
+const NEEDLE_LEAVES: [f32; 6] = [2.0, 5.0, 8.0, 11.0, 14.0, 17.0];
+
+/// How many needles Sheik has in state `state`, `age` frames into it, after `n` the frame before
+/// in `before` (`ftSk_SpecialN`): one to begin with, one more each round of the charge, up to
+/// six, and one less with each that is thrown.
+fn needles_after(n: u32, state: u16, age: f32, before: Option<(u16, f32)>) -> u32 {
+    // (dead)
+    if state <= 11 {
+        return 0;
+    }
+    let Some(part) = NEEDLES
+        .iter()
+        .find(|r| r.contains(&state))
+        .map(|r| state - r.start())
+    else {
+        // (what is left of a storm that ends is lost)
+        let threw = before.is_some_and(|(s, _)| NEEDLES.iter().any(|r| *r.end() == s));
+        return if threw { 0 } else { n };
+    };
+    match part {
+        0 => n.max(1),
+        1 if before.is_some_and(|(s, a)| s == state && age < a) => (n + 1).min(6),
+        3 if NEEDLE_LEAVES.contains(&age) && before.is_none_or(|(_, a)| a != age) => n.saturating_sub(1),
+        _ => n,
+    }
+}
 
 /// What the loader thread needs of the replay for this: the fighters' frames, and what they hold.
 pub struct Frames {
@@ -48,7 +117,7 @@ impl Frames {
 pub fn fit(fighters: &mut [Fighter], items: &ItemLibrary, frames: &Frames) {
     for f in fighters {
         if let Some(track) = frames.players.get(f.track) {
-            f.worn = over(f, track, items, &frames.in_hand);
+            (f.worn, f.cues) = over(f, track, items, &frames.in_hand);
         }
     }
 }
@@ -66,20 +135,74 @@ pub(super) fn entry(a: &FighterAssets, s: &PlayerState) -> Option<usize> {
     }
 }
 
-/// What its script did since the action's age `from` (`None`: since it started).
-pub(super) fn events(a: &FighterAssets, s: &PlayerState, from: Option<f32>) -> Vec<Event> {
-    entry(a, s)
-        .and_then(|e| a.scripts.get(e))
-        .map(|sc| sc.between(from, s.state_age))
-        .unwrap_or_default()
+/// The script an action runs.
+fn script<'a>(a: &'a FighterAssets, s: &PlayerState) -> Option<&'a Script> {
+    entry(a, s).and_then(|e| a.scripts.get(e))
 }
+
+/// Runs through a fighter's scripts, frame by frame.
+#[derive(Default)]
+pub(super) struct Scripts {
+    clock: ScriptClock,
+    /// The script time on the last frame, and how far it goes a frame.
+    last: Option<(f32, f32)>,
+}
+
+impl Scripts {
+    /// As it is on frame index `i`, before that frame.
+    pub fn up_to(a: &FighterAssets, track: &PlayerTrack, i: usize) -> Scripts {
+        let mut out = Scripts::default();
+        let begins = |n: usize| {
+            let before = n.checked_sub(1).and_then(|b| track.at(b));
+            track.at(n).is_none_or(|s| starts(a, before, s))
+        };
+        let from = (0..i).rev().take(LONGEST_ACTION).find(|&n| begins(n));
+        for n in from.unwrap_or(i)..i {
+            if let Some(s) = track.at(n) {
+                let before = n.checked_sub(1).and_then(|b| track.at(b));
+                out.step(a, before, s);
+            }
+        }
+        out
+    }
+
+    /// The next frame: what the script does on it.
+    pub fn step(&mut self, a: &FighterAssets, before: Option<&PlayerState>, s: &PlayerState) -> Vec<Event> {
+        let on = before.filter(|b| !starts(a, Some(b), s)).map(|b| b.state_age);
+        let sc = script(a, s);
+        let (was, is) = self.clock.step(
+            on.map(|b| (b, 1.0)),
+            s.state_age,
+            on.is_some_and(|b| s.state_age < b),
+            sc.is_some_and(|s| s.restarts),
+        );
+        self.last = Some((is, was.map_or(1.0, |w| is - w)));
+        sc.map(|sc| sc.between(was, is)).unwrap_or_default()
+    }
+
+    /// What the script of the action on the last frame, `before`, does as the fighter leaves it
+    /// on this one, `s` (see [`svr_render3d::effects::events::parting_events`]); ask before
+    /// [`Scripts::step`].
+    pub fn parting(&self, a: &FighterAssets, before: Option<&PlayerState>, s: &PlayerState) -> Vec<Event> {
+        let left = before.filter(|b| b.state != s.state);
+        let (Some(sc), Some((is, step))) = (left.and_then(|b| script(a, b)), self.last) else {
+            return Vec::new();
+        };
+        sc.between(Some(is), is + step)
+    }
+}
+
+/// How many frames back an action's start is looked for.
+const LONGEST_ACTION: usize = 600;
 
 fn over(
     f: &Fighter,
     track: &PlayerTrack,
     items: &ItemLibrary,
     in_hand: &[(usize, u8, u16)],
-) -> Vec<(usize, Worn)> {
+) -> (Vec<(usize, Worn)>, Cues) {
+    let mut cues = Cues::default();
+    let mut needles = 0;
     let a = &f.assets;
     let mut run = Wearing::new(&a.wardrobe, &a.code);
     let mut out: Vec<(usize, Worn)> = Vec::new();
@@ -89,6 +212,7 @@ fn over(
         .peekable();
     let mut before: Option<&PlayerState> = None;
     let mut bucket = 0u8;
+    let mut scripts = Scripts::default();
     for i in 0..track.len() {
         let mut hand = None;
         while let Some(&(_, _, kind)) = hands.next_if(|(n, _, _)| *n <= i) {
@@ -113,8 +237,27 @@ fn over(
                 bucket = 0;
             }
         }
-        let from = before.filter(|_| !starts).map(|b| b.state_age);
-        let events = events(a, s, from);
+        let parting = scripts.parting(a, before, s);
+        let events = scripts.step(a, before, s);
+        let all = parting.iter().chain(&events);
+        cues.shakes
+            .extend(all.filter_map(|e| Some((i, Quake::asked(e)?))));
+        cues.vars.extend(events.iter().filter_map(|e| match *e {
+            Event::Var { idx, value } => Some((i, idx, value)),
+            _ => None,
+        }));
+        if a.code == "Sk" {
+            let now = needles_after(
+                needles,
+                s.state,
+                s.state_age,
+                before.map(|b| (b.state, b.state_age)),
+            );
+            if now != needles {
+                cues.needles.push((i, now));
+                needles = now;
+            }
+        }
         run.step(&Step {
             state: s.state,
             starts,
@@ -128,11 +271,74 @@ fn over(
         }
         before = Some(s);
     }
-    out
+    (out, cues)
 }
 
 /// What `f` wears on frame index `i` (`None`: nothing worked out, as before its first frame).
 pub fn on(f: &Fighter, i: usize) -> Option<&Worn> {
     let k = f.worn.partition_point(|(n, _)| *n <= i);
     f.worn.get(k.checked_sub(1)?).map(|(_, w)| w)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn what_scripts_set_is_found_by_frame() {
+        let c = Cues {
+            vars: vec![(5, 1, 1), (8, 3, 1), (20, 1, 0)],
+            needles: vec![(4, 1), (9, 2)],
+            shakes: vec![
+                (3, Quake::Small),
+                (7, Quake::Large),
+                (7, Quake::Small),
+                (9, Quake::Loop),
+            ],
+        };
+        assert_eq!(c.var(1, 0..=10), Some((5, 1)));
+        assert_eq!(c.var(1, 0..=20), Some((20, 0)));
+        // set before the frames asked about, or not at all
+        assert_eq!(c.var(1, 6..=10), None);
+        assert_eq!(c.var(2, 0..=30), None);
+        assert_eq!([3, 4, 8, 9, 100].map(|i| c.needles(i)), [0, 1, 1, 2, 2]);
+        assert_eq!(c.shakes(7).collect::<Vec<_>>(), [Quake::Large, Quake::Small]);
+        assert_eq!(c.shakes(8).count(), 0);
+    }
+
+    #[test]
+    fn sheik_gathers_needles_and_throws_them() {
+        let mut n = 0;
+        let mut before = None;
+        let mut frame = |n: &mut u32, state, age| {
+            *n = needles_after(*n, state, age, before);
+            before = Some((state, age));
+            *n
+        };
+        assert_eq!(frame(&mut n, 341, 0.0), 1);
+        // two rounds of the charge
+        for (age, want) in [(0.0, 1), (9.0, 1), (0.0, 2), (9.0, 2), (0.0, 3)] {
+            assert_eq!(frame(&mut n, 342, age), want);
+        }
+        // put away, and held through other moves
+        assert_eq!(frame(&mut n, 343, 0.0), 3);
+        assert_eq!(frame(&mut n, 14, 0.0), 3);
+        // thrown: one leaves on each of its frames, once in hitlag
+        let thrown = [
+            (0.0, 3),
+            (2.0, 2),
+            (2.0, 2),
+            (3.0, 2),
+            (5.0, 1),
+            (8.0, 0),
+            (11.0, 0),
+        ];
+        for (age, want) in thrown {
+            assert_eq!(frame(&mut n, 344, age), want);
+        }
+        // never more than six; gone with a KO, and what a storm cut short had left
+        assert_eq!(needles_after(6, 346, 0.0, Some((346, 9.0))), 6);
+        assert_eq!(needles_after(4, 0, 0.0, None), 0);
+        assert_eq!(needles_after(4, 80, 0.0, Some((348, 3.0))), 0);
+    }
 }

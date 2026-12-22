@@ -44,7 +44,7 @@ pub const FIRST_FRAME: i32 = -123;
 /// What a replay records about the stage at a frame (newer replays only; all empty otherwise).
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct StageEvents {
-    /// Fountain of Dreams: each side platform's height, `(platform, height)` (0 left, 1 right
+    /// Fountain of Dreams: each side platform's height, `(platform, height)` (0 right, 1 left
     /// as Slippi numbers them).
     pub platforms: Vec<(u8, f32)>,
     /// Dream Land: each time Whispy begins to blow, which way (1 left, 2 right) and the
@@ -429,7 +429,8 @@ impl StageScene {
             // it stands at a joint of the main part, under the platform
             let main = self.file.parts.iter().find(|p| p.index == 3)?;
             let world = pose(&main.tree, &rest_pose(&main.tree), self.file.placement());
-            Some(world.get([4, 6][usize::from(n.min(1))])?.w_axis.truncate())
+            // (the right one is platform 0)
+            Some(world.get([6, 4][usize::from(n.min(1))])?.w_axis.truncate())
         };
         let Some(foot) = foot() else { return hidden };
         // (its own height, at rest)

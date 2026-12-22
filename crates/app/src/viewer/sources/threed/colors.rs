@@ -106,7 +106,8 @@ fn one(
         // state entered when its animation ended (in that phase: its first frame shows age 0)
         // gets the frame's step after its commands; one entered later in the frame (age 1 on
         // its first frame: by input, landing, a hit) gets none until the next frame.
-        let changed = before.is_some_and(|b| b.state != now.state || now.state_age < b.state_age);
+        let looped = at(n).is_some_and(|s| s.looped);
+        let changed = before.is_some_and(|b| b.state != now.state || now.state_age < b.state_age && !looped);
         // (but for the techs and bounces, which show age 0 though the collision phase made them)
         let late = changed && (now.state_age > 0.0 || colanim::FROM_COLLISION.contains(&now.state));
         // the invincibility ran out: its pulse ends (`Fighter_procAnim`)

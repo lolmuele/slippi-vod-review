@@ -8,6 +8,7 @@
 //! passes it); [`place`] puts the item there.
 
 use crate::item::ItemModel;
+use crate::look::Look;
 use glam::{Mat4, Vec3, Vec4};
 
 /// The fighter's joint an item is pinned to.
@@ -115,12 +116,12 @@ pub fn is_item(kind: u16) -> bool {
     matches!(kind, 0..=0x22 | 0x3a | 0x3b | 0x63 | 0x67)
 }
 
-/// Where the item `model` in state `state`, `age` frames into it, is placed so that the joint it
+/// Where the item `model` in state `state`, looking like `look`, is placed so that the joint it
 /// is held by sits on `hand` (a fighter's joint in the world) and turns with it. `None` when a
 /// joint is flat.
-pub fn place(model: &ItemModel, state: u8, age: f32, hand: Mat4, scale: f32) -> Option<Mat4> {
+pub fn place(model: &ItemModel, state: u8, look: &Look, hand: Mat4, scale: f32) -> Option<Mat4> {
     let sized = Mat4::from_scale(Vec3::splat(scale));
-    let own = *model.joints(state, age, sized).get(model.article.held_by)?;
+    let own = *model.joints(state, look, sized).get(model.article.held_by)?;
     let axis = |to: Vec4, own: Vec4| {
         let d = to.truncate().try_normalize()?;
         Some((d * own.truncate().length()).extend(0.0))
@@ -166,16 +167,16 @@ mod tests {
         let hand = Mat4::from_translation(Vec3::new(5.0, 6.0, 7.0))
             * Mat4::from_rotation_y(1.0)
             * Mat4::from_scale(Vec3::splat(3.0));
-        let at = place(&m, 1, 0.0, hand, 0.5).unwrap();
-        let j = m.joints(1, 0.0, at)[0];
+        let at = place(&m, 1, &Look::plain(0.0), hand, 0.5).unwrap();
+        let j = m.joints(1, &Look::plain(0.0), at)[0];
         assert!(
             (j.w_axis.truncate() - Vec3::new(5.0, 6.0, 7.0)).length() < 1e-4,
             "{j}"
         );
         // as big as unheld at that scale, not as the hand
-        let plain = m.joints(1, 0.0, Mat4::from_scale(Vec3::splat(0.5)))[0];
+        let plain = m.joints(1, &Look::plain(0.0), Mat4::from_scale(Vec3::splat(0.5)))[0];
         assert!((j.x_axis.length() - plain.x_axis.length()).abs() < 1e-4);
         assert!((j.x_axis.normalize() - hand.x_axis.normalize()).length() < 1e-4);
-        assert_eq!(place(&m, 1, 0.0, Mat4::ZERO, 1.0), None);
+        assert_eq!(place(&m, 1, &Look::plain(0.0), Mat4::ZERO, 1.0), None);
     }
 }

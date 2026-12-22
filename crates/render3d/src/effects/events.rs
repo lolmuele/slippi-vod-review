@@ -173,6 +173,82 @@ pub fn last_death(at: impl Fn(i32) -> Option<FighterFrame>, frame: i32, within: 
 pub struct StateFrame {
     pub state: u16,
     pub age: f32,
+    /// Whether the action's animation started over since the frame before (its age with it).
+    pub looped: bool,
+}
+
+/// How far an action's script is beyond the action's age: the age starts over with a looping
+/// animation, the script goes on unless it waits for that ([`Script::restarts`]).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct ScriptClock {
+    beyond: f32,
+}
+
+impl ScriptClock {
+    /// One more frame: the script's time on the frame before (`None`: the script starts) and on
+    /// this one, when the action's age was `before` (`None`: another action), going `step` a
+    /// frame, and is `age`.
+    pub fn step(
+        &mut self,
+        before: Option<(f32, f32)>,
+        age: f32,
+        looped: bool,
+        restarts: bool,
+    ) -> (Option<f32>, f32) {
+        let was = self.beyond;
+        let from = match before {
+            Some((b, step)) if looped && !restarts => {
+                self.beyond += b + step - age;
+                Some(b + was)
+            }
+            Some((b, _)) if !looped && b <= age => Some(b + was),
+            _ => {
+                self.beyond = 0.0;
+                None
+            }
+        };
+        (from, age + self.beyond)
+    }
+}
+
+/// How many frames back an action's start is looked for.
+const LONGEST_ACTION: i32 = 600;
+
+/// The script's times on frames `from..=to`: on each the frame, its action, and the time on the
+/// frame before and on it (see [`ScriptClock::step`]).
+fn times<'s>(
+    at: &impl Fn(i32) -> Option<StateFrame>,
+    script: &impl Fn(u16) -> Option<&'s Script>,
+    from: i32,
+    to: i32,
+) -> Vec<(i32, StateFrame, Option<f32>, f32)> {
+    // from the start of the action it is in then
+    let same = |f: i32| matches!((at(f), at(f - 1)), (Some(a), Some(b)) if a.state == b.state);
+    let start = (from - LONGEST_ACTION..=from)
+        .rev()
+        .find(|&f| !same(f))
+        .unwrap_or(from - LONGEST_ACTION);
+    let mut clock = ScriptClock::default();
+    let mut out = Vec::new();
+    let mut last: Option<StateFrame> = None;
+    let mut step = 1.0;
+    for f in start..=to {
+        let now = at(f);
+        if let Some(now) = now {
+            let before = last.filter(|b| b.state == now.state).map(|b| (b.age, step));
+            let restarts = script(now.state).is_some_and(|s| s.restarts);
+            let (was, is) = clock.step(before, now.age, now.looped, restarts);
+            step = before
+                .map(|b| now.age - b.0)
+                .filter(|d| *d >= 0.0)
+                .unwrap_or(if before.is_some() { step } else { 1.0 });
+            if f >= from {
+                out.push((f, now, was, is));
+            }
+        }
+        last = now;
+    }
+    out
 }
 
 /// The script events that ran on frames `from..=to`, with the frame each ran on. `at(f)` gives
@@ -186,16 +262,35 @@ pub fn script_events<'s>(
     to: i32,
 ) -> Vec<(i32, Event)> {
     let mut out = Vec::new();
-    for f in from..=to {
-        let Some(now) = at(f) else { continue };
-        let Some(sc) = script(now.state) else {
+    for (f, now, was, is) in times(&at, &script, from, to) {
+        let Some(sc) = script(now.state) else { continue };
+        out.extend(sc.between(was, is).into_iter().map(|e| (f, e)));
+    }
+    out
+}
+
+/// The script events of the actions the fighter left on frames `from..=to`, with the frame each
+/// ran on: on the frame an action changes, the one before ran a step further first. The replay
+/// shows only the new one, so an event at an action's very end isn't in [`script_events`].
+pub fn parting_events<'s>(
+    at: impl Fn(i32) -> Option<StateFrame>,
+    script: impl Fn(u16) -> Option<&'s Script>,
+    from: i32,
+    to: i32,
+) -> Vec<(i32, Event)> {
+    let all = times(&at, &script, from - 2, to);
+    let mut out = Vec::new();
+    for w in all.windows(2) {
+        let [(f0, last, was, is), (f, now, ..)] = w else {
             continue;
         };
-        let before = at(f - 1)
-            .filter(|b| b.state == now.state && b.age <= now.age)
-            .map(|b| b.age);
-        for e in sc.between(before, now.age) {
-            out.push((f, e));
+        if *f != f0 + 1 || *f < from || now.state == last.state {
+            continue;
+        }
+        // (it stands still in hitlag)
+        let step = was.map_or(1.0, |w| is - w);
+        if let Some(sc) = script(last.state) {
+            out.extend(sc.between(Some(*is), is + step).into_iter().map(|e| (*f, e)));
         }
     }
     out
@@ -328,29 +423,74 @@ mod tests {
         let gfx = |id| Event::SoundGfx { id };
         let sc = Script {
             events: vec![(0.0, gfx(1)), (4.0, gfx(2))],
-            repeat: None,
+            ..Script::default()
         };
         // state 20 from frame 10 (age 1, 2, ... with a hitlag stop at 12-13), state 14 from 20
         let at = |f: i32| match f {
             10..=11 => Some(StateFrame {
                 state: 20,
                 age: (f - 9) as f32,
+                looped: false,
             }),
-            12..=13 => Some(StateFrame { state: 20, age: 2.0 }),
+            12..=13 => Some(StateFrame {
+                state: 20,
+                age: 2.0,
+                looped: false,
+            }),
             14..=19 => Some(StateFrame {
                 state: 20,
                 age: (f - 11) as f32,
+                looped: false,
             }),
             20..=30 => Some(StateFrame {
                 state: 14,
                 age: (f - 20) as f32,
+                looped: false,
             }),
             _ => None,
         };
         let s = |st: u16| (st == 20).then_some(&sc);
         let ev = script_events(at, s, 0, 30);
         assert_eq!(ev, vec![(10, gfx(1)), (15, gfx(2))]);
+        assert_eq!(parting_events(at, s, 0, 30), vec![]);
+        // one at its very end runs on the frame the next state shows
+        let end = Script {
+            events: vec![(8.0, gfx(3)), (9.0, gfx(4)), (10.0, gfx(5))],
+            ..Script::default()
+        };
+        let s = |st: u16| (st == 20).then_some(&end);
+        assert_eq!(script_events(at, s, 0, 30), vec![(19, gfx(3))]);
+        assert_eq!(parting_events(at, s, 0, 30), vec![(20, gfx(4))]);
         assert_eq!(state_left(at, 10, 30), Some(20));
         assert_eq!(state_left(at, 20, 30), None);
+    }
+
+    #[test]
+    fn scripts_go_on_while_their_animation_loops() {
+        let gfx = |id| Event::SoundGfx { id };
+        // a 10-frame animation, looping in state 20 from frame 0
+        let at = |f: i32| {
+            (f >= 0).then_some(StateFrame {
+                state: 20,
+                age: (f % 10) as f32,
+                looped: f > 0 && f % 10 == 0,
+            })
+        };
+        let mut sc = Script {
+            events: vec![(0.0, gfx(1)), (15.0, gfx(2))],
+            ..Script::default()
+        };
+        let of = |sc: &Script, from| script_events(at, |_| Some(sc), from, 45);
+        assert_eq!(of(&sc, 0), vec![(0, gfx(1)), (15, gfx(2))]);
+        assert_eq!(of(&sc, 16), vec![]);
+        // going back to its start by itself after 16 frames
+        sc.repeat = Some((16.0, 0.0));
+        assert_eq!(of(&sc, 20), vec![(31, gfx(2)), (32, gfx(1))]);
+        // waiting for the animation
+        (sc.repeat, sc.restarts) = (None, true);
+        assert_eq!(
+            of(&sc, 5),
+            vec![(10, gfx(1)), (20, gfx(1)), (30, gfx(1)), (40, gfx(1))]
+        );
     }
 }
