@@ -86,6 +86,8 @@ It is written so that independent agents can each pick up one step, finish it, a
 | 7.1 | Take-over (Gecko codes in our own playback Dolphin folder; what R3 called stage B) | R3, 6.1 | done |
 | 7.2 | Take-over UX in the viewer | 7.1, 2.3 | done |
 | 7.3 | Take-over stage B: patched playback Dolphin (optional) | 7.2 | not needed (7.1 does it without a fork) |
+| 7.4 | Take-over: Dolphin's window borderless over the view (owner's wish) | 7.2 | in progress (branch `step/7.4-takeover-window`) |
+| 7.5 | Take-over: an opponent that reacts once hit: random DI, tech, recovery (owner's wish) | 7.2 | todo |
 | 8.1 | Packaging: Linux AppImage + Windows installer | 0.1 | done (X11 + Mesa tested in CI; Wayland and NVIDIA untested) |
 | 8.2 | Release workflow + first-run setup wizard | 8.1, 6.1 | done (publishing runs on the first `v*` tag; dry run tested) |
 | R4  | Research: mistake taxonomy, signals and labelled ground truth (execution vs decision) ([report](docs/research/R4-mistakes.md)) | 5.1 | in progress (report and labelling sheet done; waiting for the owner's labels) |
@@ -1100,6 +1102,27 @@ Goal: at frame N of a replay, hand control of port X to a real controller with t
 - **Do:** only if R3 judged it feasible: a playback build where, from frame N, port X's inputs come
   from a real controller. Build it in CI for Linux and Windows; the app downloads or locates it.
 - **Done when:** take-over happens in a single Dolphin launch with no manual steps.
+
+### 7.4 Take-over: Dolphin over the view
+- **Touches:** `crates/takeover/`, viewer UI, `TakeOver*` messages
+- **Do** (the owner, 2026-12-22: "it'd be nice if the take over opened the dolphin window borderless over the main view"):
+  - [ ] Dolphin's game window without borders, exactly over the view, following it when our window moves or changes size;
+        Dolphin's main window (menu, toolbar) out of sight.
+  - [ ] Where that can't be done (Windows without `unsafe`, Wayland), a normal window at the view's place.
+  - [ ] A way to end the take-over without a title bar.
+- **Done when:** taking over on Linux/X11 looks as if the game ran in the view.
+
+### 7.5 Take-over: an opponent that reacts
+- **Touches:** `crates/takeover/`, viewer UI, `TakeOver*` messages, `TakeOverPoint`
+- **Do** (the owner, 2026-12-22: "after getting hit (by the player's input) the opponent went into random di/recovery mode
+  (configurable) like in unclepunch combo training"):
+  - [ ] A third choice for the other players besides "keeps replaying" and "is free": replays until the person taking over
+        hits it, then reacts.
+  - [ ] Configurable: DI, tech, recovery, and what it does once it can act again.
+  - [ ] Another try can go another way (F1 must not give the same "random" DI each time).
+- **Not from TM-CE's source** (its README forbids that for LLMs): the game's own CPU does the recovering.
+- **Done when:** a combo started in a take-over can be practised against changing DI, and the opponent recovers when sent
+  off stage.
 
 ### 8.1 Packaging
 - **Touches:** packaging config (`packaging/`), CI
