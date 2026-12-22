@@ -170,6 +170,7 @@ mod tests {
             color: Rgba::WHITE,
             note: None,
             actions: Vec::new(),
+            take_over: None,
         }
     }
 

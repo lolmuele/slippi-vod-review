@@ -84,7 +84,7 @@ It is written so that independent agents can each pick up one step, finish it, a
 | 6.6 | Live 3D view (Rust port of melee-3d-viewer's renderer) | R2, 2.3 | done (first version; open work in 6.7) |
 | 6.7 | 3D view polish and missing pieces (follow-ups to 6.6) | 6.6 | done (parts 1–2 merged: replay reading, shield draw order, status tints, stage backgrounds; part 3: particles, hit sparks, dust, sword trails, Fox/Falco shine and Firebird, game-like follow camera; part 4: the game's camera ported from the decompilation; part 5: Pokémon Stadium's screen, stage and hit quakes, script effects and launch smoke from the decompilation; part 6: element hit effects and the special moves' own effects from the decompilation, Firefox's body turn; part 7: the game's colour animations, shields, shield hits and breaks, the KO blast's colours, Illusion/Phantasm afterimages and more fighters' move effects, all from the decompilation; part 8: every remaining effect, items, held items, props, poses, hair and capes, stages' own logic, lighting, Kirby's copies and the game's HUD, cross-checked with the decompilation; what is left is listed in the step) |
 | 7.1 | Take-over (Gecko codes in our own playback Dolphin folder; what R3 called stage B) | R3, 6.1 | done |
-| 7.2 | Take-over UX in the viewer | 7.1, 2.3 | todo |
+| 7.2 | Take-over UX in the viewer | 7.1, 2.3 | done |
 | 7.3 | Take-over stage B: patched playback Dolphin (optional) | 7.2 | not needed (7.1 does it without a fork) |
 | 8.1 | Packaging: Linux AppImage + Windows installer | 0.1 | done (X11 + Mesa tested in CI; Wayland and NVIDIA untested) |
 | 8.2 | Release workflow + first-run setup wizard | 8.1, 6.1 | done (publishing runs on the first `v*` tag; dry run tested) |
@@ -1085,10 +1085,10 @@ Goal: at frame N of a replay, hand control of port X to a real controller with t
 ### 7.2 Take-over UX
 - **Touches:** viewer UI
 - **Do:**
-  - [ ] `T` / the "Take over" button opens a picker: which port, start N frames earlier (lead-in, so the
+  - [x] `T` / the "Take over" button opens a picker: which port, start N frames earlier (lead-in, so the
         coach can get ready), and what the other player does (if R3's approach allows: keep replaying
         their inputs / stand still / second controller).
-  - [ ] Optionally save a marker "take-over point" with this config, so it's one keypress during the session.
+  - [x] Optionally save a marker "take-over point" with this config, so it's one keypress during the session.
 - **Done when:** a take-over point prepared in a session can be launched with one key during a review.
 
 ### 7.3 Take-over stage B: patched playback Dolphin (optional)
@@ -2849,3 +2849,13 @@ _(Append here: gotchas, deviations from the plan, things the next agent must kno
   - For 7.2: show the `notes` of `Starting`; when `again` is false say to press F2 first; a take-over closes with the
     app. Dolphin reads the controllers in the background too (`BackgroundInput`), so F1 / F2 also count while another
     window is in front.
+- **2026-12-22 · 7.2 take-over in the viewer** (`crates/app/src/app/takeover.rs`): `T` or "Take over…" in the top bar pauses
+  the tab and asks who to take over, what each other player does (keeps replaying / is free) and the lead-in; Enter starts.
+  "Save on a marker" stores a `TakeOverPoint` in the new optional `Marker::take_over` (older session files load as before;
+  an older app drops it when it saves). On such a marker `T` starts at once and the button says "Take over P2"; the
+  marker editor can forget it again. The window then shows the service's notes, "Again" and "Close Dolphin".
+  - `Here` is what the window knows of the frame on screen; it is read from the shown tab on every pass, so seeking while
+    the window is open changes where the take-over starts.
+  - Dolphin closes with the app when it is quit normally, not when the app is killed.
+  - Not done: choosing the controller port in the window (`TakeOver::controller` exists), taking over with two people on
+    the same side, "save this take-over as a replay" (`TakeOverConfig::record_to` exists).

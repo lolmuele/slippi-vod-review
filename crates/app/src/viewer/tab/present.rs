@@ -78,6 +78,7 @@ mod tests {
             color: Rgba::WHITE,
             note: note.map(String::from),
             actions: Vec::new(),
+            take_over: None,
         }
     }
 

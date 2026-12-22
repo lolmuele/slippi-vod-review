@@ -15,6 +15,7 @@ mod saved;
 pub mod transport;
 
 use crate::app::keybinds::{CommandId, Keymap};
+use crate::app::takeover::{Here, PlayerHere};
 use crate::viewer::events::{self, Detection, EventPrefs, TabEvents, ui::EventsAction};
 use crate::viewer::markers::actions::{self as marker_actions, MarkerRuntime};
 use crate::viewer::markers::{self, Markers, ui::MarkerAction};
@@ -33,7 +34,7 @@ use svr_core::Frame;
 use svr_core::consts::format_frame_time;
 use svr_core::melee;
 use svr_core::msg::{RenderInfo, RenderState};
-use svr_core::types::LayerSource;
+use svr_core::types::{LayerSource, TakeOverPoint};
 use transport::{BarState, TransportAction};
 
 pub struct ViewerTab {
@@ -394,6 +395,43 @@ impl ViewerTab {
     /// "Render HQ" was pressed in the side panel (once per press): the app starts the render.
     pub fn take_render_request(&mut self) -> bool {
         std::mem::take(&mut self.render_request)
+    }
+
+    /// The frame on screen for a take-over (7.2), once the replay is loaded.
+    pub fn take_over_here(&self) -> Option<Here> {
+        let l = self.source.loaded()?;
+        let frame = self.shown_frame()?;
+        let players = l.game.players.iter().filter(|p| !p.follower).filter_map(|p| {
+            let character = melee::character_name(p.first_state()?.character);
+            Some(PlayerHere {
+                port: p.port,
+                name: match &p.name {
+                    Some(n) => format!("{character} ({n})"),
+                    None => character.to_string(),
+                },
+                cpu: p.cpu,
+            })
+        });
+        Some(Here {
+            replay: self.path().to_path_buf(),
+            frame,
+            players: players.collect(),
+            prepared: self.markers.on_frame(frame).and_then(|m| m.take_over),
+        })
+    }
+
+    /// Prepare a take-over at the frame on screen: on the marker there, or on a new one.
+    pub fn prepare_take_over(&mut self, point: TakeOverPoint) {
+        let Some(frame) = self.shown_frame() else { return };
+        let is_new = !self.markers.has_frame(frame);
+        let id = self.markers.add(frame);
+        if let Some(m) = self.markers.get_mut(id) {
+            m.take_over = Some(point);
+            if is_new {
+                m.label = crate::app::takeover::summary(&point);
+            }
+        }
+        self.set_track(self.markers.track());
     }
 
     /// The view drawings are made over (layers drawn over the other one are hidden).
@@ -1412,6 +1450,36 @@ mod tests {
             })
             .collect();
         assert_eq!(sent, [true, false]);
+    }
+
+    #[test]
+    fn a_take_over_is_prepared_on_a_marker() {
+        use svr_core::types::TakeOverRole::{Replay, You};
+        let mut h = Harness::new(fixture("ko-ps-roy-puff-v3.19.1.slp"));
+        let here = h.tab.take_over_here().unwrap();
+        assert_eq!((here.frame, here.prepared), (-123, None));
+        let ports: Vec<_> = here.players.iter().map(|p| (p.port, p.cpu)).collect();
+        assert_eq!(ports, [(0, false), (1, false)]);
+        assert!(here.players[0].name.starts_with("Roy"), "{:?}", here.players);
+
+        h.click(TransportAction::SkipForward);
+        let point = TakeOverPoint {
+            roles: [Replay, You, Replay, Replay],
+            lead_in: 30,
+        };
+        h.tab.prepare_take_over(point);
+        assert_eq!(h.tab.take_over_here().unwrap().prepared, Some(point));
+        assert_eq!(h.tab.markers.all()[0].label, "Take over P2");
+        h.click(TransportAction::StepForward);
+        assert_eq!(h.tab.take_over_here().unwrap().prepared, None);
+
+        // A marker that is there keeps its name.
+        let id = h.tab.markers.add(h.frame_no());
+        let label = h.tab.markers.get(id).unwrap().label.clone();
+        h.tab.prepare_take_over(point);
+        assert_eq!(h.tab.markers.len(), 2);
+        assert_eq!(h.tab.markers.get(id).unwrap().label, label);
+        assert_eq!(h.tab.markers.get(id).unwrap().take_over, Some(point));
     }
 
     #[test]

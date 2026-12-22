@@ -185,6 +185,7 @@ fn prepared() -> SessionFile {
                 },
                 MarkerAction::ShowLayer { layer_id },
             ],
+            take_over: None,
         }],
         layers: vec![
             AnnotationLayer {

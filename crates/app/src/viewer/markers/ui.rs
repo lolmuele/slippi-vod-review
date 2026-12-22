@@ -66,6 +66,9 @@ pub fn list(
                 let what = super::actions::summary(&m.actions, name);
                 tip = format!("{tip}\nWhen reached: {what}");
             }
+            if let Some(point) = &m.take_over {
+                tip = format!("{tip}\nPrepared: {}", crate::app::takeover::summary(point));
+            }
             let jump = jump.on_hover_text(tip);
             if jump.clicked() {
                 out.push(MarkerAction::Jump(m.frame));
@@ -143,6 +146,23 @@ pub fn editor(
             }
             ui.separator();
             super::actions::ui::section(ui, id.with("editor-actions"), m, layers);
+            if let Some(point) = m.take_over {
+                ui.separator();
+                ui.horizontal(|ui| {
+                    ui.label(format!(
+                        "{} from here (T), {} frames of lead-in",
+                        crate::app::takeover::summary(&point),
+                        point.lead_in
+                    ));
+                    if ui
+                        .small_button("×")
+                        .on_hover_text("Forget the take-over")
+                        .clicked()
+                    {
+                        m.take_over = None;
+                    }
+                });
+            }
             ui.separator();
             ui.horizontal(|ui| {
                 if ui.button("Jump here").clicked() {

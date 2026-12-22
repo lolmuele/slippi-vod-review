@@ -45,6 +45,31 @@ pub struct Marker {
     /// Run when playback reaches the frame (never on seeks), in order.
     #[serde(default)]
     pub actions: Vec<MarkerAction>,
+    /// A take-over prepared here, started with one key (7.2).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub take_over: Option<TakeOverPoint>,
+}
+
+/// Who plays a port during a take-over (7.1).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum TakeOverRole {
+    /// Keeps doing what the replay recorded, until the replay ends.
+    #[default]
+    Replay,
+    /// The person taking over: the first controller plugged in.
+    You,
+    /// Freed from the replay: the next controller plugged in plays it, else it stands still.
+    Free,
+}
+
+/// How a take-over goes, wherever it starts.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TakeOverPoint {
+    /// By port (0 = P1).
+    pub roles: [TakeOverRole; 4],
+    /// Frames of the replay shown before the controller plays.
+    pub lead_in: u32,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -309,6 +334,7 @@ pub(crate) mod tests {
                     MarkerAction::ShowLayer { layer_id },
                     MarkerAction::SetSpeed { speed: 0.25 },
                 ],
+                take_over: None,
             }],
             layers: vec![AnnotationLayer {
                 id: layer_id,
@@ -358,6 +384,22 @@ pub(crate) mod tests {
         };
         let json = serde_json::to_string(&s).unwrap();
         assert_eq!(serde_json::from_str::<SessionFile>(&json).unwrap(), s);
+    }
+
+    #[test]
+    fn a_markers_take_over_is_optional() {
+        let old = r#"{"id":"00000000-0000-0000-0000-000000000001","frame":60,"label":"a","color":[1,2,3,4]}"#;
+        let mut m: Marker = serde_json::from_str(old).unwrap();
+        assert_eq!(m.take_over, None);
+        assert!(!serde_json::to_string(&m).unwrap().contains("take_over"));
+        use TakeOverRole::{Free, Replay, You};
+        m.take_over = Some(TakeOverPoint {
+            roles: [You, Free, Replay, Replay],
+            lead_in: 60,
+        });
+        let json = serde_json::to_string(&m).unwrap();
+        assert!(json.contains(r#""take_over":{"roles":["you","free","replay","replay"],"lead_in":60}"#));
+        assert_eq!(serde_json::from_str::<Marker>(&json).unwrap(), m);
     }
 
     #[test]
