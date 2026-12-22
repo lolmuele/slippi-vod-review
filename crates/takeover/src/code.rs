@@ -11,8 +11,9 @@
 //! when it shouldn't run. Before the take-over nothing is skipped and the replay plays as always.
 
 use crate::ppc::{Asm, When, add, addi, andi, cmpw, cmpwi, lbz, li, li32, lwz, mulli, slwi, srw, srwi, stb};
+use crate::react::Reacts;
 use svr_core::Frame;
-use svr_core::msg::TakeOverRole;
+use svr_core::msg::{Reaction, TakeOverRole};
 
 /// Where Slippi's two codes sit, and the game's instruction each replaced (their last one).
 const FETCH: Hook = Hook {
@@ -45,7 +46,7 @@ struct Hook {
     original: u32,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Plan {
     /// The first frame controllers play.
     pub frame: Frame,
@@ -54,6 +55,9 @@ pub struct Plan {
     pub roles: [TakeOverRole; 4],
     /// The controller port to try first.
     pub controller: Option<u8>,
+    pub reaction: Reaction,
+    /// |x| of the stage's ledges, if known: outside it, a player that reacts recovers.
+    pub edge: Option<f32>,
 }
 
 /// The lines of a C2 code (insert at an address) in a GameSettings file, as instructions, without
@@ -131,8 +135,13 @@ fn nibbles(values: [u32; 4]) -> u32 {
 fn picks(roles: &[TakeOverRole; 4]) -> [u32; 4] {
     let mut out = [0; 4];
     let mut next = 0;
-    for role in [TakeOverRole::You, TakeOverRole::Free, TakeOverRole::Replay] {
-        for (pick, _) in out.iter_mut().zip(roles).filter(|(_, r)| **r == role) {
+    let rank = |role: &TakeOverRole| match role {
+        TakeOverRole::You => 0,
+        TakeOverRole::Free => 1,
+        TakeOverRole::Replay | TakeOverRole::Reacts => 2,
+    };
+    for wanted in 0..3 {
+        for (pick, _) in out.iter_mut().zip(roles).filter(|(_, r)| rank(r) == wanted) {
             *pick = next;
             next += 1;
         }
@@ -155,6 +164,22 @@ fn restore(plan: &Plan, installed: Vec<u32>) -> Option<Vec<u32>> {
     let buffer = offset_of(&installed, 0x832d)?;
     let resync = offset_of(&installed, 0x8879)?;
     let mut a = Asm::default();
+    let ports = |role| {
+        (0..)
+            .zip(plan.roles)
+            .filter(move |(_, r)| *r == role)
+            .map(|(p, _)| p)
+    };
+    let reacts = Reacts {
+        reaction: plan.reaction,
+        you: ports(TakeOverRole::You).next().unwrap_or(-1),
+        ports: ports(TakeOverRole::Reacts).collect(),
+        edge: plan.edge,
+        last: plan.last,
+    };
+    if !reacts.ports.is_empty() {
+        reacts.start(&mut a);
+    }
     // From one frame early, so the controller's previous frame is known at the take-over.
     a.put([lwz(3, FRAME, 13)])
         .put(li32(4, (plan.frame - 1) as u32))
@@ -171,10 +196,10 @@ fn restore(plan: &Plan, installed: Vec<u32>) -> Option<Vec<u32>> {
         .put(li32(11, nibbles(port_order(plan.controller))))
         .put([li(7, 0)])
         .label("port")
-        // r12 = the port, r8 = 1 if nothing is plugged in, r10 = the round.
+        // r12 = the port, r8 = 1 if nothing is plugged in, r0 = the round.
         .put([andi(8, 7, 3), slwi(8, 8, 2), srw(12, 11, 8), andi(12, 12, 15)])
         .put([mulli(8, 12, PAD_SIZE), add(8, 9, 8), lbz(8, PAD_ERROR, 8)])
-        .put([addi(8, 8, 1), srwi(8, 8, 8), srwi(10, 7, 2), cmpw(8, 10)])
+        .put([addi(8, 8, 1), srwi(8, 8, 8), srwi(0, 7, 2), cmpw(8, 0)])
         .branch(When::NotEqual, "next")
         .put([cmpwi(6, 0)])
         .branch(When::Equal, "found")
@@ -188,11 +213,14 @@ fn restore(plan: &Plan, installed: Vec<u32>) -> Option<Vec<u32>> {
         .put([cmpw(3, 4)])
         .branch(When::Less, "installed");
     // The game goes its own way now: correcting it towards the replay would undo that.
-    a.put([lwz(6, buffer, 13), li(0, 0), stb(0, resync, 6)])
-        .put(li32(4, plan.last as u32))
+    a.put([lwz(6, buffer, 13), li(0, 0), stb(0, resync, 6)]);
+    if !reacts.ports.is_empty() {
+        reacts.play(&mut a);
+    }
+    a.put(li32(4, plan.last as u32))
         .put([cmpw(3, 4)])
         .branch(When::Greater, "skip");
-    for (port, _) in (0..).zip(plan.roles).filter(|(_, r)| *r != TakeOverRole::Replay) {
+    for port in ports(TakeOverRole::You).chain(ports(TakeOverRole::Free)) {
         a.put([cmpwi(5, port)]).branch(When::Equal, "skip");
     }
     wrap(a, installed)
@@ -227,8 +255,9 @@ pub fn game_settings(slippi: &str, plan: &Plan) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use TakeOverRole::{Free, Replay, You};
+    use TakeOverRole::{Free, Reacts, Replay, You};
     use std::collections::HashMap;
+    use svr_core::types::{After, Di, Tech};
 
     /// Stand-ins for Slippi's codes: what matters is the offsets, and a mark that they ran
     /// (`stb r0, 0x700(r31)`, `stb r0, 0x701(r31)`).
@@ -251,12 +280,22 @@ mod tests {
             last: 5000,
             roles,
             controller: None,
+            reaction: Reaction::default(),
+            edge: Some(85.57),
         }
     }
+
+    /// Where the code is in memory.
+    const CODE: u32 = 0x8000_2000;
 
     /// Just enough of a PowerPC to run the codes.
     struct Machine {
         regs: [u32; 32],
+        floats: [f32; 2],
+        lr: u32,
+        ctr: u32,
+        /// Calls into the game: (address, r4).
+        calls: Vec<(u32, u32)>,
         mem: HashMap<u32, u8>,
         order: std::cmp::Ordering,
     }
@@ -265,6 +304,10 @@ mod tests {
         fn new(frame: Frame, player: u8, plugged: [bool; 4]) -> Self {
             let mut m = Self {
                 regs: [0; 32],
+                floats: [0.0; 2],
+                lr: 0,
+                ctr: 0,
+                calls: Vec::new(),
                 mem: HashMap::new(),
                 order: std::cmp::Ordering::Equal,
             };
@@ -292,9 +335,19 @@ mod tests {
             self.mem.get(&at).copied().unwrap_or(0)
         }
 
+        fn load32(&self, at: u32) -> u32 {
+            u32::from_be_bytes([0, 1, 2, 3].map(|i| self.byte(at + i)))
+        }
+
+        fn install(&mut self, code: &[u32]) {
+            for (i, w) in (0..).zip(code) {
+                self.store32(CODE + i * 4, *w);
+            }
+        }
+
         fn run(&mut self, code: &[u32]) {
             let mut pc = 0i32;
-            for _ in 0..2000 {
+            for _ in 0..4000 {
                 let Some(&w) = code.get(pc as usize) else { return };
                 let (d, a, b) = (
                     (w >> 21 & 31) as usize,
@@ -302,10 +355,12 @@ mod tests {
                     (w >> 11 & 31) as usize,
                 );
                 let imm = i32::from(w as u16 as i16);
+                let next = CODE + (pc as u32 + 1) * 4;
                 let at = self.regs[a].wrapping_add(imm as u32);
                 let mut step = 1;
                 match w >> 26 {
                     7 => self.regs[d] = self.regs[a].wrapping_mul(imm as u32),
+                    10 => self.order = self.regs[a].cmp(&(w & 0xffff)),
                     11 => self.order = (self.regs[a] as i32).cmp(&imm),
                     14 => self.regs[d] = if a == 0 { imm as u32 } else { at },
                     15 => self.regs[d] = (imm as u32) << 16,
@@ -320,7 +375,22 @@ mod tests {
                             step = imm / 4;
                         }
                     }
-                    18 => step = ((w & 0x03ff_fffc) << 6) as i32 >> 8,
+                    18 => {
+                        if w & 1 == 1 {
+                            self.lr = next;
+                        }
+                        step = ((w & 0x03ff_fffc) << 6) as i32 >> 8;
+                    }
+                    19 => {
+                        assert_eq!(w, 0x4e80_0421, "bctrl");
+                        self.lr = next;
+                        self.calls.push((self.ctr, self.regs[4]));
+                        assert_eq!(self.regs[3], FIGHTER);
+                        self.store32(FIGHTER + 0x1a94, self.regs[4]);
+                        // What a function may leave behind.
+                        self.regs[0] = 0xdead_beef;
+                        self.regs[3..13].fill(0xdead_beef);
+                    }
                     21 => {
                         let (sh, mb, me) = (b as u32, w >> 6 & 31, w >> 1 & 31);
                         assert!(mb <= me);
@@ -331,15 +401,21 @@ mod tests {
                     28 => self.regs[a] = self.regs[d] & w & 0xffff,
                     31 => match w >> 1 & 0x3ff {
                         0 => self.order = (self.regs[a] as i32).cmp(&(self.regs[b] as i32)),
+                        235 => self.regs[d] = self.regs[a].wrapping_mul(self.regs[b]),
+                        339 => self.regs[d] = self.lr,
+                        467 => self.ctr = self.regs[d],
                         266 => self.regs[d] = self.regs[a].wrapping_add(self.regs[b]),
                         536 => self.regs[a] = self.regs[d].checked_shr(self.regs[b]).unwrap_or(0),
                         x => panic!("instruction 31/{x}"),
                     },
-                    32 => self.regs[d] = u32::from_be_bytes([0, 1, 2, 3].map(|i| self.byte(at + i))),
+                    32 => self.regs[d] = self.load32(at),
+                    36 => self.store32(at, self.regs[d]),
                     34 => self.regs[d] = self.byte(at).into(),
                     38 => {
                         self.mem.insert(at, self.regs[d] as u8);
                     }
+                    48 => self.floats[d] = f32::from_bits(self.load32(at)),
+                    63 => self.order = self.floats[a].partial_cmp(&self.floats[b]).unwrap(),
                     op => panic!("instruction {op}"),
                 }
                 pc += step;
@@ -459,5 +535,311 @@ mod tests {
         assert_eq!(game_settings("[Gecko]\nC216D298 00000005\n1 2\n", &p), None);
         assert_eq!(game_settings(&SETTINGS.replace("881F2219", "881F2218"), &p), None);
         assert_eq!(game_settings(&SETTINGS.replace("8879072F", "60000000"), &p), None);
+    }
+
+    /// P2 reacting to P1, frame by frame.
+    struct Match {
+        code: Vec<u32>,
+        m: Machine,
+        frame: Frame,
+    }
+
+    const ACTION: u32 = 0x10;
+    const HIT: u32 = 88;
+    const FALL: u32 = 29;
+    const STAND: u32 = 14;
+
+    impl Match {
+        fn new(reaction: Reaction) -> Self {
+            let plan = Plan {
+                reaction,
+                ..plan([You, Reacts, Replay, Replay])
+            };
+            let code = restore(&plan, installed(SETTINGS, &RESTORE).unwrap()).unwrap();
+            let mut m = Machine::new(700, 1, [true, false, false, false]);
+            m.install(&code);
+            Self { code, m, frame: 700 }
+        }
+
+        fn set(&mut self, at: u32, v: u32) {
+            self.m.store32(FIGHTER + at, v);
+        }
+
+        fn stick(&self) -> [f32; 2] {
+            [0x620, 0x624].map(|at| f32::from_bits(self.m.load32(FIGHTER + at)))
+        }
+
+        /// Run a frame for `player`; returns whether the replay's inputs were restored.
+        fn step(&mut self, player: u8) -> bool {
+            self.m.mem.insert(FIGHTER + 0xc, player);
+            self.m.mem.insert(FIGHTER + 0x700, 0);
+            self.m.store32(R13.wrapping_add(FRAME as u32), self.frame as u32);
+            self.m.regs[31] = FIGHTER;
+            self.m.run(&self.code);
+            self.m.byte(FIGHTER + 0x700) == 1
+        }
+
+        /// P1 reads its controller at `x`, then P2 has a frame in `action`.
+        fn frame(&mut self, action: u32, hitlag: bool, hitstun: bool) -> bool {
+            self.frame += 1;
+            let mine = self.m.load32(FIGHTER + 0xb0);
+            self.set(0xb0, (-10.0f32).to_bits());
+            self.step(0);
+            self.set(0xb0, mine);
+            self.set(ACTION, action);
+            self.m.mem.insert(FIGHTER + 0x221a, if hitlag { 0x20 } else { 0 });
+            self.m.mem.insert(FIGHTER + 0x221c, if hitstun { 2 } else { 0 });
+            self.step(1)
+        }
+
+        fn hit(&mut self) -> [f32; 2] {
+            self.set(0x18c4, 0);
+            self.set(0xe0, 1);
+            assert!(!self.frame(HIT, true, false));
+            let di = self.stick();
+            for _ in 0..4 {
+                self.frame(HIT, true, false);
+                assert_eq!(self.stick(), di, "held through hitlag");
+            }
+            for _ in 0..3 {
+                self.frame(HIT, false, true);
+                assert_eq!(self.stick(), di, "and just after");
+            }
+            self.frame(HIT, false, true);
+            di
+        }
+
+        fn techs(&self) -> bool {
+            self.m.byte(FIGHTER + 0x680) == 0 && self.m.byte(FIGHTER + 0x684) == 0xff
+        }
+
+        fn cpu_plays(&self) -> bool {
+            self.m.load32(0x8045_3088 + 0xe90) == 1 && self.m.load32(FIGHTER + 0x1a94) != 5
+        }
+    }
+
+    #[test]
+    fn replays_until_you_hit_it() {
+        let mut g = Match::new(Reaction::default());
+        assert!(g.frame(STAND, false, false));
+        g.set(0x18c4, 2);
+        assert!(g.frame(HIT, true, false), "somebody else's hit");
+        g.set(0x18c4, 0);
+        assert!(g.frame(HIT, false, true), "a hit from before the take-over");
+        assert!(g.frame(STAND, true, false), "hitlag of its own attack");
+        assert!(g.m.calls.is_empty());
+        assert!(!g.frame(HIT, true, false));
+        assert_eq!(g.m.calls, [(0x800a_101c, 5)]);
+        assert!(!g.cpu_plays());
+        assert!(!g.frame(STAND, false, false), "no way back to the replay");
+        assert_eq!(g.m.calls.len(), 1);
+        // The others know nothing of it.
+        assert!(g.step(2));
+        assert!(!g.step(0));
+    }
+
+    #[test]
+    fn a_grab_counts_as_a_hit() {
+        let mut g = Match::new(Reaction {
+            di: Di::Away,
+            ..Reaction::default()
+        });
+        g.set(0x18c4, 6);
+        assert!(!g.frame(223, false, false));
+        assert_eq!(g.stick(), [0.0, 0.0]);
+        assert!(!g.frame(241, false, false));
+        assert_eq!(g.stick(), [1.0, 0.0], "thrown");
+        // Swung to the other side of P1 before it is let go.
+        g.set(0xb0, (-20.0f32).to_bits());
+        g.frame(241, false, false);
+        assert_eq!(g.stick(), [-1.0, 0.0]);
+    }
+
+    #[test]
+    fn after_the_replays_end_it_waits_to_be_hit() {
+        let mut g = Match::new(Reaction::default());
+        g.frame = 5000;
+        assert!(!g.frame(STAND, false, false));
+        assert!(g.m.calls.is_empty());
+        g.set(0x18c4, 0);
+        g.frame(HIT, true, false);
+        assert_eq!(g.m.calls.len(), 1);
+    }
+
+    #[test]
+    fn di_as_chosen() {
+        let of = |di, x: f32| {
+            let mut g = Match::new(Reaction {
+                di,
+                ..Reaction::default()
+            });
+            g.set(0xb0, x.to_bits());
+            g.hit()
+        };
+        // P1 stands at -10.
+        assert_eq!(of(Di::Away, 5.0), [1.0, 0.0]);
+        assert_eq!(of(Di::Away, -30.0), [-1.0, 0.0]);
+        assert_eq!(of(Di::Toward, 5.0), [-1.0, 0.0]);
+        assert_eq!(of(Di::Toward, -30.0), [1.0, 0.0]);
+        assert_eq!(of(Di::None, 5.0), [0.0, 0.0]);
+    }
+
+    #[test]
+    fn random_di_and_techs_use_every_choice_and_differ_between_tries() {
+        let mut g = Match::new(Reaction::default());
+        let mut di = HashMap::new();
+        let mut techs = HashMap::new();
+        for _ in 0..900 {
+            let [x, y] = g.hit();
+            *di.entry([x.to_bits(), y.to_bits()]).or_insert(0) += 1;
+            let side = if g.techs() {
+                Some(g.stick()[0] as i32)
+            } else {
+                None
+            };
+            *techs.entry(side).or_insert(0) += 1;
+        }
+        assert_eq!(di.len(), 9);
+        assert!(di.values().all(|n| (60..150).contains(n)), "{di:?}");
+        assert_eq!(techs.len(), 4);
+        assert!(techs.values().all(|n| (160..300).contains(n)), "{techs:?}");
+
+        // From the same save state, with another press of a button on the way.
+        let tries: std::collections::HashSet<_> = (0..32)
+            .map(|press| {
+                let mut g = Match::new(Reaction::default());
+                g.m.store32(PADS, press);
+                g.frame(STAND, false, false);
+                g.m.store32(PADS, 0);
+                g.hit().map(f32::to_bits)
+            })
+            .collect();
+        assert!(tries.len() > 4, "{}", tries.len());
+    }
+
+    #[test]
+    fn techs_as_chosen() {
+        for (tech, want) in [(Tech::Always, true), (Tech::Never, false)] {
+            let mut g = Match::new(Reaction {
+                tech,
+                ..Reaction::default()
+            });
+            for _ in 0..20 {
+                g.set(0x18c4, 0);
+                g.frame(HIT, true, false);
+                assert_eq!(g.techs(), want, "it can land right after the hitlag");
+                g.hit();
+                assert_eq!(g.techs(), want);
+            }
+            // Still tumbling after the hitstun, with nothing to press meanwhile.
+            for action in [HIT, 38] {
+                g.m.mem.insert(FIGHTER + 0x680, 30);
+                g.frame(action, false, false);
+                assert_eq!(g.techs(), want);
+            }
+            // Missed: up from the floor, or to a side.
+            g.set(0xe0, 0);
+            g.frame(184, false, false);
+            let [x, y] = g.stick();
+            assert_eq!(x.abs() + y, 1.0);
+        }
+    }
+
+    #[test]
+    fn the_games_cpu_brings_it_back() {
+        let mut g = Match::new(Reaction::default());
+        g.hit();
+        g.set(0xb0, (-90.0f32).to_bits());
+        g.frame(HIT, false, true);
+        assert!(!g.cpu_plays(), "not in hitstun");
+        g.frame(FALL, false, false);
+        assert!(g.cpu_plays());
+        assert_eq!(g.m.calls.last(), Some(&(0x800a_101c, 4)));
+        let calls = g.m.calls.len();
+        // Its inputs are left alone, also over the stage, until it lands.
+        g.set(0xb0, (-80.0f32).to_bits());
+        g.set(0x620, 0.5f32.to_bits());
+        g.frame(FALL, false, false);
+        assert!(g.cpu_plays());
+        assert_eq!(g.stick()[0], 0.5);
+        assert_eq!(g.m.calls.len(), calls, "started once");
+        g.set(0xe0, 0);
+        g.frame(STAND, false, false);
+        assert!(!g.cpu_plays());
+        // Hit again on the way back.
+        g.set(0xb0, 95.0f32.to_bits());
+        g.set(0xe0, 1);
+        g.frame(FALL, false, false);
+        assert!(g.cpu_plays());
+        g.hit();
+        assert!(!g.cpu_plays());
+
+        let mut g = Match::new(Reaction {
+            recover: false,
+            ..Reaction::default()
+        });
+        g.hit();
+        g.set(0xb0, 95.0f32.to_bits());
+        g.frame(FALL, false, false);
+        assert!(!g.cpu_plays());
+    }
+
+    #[test]
+    fn what_it_does_once_it_can_act() {
+        let buttons = |g: &Match| g.m.load32(FIGHTER + 0x65c);
+        let mut g = Match::new(Reaction::default());
+        g.hit();
+        // In the air: jump, as a press; on the ground: shield, for a while.
+        let presses: Vec<u32> = (0..4)
+            .map(|_| {
+                g.frame(FALL, false, false);
+                buttons(&g)
+            })
+            .collect();
+        assert!(presses == [0x400, 0, 0x400, 0] || presses == [0, 0x400, 0, 0x400]);
+        g.set(0xe0, 0);
+        g.frame(STAND, false, false);
+        assert_eq!(buttons(&g), 0x8000_0040);
+        assert_eq!(g.m.load32(FIGHTER + 0x650), 1.0f32.to_bits());
+        for _ in 0..40 {
+            g.frame(STAND, false, false);
+        }
+        assert_eq!(buttons(&g), 0);
+
+        let mut g = Match::new(Reaction {
+            after: After::Nothing,
+            ..Reaction::default()
+        });
+        g.hit();
+        g.set(0xe0, 0);
+        g.frame(STAND, false, false);
+        assert_eq!((buttons(&g), g.stick()), (0, [0.0, 0.0]));
+
+        let mut g = Match::new(Reaction {
+            after: After::Fights,
+            ..Reaction::default()
+        });
+        g.hit();
+        assert!(!g.cpu_plays());
+        g.frame(STAND, false, false);
+        assert!(g.cpu_plays());
+    }
+
+    #[test]
+    fn nana_waits_for_popo() {
+        let mut g = Match::new(Reaction::default());
+        g.set(0x18c4, 0);
+        let nana = |g: &mut Match| {
+            g.m.mem.insert(FIGHTER + 0x221f, 8);
+            let replayed = g.frame(HIT, true, false);
+            g.m.mem.insert(FIGHTER + 0x221f, 0);
+            replayed
+        };
+        assert!(nana(&mut g));
+        assert!(g.m.calls.is_empty());
+        g.hit();
+        let calls = g.m.calls.len();
+        assert!(!nana(&mut g));
+        assert_eq!(g.m.calls.len(), calls);
     }
 }

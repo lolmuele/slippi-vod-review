@@ -61,6 +61,64 @@ pub enum TakeOverRole {
     You,
     /// Freed from the replay: the next controller plugged in plays it, else it stands still.
     Free,
+    /// Replays until the person taking over hits it, then goes by the `Reaction`.
+    Reacts,
+}
+
+/// What a player that reacts does once hit.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct Reaction {
+    pub di: Di,
+    pub tech: Tech,
+    /// The game's CPU brings it back when it is off the stage.
+    pub recover: bool,
+    pub after: After,
+}
+
+impl Default for Reaction {
+    fn default() -> Self {
+        Self {
+            di: Di::Random,
+            tech: Tech::Random,
+            recover: true,
+            after: After::Escapes,
+        }
+    }
+}
+
+/// Where the stick is held while being launched, chosen anew for each hit.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Di {
+    #[default]
+    Random,
+    Away,
+    Toward,
+    None,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Tech {
+    /// In place, left, right, or missed.
+    #[default]
+    Random,
+    /// In place, left or right.
+    Always,
+    Never,
+}
+
+/// What it does as soon as it can act again.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum After {
+    Nothing,
+    /// Shields, or jumps when in the air, for a moment.
+    #[default]
+    Escapes,
+    /// The game's CPU plays it (level 9).
+    Fights,
 }
 
 /// How a take-over goes, wherever it starts.
@@ -70,6 +128,13 @@ pub struct TakeOverPoint {
     pub roles: [TakeOverRole; 4],
     /// Frames of the replay shown before the controller plays.
     pub lead_in: u32,
+    /// For the players that react.
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub reaction: Reaction,
+}
+
+fn is_default<T: Default + PartialEq>(v: &T) -> bool {
+    *v == T::default()
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -396,9 +461,23 @@ pub(crate) mod tests {
         m.take_over = Some(TakeOverPoint {
             roles: [You, Free, Replay, Replay],
             lead_in: 60,
+            reaction: Reaction::default(),
         });
         let json = serde_json::to_string(&m).unwrap();
         assert!(json.contains(r#""take_over":{"roles":["you","free","replay","replay"],"lead_in":60}"#));
+        assert_eq!(serde_json::from_str::<Marker>(&json).unwrap(), m);
+        m.take_over = Some(TakeOverPoint {
+            roles: [You, TakeOverRole::Reacts, Replay, Replay],
+            lead_in: 60,
+            reaction: Reaction {
+                di: Di::Away,
+                ..Reaction::default()
+            },
+        });
+        let json = serde_json::to_string(&m).unwrap();
+        assert!(
+            json.contains(r#""reaction":{"di":"away","tech":"random","recover":true,"after":"escapes"}"#)
+        );
         assert_eq!(serde_json::from_str::<Marker>(&json).unwrap(), m);
     }
 

@@ -56,6 +56,20 @@ struct Running {
 struct Game {
     players: [Option<PlayerType>; 4],
     last: Frame,
+    stage: u16,
+}
+
+/// |x| of the ledges, where both are at the same distance. (Out there a player that reacts recovers.)
+fn edge(stage: u16) -> Option<f32> {
+    Some(match stage {
+        2 => 63.35,
+        3 => 87.75,
+        8 => 56.0,
+        28 => 77.27,
+        31 => 68.4,
+        32 => 85.57,
+        _ => return None,
+    })
 }
 
 fn read_game(replay: &Path) -> Result<Game, String> {
@@ -68,14 +82,16 @@ fn read_game(replay: &Path) -> Result<Game, String> {
         }
     }
     let last = overview.last_frame.ok_or("the replay has no frames")?;
-    Ok(Game { players, last })
+    let stage = overview.summary.start.stage;
+    Ok(Game { players, last, stage })
 }
 
 /// The take-over in Dolphin's terms, and the first frame to show; or why it can't be done.
 fn plan(setup: &TakeOver, game: &Game) -> Result<(Plan, Frame), String> {
     let mut roles = setup.roles;
     for (role, player) in roles.iter_mut().zip(game.players) {
-        if player.is_none() {
+        let reads_nothing = player != Some(PlayerType::Human) && *role == TakeOverRole::Reacts;
+        if player.is_none() || reads_nothing {
             *role = TakeOverRole::Replay;
         }
     }
@@ -100,6 +116,8 @@ fn plan(setup: &TakeOver, game: &Game) -> Result<(Plan, Frame), String> {
         last: game.last,
         roles,
         controller: setup.controller,
+        reaction: setup.reaction,
+        edge: edge(game.stage),
     };
     Ok((plan, start))
 }
@@ -355,6 +373,7 @@ mod tests {
             lead_in,
             roles,
             controller: None,
+            reaction: Default::default(),
         }
     }
 
@@ -365,6 +384,7 @@ mod tests {
         let game = Game {
             players: [HUMAN, HUMAN, None, None],
             last: 1000,
+            stage: 32,
         };
         let frames = |frame, lead_in| {
             let (p, start) = plan(&setup(frame, lead_in, [You, Replay, Replay, Replay]), &game).unwrap();
@@ -383,6 +403,7 @@ mod tests {
         let game = Game {
             players: [HUMAN, None, Some(PlayerType::Cpu), None],
             last: 1000,
+            stage: 32,
         };
         let roles = |roles| plan(&setup(0, 0, roles), &game).map(|(p, _)| p.roles);
         assert_eq!(roles([You, Free, Free, Replay]), Ok([You, Replay, Free, Replay]));
@@ -392,6 +413,7 @@ mod tests {
         let two = Game {
             players: [HUMAN; 4],
             last: 1000,
+            stage: 32,
         };
         assert!(plan(&setup(0, 0, [You, You, Replay, Replay]), &two).is_err());
     }

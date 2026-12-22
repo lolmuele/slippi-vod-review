@@ -1470,6 +1470,7 @@ mod tests {
         let point = TakeOverPoint {
             roles: [Replay, You, Replay, Replay],
             lead_in: 30,
+            reaction: Default::default(),
         };
         h.tab.prepare_take_over(point);
         assert_eq!(h.tab.take_over_here().unwrap().prepared, Some(point));
