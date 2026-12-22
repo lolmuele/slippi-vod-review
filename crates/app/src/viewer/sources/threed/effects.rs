@@ -24,8 +24,8 @@ use svr_core::Frame;
 use svr_render3d::effects::dispatch::{self, Anchor, Facing, Size, Thing};
 use svr_render3d::effects::events::{
     Begins, DEATH_BLAST_MODEL, DeathKind, FighterFrame, STAR_KO_TWINKLE, ScreenKo, StarKo, StateFrame,
-    begins, carried_keeps_effects, damage_frames, hit_point, keeps_effects, keeps_trail, last_death,
-    parting_events, script_events, state_left, wipes,
+    begins, carried_keeps_effects, damage_frames, hit_point, keeps_effects, keeps_trail, landed_between,
+    last_death, parting_events, script_events, state_left, wipes,
 };
 use svr_render3d::effects::hits::{self, Landed, SparkLimits};
 use svr_render3d::effects::items as item_list;
@@ -340,6 +340,18 @@ fn wiped(f: &Fighter, at: impl Fn(Frame) -> Option<StateFrame>, frame: Frame, ba
     )
 }
 
+/// What the script of a landing on frame `n` did, when the fighter was grabbed or hit on the very
+/// frame ([`landed_between`]).
+fn touched_down(f: &Fighter, joints: &Joints, n: Frame) -> Vec<(Frame, Event)> {
+    let landing = joints.state(n - 1).zip(joints.state(n)).and_then(|(b, s)| {
+        let there = b.present && s.present && b.character == s.character;
+        landed_between(b.state, b.airborne, s.state, s.airborne).filter(|_| there)
+    });
+    let script = landing.and_then(|l| f.assets.script(l));
+    let events = script.map(|s| s.between(None, 0.0)).unwrap_or_default();
+    events.into_iter().map(|e| (n, e)).collect()
+}
+
 /// Every effect the fighters' scripts started in the last [`LOOKBACK`] frames that is still
 /// showing on `frame`, placed as the game places it ([`dispatch`]), with those their colour
 /// animations started (`colors`, as `fighters`; see [`super::colors`]).
@@ -383,6 +395,7 @@ fn script_effects(
         if let Some(c) = colors.get(k) {
             events.extend(c.effects.iter().cloned());
         }
+        events.extend((frame - LOOKBACK..=frame).flat_map(|n| touched_down(f, &joints, n)));
         let own = events.len();
         let gone = wiped(f, at, frame, LOOKBACK);
         events.extend(parting_events(
@@ -1566,7 +1579,7 @@ pub(super) fn travel_angle(track: &PlayerTrack, first: Frame, from: Frame, n: Fr
         };
         let d = Vec2::new(b.x - a.x, b.y - a.y);
         if d.length() > 0.05 {
-            return d.y.atan2(d.x * sign(b.facing));
+            return svr_render3d::trig::atan2(d.y, d.x * sign(b.facing));
         }
     }
     FRAC_PI_2

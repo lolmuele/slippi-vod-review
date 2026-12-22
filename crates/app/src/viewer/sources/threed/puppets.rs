@@ -249,7 +249,7 @@ fn body_turn(f: &Fighter, track: &PlayerTrack, first: Frame, i: usize) -> Option
     let joint = || f.assets.script_bone(moves::BODY_PART, true);
     if s.state == TUMBLING {
         let (x, y) = (s.velocity[0] + s.knockback[0], s.velocity[1] + s.knockback[1]);
-        return Some((joint(), s.facing * x.atan2(y)));
+        return Some((joint(), s.facing * svr_render3d::trig::atan2(x, y)));
     }
     if let Some(ball) = rolling(f, track, i) {
         return Some((f.assets.script_bone(ROLLING_PART, true), ball.angle));

@@ -14,6 +14,7 @@ pub mod anim;
 pub mod big_screen;
 pub mod billboard;
 pub mod camera;
+pub mod chain;
 pub mod charged;
 pub mod colanim;
 pub mod copies;
@@ -54,6 +55,7 @@ pub mod still;
 pub mod sway;
 pub mod thrown;
 pub mod trail;
+pub mod trig;
 pub mod wardrobe;
 
 use std::fmt;

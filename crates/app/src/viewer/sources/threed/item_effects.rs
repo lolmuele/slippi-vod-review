@@ -1,7 +1,7 @@
 //! What items and projectiles show besides their models: the effects their own code starts (see
 //! `svr_render3d::effects::items`) and where their hitboxes land on a fighter.
 
-use super::super::twod::frames::{GameFrames, ItemState};
+use super::super::twod::frames::{GameFrames, ItemState, PlayerTrack};
 use super::effects::{Clock, EffectLibrary, Length, Run, Shown, Target, particles, show_model};
 use super::items::Places;
 use glam::{Mat3, Mat4, Vec3};
@@ -12,7 +12,7 @@ use svr_render3d::effects::dispatch::Thing;
 use svr_render3d::effects::hits;
 use svr_render3d::effects::items::{self, Hold, ITEMS, ItemEffect, Now, SHELL_LIFE, What, When};
 use svr_render3d::particles::place::{scale_of, started_by_model};
-use svr_render3d::particles::{Put, Space};
+use svr_render3d::particles::{Put, Rng, Space};
 use svr_render3d::script::Hitbox;
 
 /// How far back an item's effect is followed (longer than any projectile flies).
@@ -47,12 +47,16 @@ impl Track {
         self.frames.get(i.checked_sub(1)?)
     }
 
-    fn now(&self, f: Frame) -> Option<Now> {
+    fn now(&self, game: &GameFrames, f: Frame) -> Option<Now> {
         self.at(f).map(|it| Now {
             state: it.state,
             age: it.state_age,
             vel: it.vel,
             owner: it.owner,
+            owner_in: owner(game, it.owner)
+                .and_then(|t| t.at(usize::try_from(f - game.first).ok()?))
+                .filter(|s| s.present)
+                .map(|s| (s.state, s.state_age.max(0.0) as u32)),
         })
     }
 }
@@ -60,6 +64,11 @@ impl Track {
 /// Joint `joint` of `it` in the world: its model's, or its place when it has no model or no such
 /// joint.
 fn joint_of(places: &Places, frame: Frame, it: &ItemState, joint: usize) -> Mat4 {
+    if joint == items::END
+        && let Some(c) = places.chain(it, frame)
+    {
+        return Mat4::from_translation(c.end);
+    }
     let m = places.joints(it, frame).get(joint).copied();
     m.filter(|m| m.is_finite())
         .unwrap_or_else(|| places.of(it, frame))
@@ -106,7 +115,7 @@ pub fn show(lib: &EffectLibrary, places: &Places, game: &GameFrames, frame: Fram
                 if f0 == from && from > game.first {
                     continue;
                 }
-                let (before, now) = (track.now(f0 - 1), track.now(f0));
+                let (before, now) = (track.now(game, f0 - 1), track.now(game, f0));
                 if !items::starts(e.when, before.as_ref(), now.as_ref()) {
                     continue;
                 }
@@ -164,12 +173,14 @@ fn animated(lib: &EffectLibrary, places: &Places, track: &Track, frame: Frame, s
     }
 }
 
+/// The fighter at `port` (of the Ice Climbers, Popo).
+fn owner(game: &GameFrames, port: Option<u8>) -> Option<&PlayerTrack> {
+    game.players.iter().find(|t| Some(t.port) == port && !t.follower)
+}
+
 /// How far the fighter at `port` moved from the frame before `f` to `f`.
 fn moved(game: &GameFrames, port: Option<u8>, f: Frame) -> Option<Vec3> {
-    let track = game
-        .players
-        .iter()
-        .find(|t| Some(t.port) == port && !t.follower)?;
+    let track = owner(game, port)?;
     let on = |f: Frame| {
         track
             .at(usize::try_from(f - game.first).ok()?)
@@ -209,6 +220,10 @@ fn one(
     };
     let Some(m) = joint(0) else { return };
     let mut start = m.w_axis.truncate();
+    if e.spread > 0.0 {
+        let mut dice = Rng::new(seed ^ 0x5350);
+        start += Vec3::from([(); 3].map(|()| (2.0 * dice.unit() - 1.0) * e.spread));
+    }
     if e.hold == Hold::FixedAlong {
         start -= Vec3::new(it.vel[0], it.vel[1], 0.0);
         // (the laser leaves the gun where the frame began, the flash where its holder is by now)
@@ -220,12 +235,17 @@ fn one(
         (When::While(state), Some(i)) => i.state != state,
         _ => false,
     });
-    let fixed = matches!(e.hold, Hold::Fixed | Hold::FixedFacing | Hold::FixedAlong);
+    let fixed = matches!(
+        e.hold,
+        Hold::Fixed | Hold::FixedFacing | Hold::FixedAway | Hold::FixedAlong
+    );
     let stop = gone.map(|g| g - f0).filter(|_| !fixed);
     let turn = match e.hold {
         Hold::SpaceFacing | Hold::FixedFacing => Mat3::from_rotation_y(it.facing.signum() * FRAC_PI_2),
+        Hold::FixedAway => Mat3::from_rotation_y(-it.facing.signum() * FRAC_PI_2),
         Hold::FixedAlong => {
-            Mat3::from_rotation_z(it.vel[1].atan2(it.vel[0])) * Mat3::from_rotation_y(FRAC_PI_2)
+            Mat3::from_rotation_z(svr_render3d::trig::atan2(it.vel[1], it.vel[0]))
+                * Mat3::from_rotation_y(FRAC_PI_2)
         }
         _ => Mat3::IDENTITY,
     };
@@ -257,7 +277,7 @@ fn one(
             let put = match e.hold {
                 Hold::Joint => Put::Joint(m),
                 Hold::Fixed => Put::At(start),
-                Hold::FixedFacing | Hold::FixedAlong => Put::Space(own),
+                Hold::FixedFacing | Hold::FixedAway | Hold::FixedAlong => Put::Space(own),
                 Hold::Space | Hold::SpaceFacing => Put::JointSpace {
                     joint: m,
                     space: own,
@@ -272,6 +292,7 @@ fn one(
             let run = Run {
                 joint: (!fixed).then_some(&joint as &dyn Fn(i32) -> Option<Mat4>),
                 stop,
+                flip: e.hold == Hold::FixedAway && it.facing > 0.0,
                 ..Run::of(id, put)
             };
             particles(lib, &run, seed, age, &mut out.particles);
@@ -456,7 +477,7 @@ mod tests {
         let t = Track {
             frames: vec![(10, item(0, 1.0)), (11, item(0, 2.0))],
         };
-        assert!(t.at(12).is_none() && t.now(9).is_none());
+        assert!(t.at(12).is_none() && t.at(9).is_none());
         assert_eq!(t.latest(15).map(|(f, i)| (*f, i.x)), Some((11, 2.0)));
         assert!(t.latest(9).is_none());
     }

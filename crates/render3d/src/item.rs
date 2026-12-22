@@ -15,6 +15,7 @@
 use crate::LoadError;
 use crate::anim::{Srt, rest_pose};
 use crate::animjoint::JointAnimation;
+use crate::chain::{self, Animated};
 use crate::effects::hits::Hurtbox;
 use crate::fighter::FighterData;
 use crate::gamecam::SubjectBox;
@@ -444,6 +445,8 @@ pub fn source(kind: u16) -> Option<Source> {
         0x5d => art("Ss", 0),  // Samus's bomb
         0x5e => art("Ss", 1),  // charge shot
         0x5f => art("Ss", 2),  // missile
+        0x60 => art("Ss", 3),  // Grapple Beam
+        0x61 => art("Sk", 3),  // Sheik's Chain
         0x62 => art("Pe", 0),  // Peach Bomber's blast
         0x63 => art("Pe", 1),  // Peach's turnip
         0x64 => art("Kp", 0),  // Bowser's fire
@@ -454,6 +457,7 @@ pub fn source(kind: u16) -> Option<Source> {
         0x69 => art("Lg", 0),  // Luigi's fireball
         0x6a => art("Pp", 0),  // the Ice Climbers' ice
         0x6b => art("Pp", 1),  // their blizzard
+        0x71 => art("Pp", 2),  // the rope between them
         0x6c => art("Zd", 0),  // Zelda's Din's Fire
         0x6d => art("Zd", 1),  // and its explosion
         0x6f => art("Pe", 4),  // Toad's spores
@@ -524,7 +528,7 @@ pub struct ItemModel {
     pub falling_spin: f32,
     /// The spin items are made with, in degrees a frame.
     pub first_spin: f32,
-    /// Models that follow it: a boomerang's and an arrow's trail.
+    /// Models that go with it: a boomerang's and an arrow's trail, a chain's links.
     pub ghosts: Vec<ItemModel>,
 }
 
@@ -694,9 +698,70 @@ impl ItemModel {
     }
 }
 
+/// A model of an item's besides its main one: a joint tree with (maybe) an animation.
+fn another(a: &Archive, tree: JointTree, entry: StateAnimation) -> Option<ItemModel> {
+    let article = Article {
+        hurtboxes: Vec::new(),
+        tree,
+        scale: 1.0,
+        turns: false,
+        framed: Framed::Never,
+        spin: Spin::default(),
+        states: vec![entry.clone()],
+        entries: vec![entry],
+        entry_of: vec![Some(0)],
+        own: Vec::new(),
+        held_by: 0,
+        in_hand: Default::default(),
+    };
+    ItemModel::new(a, article).ok()
+}
+
+/// The animation of one of a chain's models, from the article's own attributes at `own`.
+fn chain_animation(a: &Archive, own: u32, how: Animated) -> StateAnimation {
+    let at = |o: u32| a.ptr(own + o).ok()?;
+    let mut out = StateAnimation::default();
+    match how {
+        Animated::No => {}
+        Animated::Below([joints, materials]) => {
+            let first = |o: u32| a.ptr(at(o)?).ok()?;
+            out.joints = first(joints).and_then(|j| JointAnimation::parse(a, j).ok());
+            if let Some(j) = &mut out.joints {
+                j.tree.nodes.insert(0, Vec::new());
+            }
+            if let Some(mut m) = first(materials).and_then(|m| load_mat_anim_joint(a, m).ok()) {
+                m.insert(0, Vec::new());
+                out.materials = m;
+            }
+        }
+        Animated::Materials(o) => {
+            let m = at(o).and_then(|m| load_mat_anim_joint(a, m).ok());
+            out.materials = m.unwrap_or_default();
+        }
+    }
+    out
+}
+
+/// The models of the links of chain `kind` (empty when one doesn't load).
+fn links(a: &Archive, kind: chain::Kind, at: u32) -> Vec<ItemModel> {
+    let Some(own) = a.ptr(at + 0x04).ok().flatten() else {
+        return Vec::new();
+    };
+    let one = |&(joint, how): &(u32, Animated)| {
+        let tree = load_joint(a, a.ptr(own + joint).ok()??).ok()?;
+        another(a, tree, chain_animation(a, own, how))
+    };
+    let all: Option<Vec<_>> = kind.models().iter().map(one).collect();
+    all.unwrap_or_default()
+}
+
 /// The models that follow an item of type `kind` whose article is at `at`: two of a boomerang's,
-/// two of an arrow's, each a joint tree in its own attributes and maybe its animation.
+/// two of an arrow's, each a joint tree in its own attributes and maybe its animation; the links
+/// of a chain.
 fn ghosts(a: &Archive, kind: u16, at: u32) -> Vec<ItemModel> {
+    if let Some(k) = chain::of(kind) {
+        return links(a, k, at);
+    }
     let places: [(u32, Option<u32>); 2] = match original(kind) {
         0x3c | 0x3d => [(0x44, Some(0x4c)), (0x48, Some(0x58))],
         0x40 | 0x41 => [(0x24, None), (0x28, None)],
@@ -713,21 +778,7 @@ fn ghosts(a: &Archive, kind: u16, at: u32) -> Vec<ItemModel> {
                 .unwrap_or_default(),
             script: Script::default(),
         };
-        let article = Article {
-            hurtboxes: Vec::new(),
-            tree,
-            scale: 1.0,
-            turns: false,
-            framed: Framed::Never,
-            spin: Spin::default(),
-            states: vec![entry.clone()],
-            entries: vec![entry],
-            entry_of: vec![Some(0)],
-            own: Vec::new(),
-            held_by: 0,
-            in_hand: Default::default(),
-        };
-        ItemModel::new(a, article).ok()
+        another(a, tree, entry)
     };
     places.into_iter().filter_map(one).collect()
 }
@@ -738,6 +789,8 @@ pub struct ItemLibrary {
     pub models: HashMap<u16, ItemModel>,
     /// The box the camera keeps around an item it frames.
     pub frame_box: SubjectBox,
+    /// The ground of the stage, for chains to lie on and catch.
+    pub ground: chain::Ground,
 }
 
 /// Why an item type isn't drawn.
@@ -900,6 +953,14 @@ impl ItemLibrary {
             let model = article.and_then(|at| match Article::parse(&file.archive, at) {
                 Ok(Some(mut art)) => {
                     entries.arrange(kind, &mut art);
+                    if let Some(k) = chain::of(kind)
+                        && let Ok(Some(own)) = file.archive.ptr(at + 0x04)
+                    {
+                        // (its states have none; the code gives it one)
+                        art.entries = vec![chain_animation(&file.archive, own, k.in_hand())];
+                        art.entry_of = vec![Some(0); art.entry_of.len().max(9)];
+                        art.states = vec![art.entries[0].clone(); art.entry_of.len()];
+                    }
                     let shells = crate::look::is_prop(kind)
                         .then(|| outline_joints(&file.archive, at))
                         .flatten()

@@ -6,6 +6,7 @@
 //! logged once, never an error: the rest of the view still draws.
 
 use super::super::twod::frames::{GameFrames, ItemState};
+use super::chains;
 use super::colors::Colors;
 use super::effects::Joints;
 use super::fighters::Fighter;
@@ -15,6 +16,7 @@ use std::collections::{BTreeSet, HashMap};
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 use svr_core::Frame;
+use svr_render3d::chain;
 use svr_render3d::held;
 use svr_render3d::iso::GameFiles;
 use svr_render3d::item::{ItemLibrary, ItemModel};
@@ -75,7 +77,7 @@ fn seen(it: &ItemState) -> Seen {
 }
 
 /// `it` as it was on `frame`, if it was there.
-fn then<'g>(game: &'g GameFrames, it: &ItemState, frame: Frame) -> Option<&'g ItemState> {
+pub(super) fn then<'g>(game: &'g GameFrames, it: &ItemState, frame: Frame) -> Option<&'g ItemState> {
     let there = |i: &&ItemState| i.spawn_id == it.spawn_id && i.kind == it.kind;
     (game.first..=game.last)
         .contains(&frame)
@@ -101,22 +103,25 @@ pub(super) struct Places<'a> {
     game: &'a GameFrames,
     /// By the port that can own items.
     holders: Vec<(u8, Joints<'a>)>,
+    /// The Ice Climbers' Nanas, by port.
+    followers: Vec<(u8, Joints<'a>)>,
     models: Vec<(usize, u8)>,
 }
 
 impl<'a> Places<'a> {
     pub fn new(lib: &'a ItemLibrary, fighters: &'a [Fighter], game: &'a GameFrames) -> Places<'a> {
-        let holders = fighters
-            .iter()
-            .filter_map(|f| {
+        let those = |follower: bool| {
+            let of = |f: &'a Fighter| {
                 let track = game.players.get(f.track)?;
-                (!track.follower).then(|| (track.port, Joints::new(f, track, game.first)))
-            })
-            .collect();
+                (track.follower == follower).then(|| (track.port, Joints::new(f, track, game.first)))
+            };
+            fighters.iter().filter_map(of).collect()
+        };
         Places {
             lib,
             game,
-            holders,
+            holders: those(false),
+            followers: those(true),
             models: fighters.iter().map(|f| (f.track, f.character)).collect(),
         }
     }
@@ -251,12 +256,16 @@ impl<'a> Places<'a> {
         }
     }
 
+    /// The frame `it`, there on `frame`, appeared on.
+    fn born(&self, it: &ItemState, frame: Frame) -> Frame {
+        let there = |n: &i32| then(self.game, it, frame - n).is_some();
+        frame - (1..MAX_LIFE).take_while(there).last().unwrap_or(0)
+    }
+
     /// What the look of `it` on `frame` takes from around it.
     fn around(&self, it: &ItemState, frame: Frame) -> Around {
         let game = self.game;
-        let there = |back: i32| then(game, it, frame - back).is_some();
-        // the frame it appeared on
-        let born = || frame - (1..MAX_LIFE).take_while(|n| there(*n)).last().unwrap_or(0);
+        let born = || self.born(it, frame);
         let owner = self.holders.iter().find(|(port, _)| Some(*port) == it.owner);
         let cues = owner.map(|(_, j)| &j.fighter.cues);
         let index = |f: Frame| usize::try_from(f - game.first).unwrap_or(0);
@@ -368,6 +377,16 @@ impl<'a> Places<'a> {
         out
     }
 
+    /// The links of `it` on `frame`, if it is a chain in a hand.
+    pub fn chain(&self, it: &ItemState, frame: Frame) -> Option<chains::Shown> {
+        chain::of(it.kind)?;
+        let mine = |l: &'_ &(u8, Joints)| Some(l.0) == it.owner && l.1.is_shown(&self.models, frame);
+        let (_, holder) = self.holders.iter().find(mine)?;
+        let other = self.followers.iter().find(mine).map(|(_, j)| j);
+        let model = self.lib.models.get(&it.kind)?;
+        chains::of(model, &self.lib.ground, self.game, it, frame, holder, other)
+    }
+
     /// The models that follow `it` on `frame`, with where each is: two of a flying boomerang's,
     /// where it was one and three frames before, and two of an arrow's, one and two before.
     fn ghosts(&self, it: &ItemState, frame: Frame) -> Vec<(u8, Look, Mat4)> {
@@ -431,7 +450,7 @@ pub(super) fn held_for(game: &GameFrames, it: &ItemState, born: Frame, kind: u16
 }
 
 /// Longer than this items aren't followed back.
-const MAX_LIFE: i32 = 1200;
+pub(super) const MAX_LIFE: i32 = 1200;
 
 /// What draws a posed item: its type, and 0 for its own model, else which of those that follow
 /// it (from 1).
@@ -466,12 +485,18 @@ pub fn pose(
             let [x, y] = colors.get(k).map_or([0.0; 2], |c| c.shake);
             at = Mat4::from_translation(Vec3::new(x, y, 0.0)) * at;
         }
-        for (k, look, at) in places.ghosts(it, frame) {
+        let chain = places.chain(it, frame);
+        let share = chain.as_ref().map(|c| c.share);
+        let links = chain.map(|c| c.links).unwrap_or_default();
+        for (k, look, at) in places.ghosts(it, frame).into_iter().chain(links) {
             if let Some(g) = m.ghosts.get(usize::from(k)) {
                 out.push(((it.kind, k + 1), g.pose(0, &look, at).meshes));
             }
         }
-        let look = places.look(it, frame);
+        let mut look = places.look(it, frame);
+        if let Some(share) = share {
+            look::unwind(&mut look, it.kind, share, (frame - places.born(it, frame)) as f32);
+        }
         // (an afterimage that stands still is hidden, all but its copy: `it_8029D798`)
         if !(AFTERIMAGES.contains(&it.kind) && it.state == 2) {
             out.push(((it.kind, 0), m.pose(it.state, &look, at).meshes));

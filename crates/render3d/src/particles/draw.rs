@@ -94,7 +94,7 @@ fn sprite(p: &Particle, bank: &ParticleBank, right: Vec3, up: Vec3, view_proj: M
         let b = view_proj.project_point3(prev);
         let d = a - b;
         if d.x.is_finite() && d.y.is_finite() && (d.x != 0.0 || d.y != 0.0) {
-            rotation = d.x.atan2(d.y);
+            rotation = crate::trig::atan2(d.x, d.y);
             if p.has(kind::DIR_VEC) {
                 rotation += p.rotate;
             }

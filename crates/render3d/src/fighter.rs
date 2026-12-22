@@ -295,6 +295,18 @@ impl FighterData {
         Some(crate::anim::rest_pose(&tree))
     }
 
+    /// The poses Sheik holds her chain out in, on the ground and in the air (the fifth and sixth
+    /// of `ftData` +0x48).
+    fn chain_poses(&self) -> Option<[Vec<Srt>; 2]> {
+        let a = &self.archive;
+        let list = a.ptr(self.root.checked_add(0x48)?).ok()??;
+        let one = |i: u32| {
+            let tree = load_joint(a, a.ptr(list.checked_add(4 * i)?).ok()??).ok()?;
+            Some(crate::anim::rest_pose(&tree))
+        };
+        Some([one(4)?, one(5)?])
+    }
+
     /// The joint the shield sits on (`SBM_PlayerModelLookupTables` +0x11, HSDLib's `ShieldBone`);
     /// `None` when the file has no tables. It is a part number: the joint's index in the model's
     /// preorder list once the parts the model leaves out are taken out
@@ -506,6 +518,8 @@ pub struct FighterAssets {
     pub blends: Vec<u8>,
     /// The joints of the shield pose (`ftData` +0x20).
     pub shield_pose: Option<Vec<Srt>>,
+    /// Sheik's poses with her chain held out, on the ground and in the air.
+    pub chain_poses: Option<[Vec<Srt>; 2]>,
     /// The frames the shield takes to go up.
     pub shield_raise: f32,
     /// How the common data says bodies are posed.
@@ -733,6 +747,9 @@ impl FighterAssets {
         );
         // (another count of joints than the model's: not this fighter's pose)
         let shield_pose = shield_pose.filter(|p| p.len() == model.tree.joints.len());
+        let chain_poses = (code == "Sk").then(|| data.chain_poses()).flatten();
+        let whole = |p: &[Vec<Srt>; 2]| p.iter().all(|p| p.len() == model.tree.joints.len());
+        let chain_poses = chain_poses.filter(whole);
         blends.truncate(tables.iter().map(|t| t.entries.len()).max().unwrap_or(0));
         let posing = files
             .read(crate::thrown::COMMON_FILE)
@@ -764,6 +781,7 @@ impl FighterAssets {
             hurtboxes,
             blends,
             shield_pose,
+            chain_poses,
             shield_raise: 0.0,
             posing,
             wardrobe,

@@ -7,9 +7,9 @@
 //! have 6. The joints move on every animated frame, so a pose depends on the frames before it:
 //! [`FighterAssets::puppet`] is given every frame's action and goes back as far as it matters.
 //!
-//! Two actions are posed by code instead: shielding goes from the old pose to the shield pose
+//! Some actions are posed by code instead: shielding goes from the old pose to the shield pose
 //! (`ftData` +0x20), tilted toward the stick by the frames of the Guard animation, one per degree
-//! (`ftCo_80091E78`); falling leans toward `FallF`/`FallB` by the drift (`ftCo_Fall_Anim_Inner`).
+//! (`ftCo_80091E78`), as is Sheik's arm holding her chain out; falling leans toward `FallF`/`FallB` by the drift (`ftCo_Fall_Anim_Inner`).
 //!
 //! Own code after the public decompilation's description of these functions.
 
@@ -167,7 +167,10 @@ struct Tilt {
 
 impl Tilt {
     fn follow(&mut self, stick: [f32; 2], rate: f32) {
-        let to = stick[1].atan2(stick[0]).to_degrees().rem_euclid(360.0).min(359.0);
+        let to = crate::trig::atan2(stick[1], stick[0])
+            .to_degrees()
+            .rem_euclid(360.0)
+            .min(359.0);
         let mut by = to - self.angle;
         if by > 180.0 {
             by -= 360.0;
@@ -184,6 +187,12 @@ impl Tilt {
     }
 }
 
+/// Sheik holding her chain out, on the ground and in the air, and the action-table entries of the
+/// animations that point her arm all the way round (`ftSk_SpecialS_80110610`).
+const CHAIN_OUT: [(u16, u16); 2] = [(350, 305), (353, 308)];
+/// Their frame for each degree, and where they begin.
+const CHAIN_FRAMES: (f32, f32) = (0.0556, 4.0);
+
 fn guards(state: u16) -> bool {
     matches!(state, GUARD_ON | GUARD | GUARD_REFLECT)
 }
@@ -193,6 +202,7 @@ fn guards(state: u16) -> bool {
 fn own_frames(code: &str, state: u16) -> Option<f32> {
     match (code, state) {
         ("Pe", 369) | (_, 144) => Some(10.0),
+        ("Sk", 350 | 353) => Some(0.0),
         _ => None,
     }
 }
@@ -493,6 +503,9 @@ impl FighterAssets {
         at: &dyn Fn(usize) -> Option<Moment<'a>>,
     ) -> Puppet {
         let age = m.age + if more { self.rate(i, at) } else { 0.0 };
+        if let Some(p) = self.pointing(i, m, more, at) {
+            return p;
+        }
         let body = self.target(m, age);
         if !LEANING.contains(&m.state) {
             return body;
@@ -538,6 +551,56 @@ impl FighterAssets {
             animation,
             ..self.moved(body, lean, t)
         }
+    }
+
+    /// Sheik's pose on frame `i` (`more`: one step later) as she holds her chain out, her arm
+    /// following the stick.
+    fn pointing<'a>(
+        &'a self,
+        i: usize,
+        m: &Moment<'a>,
+        more: bool,
+        at: &dyn Fn(usize) -> Option<Moment<'a>>,
+    ) -> Option<Puppet> {
+        let which = CHAIN_OUT.iter().position(|(s, _)| *s == m.state)?;
+        let straight = self.chain_poses.as_ref()?.get(which)?;
+        let mut start = i;
+        while i - start < SMOOTHED && !self.starts(start, at) {
+            start -= 1;
+        }
+        if start == i
+            && !more
+            && let Some(before) = i.checked_sub(1).and_then(at)
+        {
+            // the pose she threw it with holds for the first frame
+            return Some(self.target(&before, before.age));
+        }
+        let mut tilt = Tilt {
+            angle: 4.0,
+            much: 0.0,
+        };
+        for j in start..=i {
+            // (worked out before the frame's input is read)
+            let read = j.checked_sub(1).and_then(at).unwrap_or(*m);
+            if !at(j).is_some_and(|m| m.frozen) {
+                tilt.follow(read.stick, self.posing.tilt_rate);
+            }
+        }
+        if more {
+            tilt.follow(m.stick, self.posing.tilt_rate);
+        }
+        let straight = Puppet {
+            joints: straight.clone(),
+            animation: None,
+            matched: true,
+            hangs: false,
+        };
+        let frame = CHAIN_FRAMES.0 * tilt.angle + CHAIN_FRAMES.1;
+        let round = self.animated(m.state, frame, m.airborne, Some(Some(CHAIN_OUT[which].1)));
+        Some(Puppet {
+            animation: round.animation.clone(),
+            ..self.moved(straight, round, tilt.much.clamp(0.0, 1.0))
+        })
     }
 
     /// The first frame of the shield up on frame `i`.

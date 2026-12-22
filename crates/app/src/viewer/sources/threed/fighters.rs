@@ -75,6 +75,8 @@ pub struct Fighter {
     pub cues: super::wear::Cues,
     /// Its hair, cape or tail as last shown.
     pub hangs: hang::Last,
+    /// The chain it holds, as last worked out.
+    pub chain: super::chains::Last,
     /// The platform it comes back on (one for all of them).
     pub platform: Option<Arc<Platform>>,
 }
@@ -112,6 +114,7 @@ pub fn load(files: &mut GameFiles, cast: &Cast) -> Result<Vec<Fighter>, String> 
             worn: Vec::new(),
             cues: Default::default(),
             hangs: hang::Last::default(),
+            chain: Default::default(),
             platform: platform.clone(),
         });
     }

@@ -580,6 +580,24 @@ pub fn parting_events<'s>(
     out
 }
 
+/// The landing a fighter went through within one frame, when it touched the ground in state
+/// `before` and was grabbed or hit there before the frame was over, so that the replay shows it
+/// in state `now` instead: its action, whose script had its start.
+pub fn landed_between(before: u16, was_airborne: bool, now: u16, airborne: bool) -> Option<u16> {
+    // damage on the ground, being grabbed low
+    let taken = matches!(now, 75..=83 | 226..=232);
+    if !was_airborne || airborne || !taken {
+        return None;
+    }
+    match before {
+        // jumping and falling, aerial attacks
+        25..=34 | 65..=69 => Some(42),
+        // falling helplessly
+        35..=37 => Some(43),
+        _ => None,
+    }
+}
+
 /// The frames in `from..=to` on which the game takes away every effect the fighter has: its
 /// models, and what is attached to its joints. Once an effect that ends with its action was
 /// started (`marked(n)`: on frame `n`, by the action it is in then; `parting(n)`: by the one it
@@ -825,6 +843,16 @@ mod tests {
             Some(20)
         );
         assert_eq!(state_left("Fx", at, |_, _, _| true, 20, 30), None);
+    }
+
+    #[test]
+    fn a_landing_cut_short_is_known_by_what_came_before_and_after() {
+        assert_eq!(landed_between(26, true, 226, false), Some(42));
+        assert_eq!(landed_between(35, true, 76, false), Some(43));
+        assert_eq!(landed_between(26, true, 42, false), None);
+        assert_eq!(landed_between(26, true, 223, true), None);
+        assert_eq!(landed_between(14, false, 226, false), None);
+        assert_eq!(landed_between(88, true, 76, false), None);
     }
 
     #[test]

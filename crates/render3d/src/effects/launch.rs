@@ -149,7 +149,7 @@ pub fn puffs(
                 // turned so that its up points along the knockback (the game's
                 // `atan2(-kb.x, kb.y)`), the knockback as it was going into the frame
                 if n >= from {
-                    out.push((n, (-kb.x).atan2(kb.y)));
+                    out.push((n, crate::trig::atan2(-kb.x, kb.y)));
                 }
                 count = times.countdown(kb.length());
             }

@@ -21,6 +21,8 @@ pub struct Now {
     pub age: u32,
     pub vel: [f32; 2],
     pub owner: Option<u8>,
+    /// What its owner is doing: the action, and for how many frames.
+    pub owner_in: Option<(u16, u32)>,
 }
 
 /// When an item's effect starts.
@@ -45,7 +47,12 @@ pub enum When {
     /// It has been in its state for so many frames (its script sets the value its code waits
     /// for).
     Age(u32),
+    /// Its owner has been in this action for one of these numbers of frames.
+    Owner(u16, &'static [u32]),
 }
+
+/// The "joint" of a chain's far end ([`ItemEffect::joint`]).
+pub const END: usize = usize::MAX;
 
 /// Whether an effect that starts `when` starts on a frame: the item was `before` a frame ago and
 /// is `now` (`None`: it isn't there).
@@ -66,6 +73,9 @@ pub fn starts(when: When, before: Option<&Now>, now: Option<&Now>) -> bool {
             b.owner == n.owner && ((b.vel[1] < 0.0 && n.vel[1] > 0.0) || b.vel[0] * n.vel[0] < 0.0)
         }),
         When::Launched => before.is_some_and(|b| b.vel == [0.0; 2] && n.vel != [0.0; 2]),
+        When::Owner(action, ages) => n.owner_in.is_some_and(|(a, age)| {
+            a == action && ages.contains(&age) && before.is_none_or(|b| b.owner_in != n.owner_in)
+        }),
         When::Age(t) => n.age == t && (t == 0 || before.is_some_and(|b| b.age < t)),
     }
 }
@@ -85,6 +95,8 @@ pub enum Hold {
     Fixed,
     /// Where it started, turned a quarter about the vertical the way the item faces.
     FixedFacing,
+    /// As [`Hold::FixedFacing`], the other way.
+    FixedAway,
     /// Where the item was before it moved on the frame it was made, as far on as its owner moved
     /// then, turned to point the way it flies.
     FixedAlong,
@@ -114,6 +126,8 @@ pub struct ItemEffect {
     pub offset: [f32; 3],
     /// Of several items made at once, only the first starts it.
     pub first: bool,
+    /// How far from there it is at most, to each side, by chance.
+    pub spread: f32,
 }
 
 const fn it(kinds: &'static [u16], when: When, what: What, hold: Hold) -> ItemEffect {
@@ -125,12 +139,17 @@ const fn it(kinds: &'static [u16], when: When, what: What, hold: Hold) -> ItemEf
         joint: 0,
         offset: [0.0; 3],
         first: false,
+        spread: 0.0,
     }
 }
 
 impl ItemEffect {
     const fn first(mut self) -> ItemEffect {
         self.first = true;
+        self
+    }
+    const fn spread(mut self, spread: f32) -> ItemEffect {
+        self.spread = spread;
         self
     }
     const fn joint(mut self, joint: usize) -> ItemEffect {
@@ -244,6 +263,21 @@ pub const ITEMS: &[ItemEffect] = &[
         Hold::Fixed,
     )
     .joint(2),
+    // stars along the Grapple Beam as it is out (standing, dashing)
+    it(
+        &[0x60],
+        When::Owner(212, &[20, 23, 26, 29, 32, 35]),
+        g(0xB),
+        Hold::Fixed,
+    )
+    .joint(END)
+    .spread(2.0),
+    it(&[0x60], When::Owner(214, &[20, 23, 26, 29]), g(0xB), Hold::Fixed)
+        .joint(END)
+        .spread(2.0),
+    // it, or a hookshot, catching a wall
+    it(&[0x3E, 0x3F, 0x60], When::Enter(&[6]), g(0x5D), Hold::Fixed).joint(END),
+    it(&[0x3E, 0x3F, 0x60], When::Enter(&[6]), g(0x14B), Hold::FixedAway).joint(END),
     // the blasters' flash where a laser leaves them
     it(&[0x36, 0x37], When::Made, m(0xBBD), Hold::FixedAlong),
     it(&[0x88, 0x89], When::Made, m(0x80E8), Hold::FixedAlong),
@@ -339,6 +373,7 @@ mod tests {
             age,
             vel,
             owner: Some(0),
+            owner_in: None,
         }
     }
 
@@ -361,6 +396,15 @@ mod tests {
             Some(&now(0, 7, [0.0; 2])),
             Some(&now(0, 8, [0.0; 2]))
         ));
+        let grab = |age| Now {
+            owner_in: Some((212, age)),
+            ..still
+        };
+        let when = When::Owner(212, &[20, 23]);
+        assert!(starts(when, Some(&grab(19)), Some(&grab(20))));
+        // (standing still in hitlag is not once more)
+        assert!(!starts(when, Some(&grab(20)), Some(&grab(20))));
+        assert!(!starts(when, Some(&grab(20)), Some(&grab(21))));
     }
 
     #[test]

@@ -199,14 +199,14 @@ impl Generator {
                 g.sphere1.x = v.length();
                 let xz = (v.x * v.x + v.z * v.z).sqrt();
                 g.sphere1.y = if xz >= f32::MIN_POSITIVE {
-                    v.y.atan2(xz)
+                    crate::trig::atan2(v.y, xz)
                 } else if v.y < 0.0 {
                     -FRAC_PI_2
                 } else {
                     FRAC_PI_2
                 };
                 g.sphere2[0] = if v.x.abs() >= f32::MIN_POSITIVE {
-                    v.z.atan2(v.x)
+                    crate::trig::atan2(v.z, v.x)
                 } else if v.z < 0.0 {
                     -FRAC_PI_2
                 } else {
@@ -232,10 +232,10 @@ impl Generator {
             return Mat3::IDENTITY;
         }
         let vn = self.velocity / vel_mag;
-        let a = vn.y.atan2(vn.z);
+        let a = crate::trig::atan2(vn.y, vn.z);
         let (s1, c1) = a.sin_cos();
         let f = vn.y * s1 + vn.z * c1;
-        let b = vn.x.atan2(f);
+        let b = crate::trig::atan2(vn.x, f);
         let (s2, c2) = b.sin_cos();
         // HSDLib's rows (it multiplies row vectors) are our columns
         Mat3::from_cols(
@@ -640,7 +640,7 @@ impl<'a> System<'a> {
                         }
                         shape::CONE => {
                             let tilt = if radius.abs() > 0.0 {
-                                FRAC_PI_2 - g.cone.z.atan2(radius)
+                                FRAC_PI_2 - crate::trig::atan2(g.cone.z, radius)
                             } else if g.cone.z < 0.0 {
                                 PI
                             } else {
@@ -686,8 +686,8 @@ impl<'a> System<'a> {
                     tornado = vel_mag;
                     // its particles' gravity and friction hold the funnel's two tilts
                     let z = matrix.z_axis;
-                    gravity = z.y.atan2(z.z);
-                    friction = z.x.atan2(z.z * gravity.cos() + z.y * gravity.sin());
+                    gravity = crate::trig::atan2(z.y, z.z);
+                    friction = crate::trig::atan2(z.x, z.z * gravity.cos() + z.y * gravity.sin());
                     Some((Vec3::ZERO, Vec3::new(a, y, 0.0), g.kind | kind::TORNADO))
                 }
                 shape::RECT => {

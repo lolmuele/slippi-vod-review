@@ -122,6 +122,22 @@ impl Look {
     }
 }
 
+/// How the part of a chain in the hand looks with `share` of its links out, `age` frames after it
+/// was made: the hookshot's coil turns and shrinks (`itLinkhookshot_UnkMotion8_Anim`), the Grapple
+/// Beam's glow goes on through every state.
+pub fn unwind(look: &mut Look, kind: u16, share: f32, age: f32) {
+    match original(kind) {
+        0x3e | 0x3f => {
+            let size = 0.65 * (1.0 - share) + 0.35;
+            look.changes
+                .push((2, Change::TurnTo(2, std::f32::consts::TAU * share)));
+            look.changes.extend([0, 1].map(|a| (2, Change::Size(a, size))));
+        }
+        0x60 => look.clock = age,
+        _ => {}
+    }
+}
+
 /// Numbers of the items' code in the user's executable.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Tables {
@@ -576,7 +592,8 @@ pub fn look(m: &ItemModel, kind: u16, back: &dyn Fn(u32) -> Option<Seen>, around
             }
             if let Some([x, y]) = around.toward {
                 let f = if now.facing < 0.0 { -1.0 } else { 1.0 };
-                l.changes.push((0, Change::TurnTo(0, -f * (y * f).atan2(x * f))));
+                l.changes
+                    .push((0, Change::TurnTo(0, -f * crate::trig::atan2(y * f, x * f))));
             }
         }
         // blasters: away, kicking after a shot, their grip folding out and in
@@ -636,7 +653,8 @@ pub fn look(m: &ItemModel, kind: u16, back: &dyn Fn(u32) -> Option<Seen>, around
                 };
                 if let Some(ball) = m.joints(now.state, &start, Mat4::IDENTITY).get(JOLT) {
                     let plain = ball.w_axis.y.atan2(ball.w_axis.x);
-                    l.changes.push((0, Change::Turn(2, y.atan2(x) - plain)));
+                    l.changes
+                        .push((0, Change::Turn(2, crate::trig::atan2(y, x) - plain)));
                 }
             }
         }
@@ -725,7 +743,7 @@ fn tilt(kind: u16, back: &dyn Fn(u32) -> Option<Seen>) -> f32 {
         return 0.0;
     }
     let f = s.facing.signum();
-    let a = (s.vel[1] * f).atan2(s.vel[0] * f);
+    let a = crate::trig::atan2(s.vel[1] * f, s.vel[0] * f);
     // (an arrow is let go tipped the same way whichever way it faces, `itLinkArrow_802A850C`;
     // its flight puts that right the frame after)
     let state = |n: u32| back(n).map(|s| s.state);

@@ -8,6 +8,7 @@
 //! Each character is posed from its position, facing, action state and state age; see
 //! `svr_render3d::actions` for how action states find their animations.
 
+mod chains;
 mod cleanup;
 mod colors;
 mod copying;
@@ -240,6 +241,7 @@ impl ThreeDSource {
             .spawn(move || {
                 let scene = load(&path, stage, &cast).map(|mut s| {
                     s.items = items::load(&path, &kinds);
+                    s.items.ground = svr_render3d::chain::Ground::of(&s.stage.file);
                     wear::fit(&mut s.fighters, &s.items, &frames);
                     copying::fit(&mut s.fighters, &frames.players, &stars);
                     s.winds = hang::Winds::new(&s.fighters, &frames.players, air, &s.stage.file);

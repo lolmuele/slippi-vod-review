@@ -51,6 +51,9 @@ const R_HAND: u8 = 39;
 const R_THIRD: u8 = 44;
 pub(crate) const R_THUMB: u8 = 49;
 const R_HAND_B: u8 = 50;
+const THROW: u8 = 51;
+/// The joint the Ice Climbers' rope hangs on, Popo's and Nana's.
+pub const ROPE: u8 = 29;
 
 /// How the item of type `kind` is held in state `state`; `None` when it isn't in a hand then.
 pub fn held(kind: u16, state: u8) -> Option<Held> {
@@ -77,6 +80,12 @@ pub fn held(kind: u16, state: u8) -> Option<Held> {
         0x4a | 0x4b => Common(R_THUMB),
         // Sheik's needles
         0x50 => Part(23),
+        // the chains
+        0x3e | 0x3f => Common(R_THUMB),
+        0x60 => Part(THROW),
+        0x61 => Part(26),
+        0x66 => Part(42),
+        0x71 => Part(ROPE),
         // the capes
         0x53 | 0x54 => Common(R_THUMB),
         // Yoshi's egg
