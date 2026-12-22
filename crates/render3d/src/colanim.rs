@@ -141,6 +141,17 @@ pub fn reset_carried(code: &str, now: u16) -> bool {
     }
 }
 
+/// Whether fighter `code` goes from `before` to `now` as Mewtwo's charge gets full: in the
+/// animation phase, though the action carries on.
+pub fn full_charge(code: &str, before: u16, now: u16) -> bool {
+    let first = match code {
+        "Mt" => [342, 347],
+        "Kb" => [501, 506],
+        _ => return false,
+    };
+    first.contains(&before) && now == before + 1
+}
+
 /// Whether what the body's state set (invincible, intangible) is kept as well
 /// (`Ft_MF_KeepColAnimHitStatus`): through a shield break.
 pub fn body_kept_from(before: u16, now: u16) -> bool {
@@ -607,6 +618,9 @@ pub struct Fighter {
     /// The first slot (hits, body states, invincibility) and the second (the rest: moves,
     /// helpless fall, ...).
     pub slots: [Overlay; 2],
+    /// The one that plays in the second slot whenever another doesn't: a full charge's
+    /// ([`crate::charged`]).
+    pub full: Option<u8>,
 }
 
 /// What the game restarts when the first slot's animation ends (`ftcolanimlist.c`'s reset).
@@ -630,7 +644,7 @@ impl Fighter {
     /// End colour animation `id`'s slot (`ftCo_800C0200`).
     pub fn end(&mut self, t: &Table, id: u8, lasting: Lasting) {
         if t.entry(id).slot != 0 {
-            self.slots[1].reset();
+            self.reset_second(t);
         } else {
             self.reset_first(t, lasting);
         }
@@ -638,8 +652,15 @@ impl Fighter {
 
     /// The fighter changed action state (`Fighter_ChangeMotionState` without the flag that keeps
     /// it): the second slot stops.
-    pub fn state_changed(&mut self) {
+    pub fn state_changed(&mut self, t: &Table) {
+        self.reset_second(t);
+    }
+
+    fn reset_second(&mut self, t: &Table) {
         self.slots[1].reset();
+        if let Some(id) = self.full {
+            self.start(t, id, 0);
+        }
     }
 
     fn reset_first(&mut self, t: &Table, lasting: Lasting) {
@@ -663,7 +684,7 @@ impl Fighter {
             if !self.slots[1].step(t, spawn, out) {
                 break;
             }
-            self.slots[1].reset();
+            self.reset_second(t);
         }
     }
 
@@ -799,6 +820,14 @@ mod tests {
     }
 
     #[test]
+    fn a_shadow_ball_gets_full_in_the_animation_phase() {
+        assert!(full_charge("Mt", 342, 343) && full_charge("Mt", 347, 348) && full_charge("Kb", 501, 502));
+        assert!(!full_charge("Mt", 343, 344) && !full_charge("Fx", 342, 343));
+        // its glow starts there, what charging coloured is gone
+        assert!(reset_carried("Mt", 343) && !reset_carried("Mt", 342));
+    }
+
+    #[test]
     fn colours_are_set_faded_and_waited_on() {
         // white at alpha 200, fade to alpha 0 over 4 frames, wait 4, end
         let t = table(&[
@@ -878,12 +907,15 @@ mod tests {
         f.step(&t, Lasting::default(), &mut out);
         assert_eq!(f.slots[1].id, id::NONE, "two frames, then it ends");
         assert!(f.start(&t, 3, 0));
-        f.state_changed();
+        f.state_changed(&t);
         assert_eq!(
             f.slots[1].id,
             id::NONE,
             "a new action state ends the second slot's"
         );
+        f.full = Some(3);
+        f.state_changed(&t);
+        assert_eq!(f.slots[1].id, 3, "a full charge's comes back");
     }
 
     #[test]

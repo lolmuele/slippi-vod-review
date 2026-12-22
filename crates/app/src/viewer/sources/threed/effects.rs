@@ -247,6 +247,7 @@ pub(super) fn state_at(
         looped: before.is_some_and(|b| {
             b.state == s.state && s.state_age < b.state_age && assets.looped(b.state, b.state_age)
         }),
+        wraps: assets.wraps(s.state, s.state_age),
     })
 }
 

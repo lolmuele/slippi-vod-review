@@ -14,6 +14,7 @@ pub mod anim;
 pub mod big_screen;
 pub mod billboard;
 pub mod camera;
+pub mod charged;
 pub mod colanim;
 pub mod copies;
 pub mod costume;

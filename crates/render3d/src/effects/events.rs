@@ -253,6 +253,8 @@ pub struct StateFrame {
     pub age: f32,
     /// Whether the action's animation started over since the frame before (its age with it).
     pub looped: bool,
+    /// Whether it starts over with its next step.
+    pub wraps: bool,
 }
 
 /// How an action starts.
@@ -457,6 +459,16 @@ impl Ran {
     fn next(&self) -> f32 {
         self.is + self.was.map_or(1.0, |w| self.is - w)
     }
+
+    /// What its script `sc` does in one more step, the last before another action takes over.
+    /// Where the animation starts over with that step, and the script with it, that is a new
+    /// round's beginning.
+    fn last_step(&self, sc: &Script) -> Vec<Event> {
+        if self.now.wraps && sc.restarts {
+            return sc.between(None, 0.0);
+        }
+        sc.paced(self.pace).between(Some(self.is), self.next())
+    }
 }
 
 /// The script's times on frames `from..=to` (see [`ScriptClock::step`]).
@@ -530,10 +542,7 @@ pub fn script_events<'s>(
             // (the last action's script went a step further before it was carried on)
             Some(Begins::Carried) => {
                 let last = i.checked_sub(1).and_then(|i| all.get(i));
-                last.and_then(|l| {
-                    let sc = script(l.now.state)?.paced(l.pace);
-                    Some(sc.between(Some(l.is), l.next()))
-                })
+                last.and_then(|l| Some(l.last_step(script(l.now.state)?)))
             }
             Some(Begins::Partway) => script(r.now.state).map(|s| s.skipped(r.is)),
             _ => script(r.now.state).map(|s| s.paced(r.pace).between(r.was, r.is)),
@@ -565,8 +574,7 @@ pub fn parting_events<'s>(
             continue;
         }
         if let Some(sc) = script(last.now.state) {
-            let events = sc.paced(last.pace).between(Some(last.is), last.next());
-            out.extend(events.into_iter().map(|e| (r.frame, e)));
+            out.extend(last.last_step(sc).into_iter().map(|e| (r.frame, e)));
         }
     }
     out
@@ -778,21 +786,25 @@ mod tests {
                 state: 20,
                 age: (f - 9) as f32,
                 looped: false,
+                wraps: false,
             }),
             12..=13 => Some(StateFrame {
                 state: 20,
                 age: 2.0,
                 looped: false,
+                wraps: false,
             }),
             14..=19 => Some(StateFrame {
                 state: 20,
                 age: (f - 11) as f32,
                 looped: false,
+                wraps: false,
             }),
             20..=30 => Some(StateFrame {
                 state: 14,
                 age: (f - 20) as f32,
                 looped: false,
+                wraps: false,
             }),
             _ => None,
         };
@@ -824,6 +836,7 @@ mod tests {
                 state: if f < 6 { 344 } else { 343 },
                 age: f as f32,
                 looped: false,
+                wraps: false,
             })
         };
         let sc = Script {
@@ -864,6 +877,7 @@ mod tests {
                 state: if f < 5 { 354 } else { 357 },
                 age: if f < 5 { f as f32 } else { (f + 15) as f32 },
                 looped: false,
+                wraps: false,
             })
         };
         let s = |st: u16| (st == 357).then_some(&sc);
@@ -884,6 +898,7 @@ mod tests {
                 state: 20,
                 age: (f % 10) as f32,
                 looped: f > 0 && f % 10 == 0,
+                wraps: f % 10 == 9,
             })
         };
         let mut sc = Script {
@@ -902,6 +917,21 @@ mod tests {
             of(&sc, 5),
             vec![(10, gfx(1)), (20, gfx(1)), (30, gfx(1)), (40, gfx(1))]
         );
+        // left as a new round begins (30), or a frame later
+        let left = |on: i32| {
+            let then = move |f: i32| {
+                let gone = StateFrame {
+                    state: 14,
+                    age: (f - on) as f32,
+                    looped: false,
+                    wraps: false,
+                };
+                if f < on { at(f) } else { Some(gone) }
+            };
+            parting_events("Fx", then, |st| (st == 20).then_some(&sc), 0, 45)
+        };
+        assert_eq!(left(30), vec![(30, gfx(1))]);
+        assert_eq!(left(31), vec![]);
     }
 
     #[test]
@@ -926,6 +956,7 @@ mod tests {
                 state,
                 age: age as f32,
                 looped: false,
+                wraps: false,
             })
         };
         let no = |_: u16, _: u16, _: Begins| false;

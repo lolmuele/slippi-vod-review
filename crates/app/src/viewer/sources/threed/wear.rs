@@ -3,6 +3,8 @@
 
 use super::super::twod::frames::{GameFrames, PlayerState, PlayerTrack};
 use super::fighters::Fighter;
+use svr_render3d::charged::{self, BUCKET, Charge, Moment, NEEDLES};
+use svr_render3d::copies::KIRBY;
 use svr_render3d::effects::events::{Begins, ScriptClock, begins, pace_of};
 use svr_render3d::fighter::FighterAssets;
 use svr_render3d::gamecam::Quake;
@@ -26,6 +28,8 @@ pub struct Cues {
     vars: Vec<(usize, u8, u32)>,
     /// How many needles Sheik has, from which frame index on.
     needles: Vec<(usize, u32)>,
+    /// Whose charge is full ([`svr_render3d::charged`]), from which frame index on.
+    full: Vec<(usize, Option<&'static str>)>,
     /// The camera shakes its scripts ask for, by frame index.
     shakes: Vec<(usize, Quake)>,
 }
@@ -47,6 +51,12 @@ impl Cues {
         on.take_while(move |(n, _)| *n == i).map(|(_, q)| *q)
     }
 
+    /// Whose charge is full on frame index `i`.
+    pub fn full(&self, i: usize) -> Option<&'static str> {
+        let k = self.full.partition_point(|(n, _)| *n <= i);
+        self.full.get(k.checked_sub(1)?)?.1
+    }
+
     /// The needles held on frame index `i`.
     pub fn needles(&self, i: usize) -> u32 {
         let k = self.needles.partition_point(|(n, _)| *n <= i);
@@ -57,7 +67,7 @@ impl Cues {
 }
 
 /// Sheik's needle storm: start, loop, cancel, end; on the ground and (from here on) in the air.
-const NEEDLES: [std::ops::RangeInclusive<u16>; 2] = [341..=344, 345..=348];
+const NEEDLE_STORM: [std::ops::RangeInclusive<u16>; 2] = [341..=344, 345..=348];
 /// The frames of the throw a needle leaves on.
 const NEEDLE_LEAVES: [f32; 6] = [2.0, 5.0, 8.0, 11.0, 14.0, 17.0];
 
@@ -69,18 +79,18 @@ fn needles_after(n: u32, state: u16, age: f32, before: Option<(u16, f32)>) -> u3
     if state <= 11 {
         return 0;
     }
-    let Some(part) = NEEDLES
+    let Some(part) = NEEDLE_STORM
         .iter()
         .find(|r| r.contains(&state))
         .map(|r| state - r.start())
     else {
         // (what is left of a storm that ends is lost)
-        let threw = before.is_some_and(|(s, _)| NEEDLES.iter().any(|r| *r.end() == s));
+        let threw = before.is_some_and(|(s, _)| NEEDLE_STORM.iter().any(|r| *r.end() == s));
         return if threw { 0 } else { n };
     };
     match part {
         0 => n.max(1),
-        1 if before.is_some_and(|(s, a)| s == state && age < a) => (n + 1).min(6),
+        1 if before.is_some_and(|(s, a)| s == state && age < a) => (n + 1).min(NEEDLES),
         3 if NEEDLE_LEAVES.contains(&age) && before.is_none_or(|(_, a)| a != age) => n.saturating_sub(1),
         _ => n,
     }
@@ -245,6 +255,7 @@ fn over(
 ) -> (Vec<(usize, Worn)>, Cues) {
     let mut cues = Cues::default();
     let mut needles = 0;
+    let mut charge = Charge::of(&f.assets);
     let a = &f.assets;
     let mut run = Wearing::new(&a.wardrobe, &a.code);
     let mut out: Vec<(usize, Worn)> = Vec::new();
@@ -266,6 +277,9 @@ fn over(
         }
         let Some(s) = track.at(i).filter(|s| s.character == f.character) else {
             before = None;
+            if track.at(i).is_none_or(|s| !s.present) {
+                charge.lose();
+            }
             continue;
         };
         let starts = starts(a, before, s);
@@ -288,17 +302,39 @@ fn over(
             Event::Var { idx, value } => Some((i, idx, value)),
             _ => None,
         }));
-        if a.code == "Sk" {
+        if matches!(a.code.as_str(), "Sk" | KIRBY) {
+            let storm = |state: u16| charged::needle_state(&a.code, state);
             let now = needles_after(
                 needles,
-                s.state,
+                storm(s.state),
                 s.state_age,
-                before.map(|b| (b.state, b.state_age)),
+                before.map(|b| (storm(b.state), b.state_age)),
             );
             if now != needles {
                 cues.needles.push((i, now));
                 needles = now;
             }
+        }
+        let mut full = (needles == NEEDLES).then_some("Sk");
+        if a.code == "Gw" && bucket == BUCKET {
+            full = Some("Gw");
+        }
+        if !charge.is_empty() {
+            if s.state <= 11 {
+                charge.lose();
+            }
+            let lets_go = |e: &Event| matches!(e, Event::Var { idx: 1, value } if *value != 0);
+            let other = charge.step(Moment {
+                state: s.state,
+                age: s.state_age,
+                hurt: before.is_some_and(|b| s.percent > b.percent + 0.01),
+                frozen: s.hitlag > 0.0,
+                lets_go: events.iter().any(lets_go),
+            });
+            full = other.or(full);
+        }
+        if cues.full.last().map_or(full.is_some(), |(_, f)| *f != full) {
+            cues.full.push((i, full));
         }
         run.step(&Step {
             state: s.state,
@@ -332,6 +368,7 @@ mod tests {
         let c = Cues {
             vars: vec![(5, 1, 1), (8, 3, 1), (20, 1, 0)],
             needles: vec![(4, 1), (9, 2)],
+            full: vec![(7, Some("Sk")), (12, None)],
             shakes: vec![
                 (3, Quake::Small),
                 (7, Quake::Large),
@@ -345,6 +382,10 @@ mod tests {
         assert_eq!(c.var(1, 6..=10), None);
         assert_eq!(c.var(2, 0..=30), None);
         assert_eq!([3, 4, 8, 9, 100].map(|i| c.needles(i)), [0, 1, 1, 2, 2]);
+        assert_eq!(
+            [6, 7, 11, 12].map(|i| c.full(i)),
+            [None, Some("Sk"), Some("Sk"), None]
+        );
         assert_eq!(c.shakes(7).collect::<Vec<_>>(), [Quake::Large, Quake::Small]);
         assert_eq!(c.shakes(8).count(), 0);
     }

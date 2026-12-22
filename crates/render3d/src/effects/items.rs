@@ -85,8 +85,8 @@ pub enum Hold {
     Fixed,
     /// Where it started, turned a quarter about the vertical the way the item faces.
     FixedFacing,
-    /// Where the item was before it moved on the frame it was made, turned to point the way it
-    /// flies.
+    /// Where the item was before it moved on the frame it was made, as far on as its owner moved
+    /// then, turned to point the way it flies.
     FixedAlong,
 }
 

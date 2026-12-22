@@ -7,9 +7,12 @@ use super::super::twod::frames::{GameFrames, Hurtbox, PlayerState};
 use super::effects::{landing, shield_hit, state_at};
 use super::fighters::{Fighter, shown};
 use super::items::Places;
+use super::wear;
 use glam::Vec3;
 use svr_core::Frame;
+use svr_render3d::charged;
 use svr_render3d::colanim::{self, Lasting, Look, Table, id};
+use svr_render3d::copies::KIRBY;
 use svr_render3d::effects::events::{Begins, begins, damage_frames, script_events};
 use svr_render3d::effects::hits::element;
 use svr_render3d::item::ItemLibrary;
@@ -21,6 +24,9 @@ use svr_render3d_gl::Glow;
 
 /// How far back the animations are run: longer than the ones that end by themselves last.
 const LOOKBACK: i32 = 240;
+
+/// How far back the start of the action is looked for that a full charge's glow began with.
+const LONGEST_GLOW: i32 = 1800;
 
 /// The damage actions (`DamageHi1` to `DamageFlyRoll`): their value is the hitstun left.
 const DAMAGE: std::ops::RangeInclusive<u16> = 75..=91;
@@ -75,7 +81,28 @@ fn one(
         let s = track.at(usize::try_from(n - game.first).ok()?)?;
         shown(&models, k, s.character).then_some(*s)
     };
-    let from = (frame - LOOKBACK).max(game.first);
+    let mut from = (frame - LOOKBACK).max(game.first);
+    // the glow of a full charge, while a Kirby has the ability it is of
+    let full = |n: Frame| -> Option<u8> {
+        let i = usize::try_from(n - game.first).ok()?;
+        let of = f.cues.full(i)?;
+        let copy = || {
+            let copy = wear::on(f, i)?.copy?;
+            Some(f.assets.copies.get(usize::from(copy))?.code == of)
+        };
+        if f.assets.code == KIRBY && copy() != Some(true) {
+            return None;
+        }
+        charged::glow(&f.assets.code, of)
+    };
+    // (it goes on from the start of the action, however long that is ago)
+    if full(from).is_some()
+        && let Some(now) = state(from).map(|s| s.state)
+    {
+        let before = (from - LONGEST_GLOW..from).rev();
+        let same = before.take_while(|&n| state(n).is_some_and(|s| s.state == now));
+        from = same.last().unwrap_or(from).max(game.first);
+    }
     let at = |n: Frame| state_at(fighters, &models, track, game.first, k, n);
     let mut events = script_events(&f.assets.code, at, |st| f.assets.script(st), from, frame)
         .into_iter()
@@ -97,6 +124,10 @@ fn one(
             continue;
         };
         let before = state(n - 1);
+        anim.full = full(n);
+        if n == from {
+            anim.state_changed(table);
+        }
         let lasting = |body: u8| Lasting {
             invincible: now.hurtbox != Hurtbox::Vulnerable && body == 0,
         };
@@ -113,6 +144,7 @@ fn one(
         let changed = before.is_some_and(|b| b.state != now.state || now.state_age < b.state_age && !goes_on);
         // (but for the techs and bounces, which show age 0 though the collision phase made them)
         let late = changed
+            && !before.is_some_and(|b| colanim::full_charge(&f.assets.code, b.state, now.state))
             && (now.state_age > 0.0
                 || colanim::FROM_COLLISION.contains(&now.state)
                 || before.is_some_and(|b| rollout::begins_late(&f.assets.code, b.state, now.state)));
@@ -130,7 +162,7 @@ fn one(
             && b.hitlag <= 1.0
             && rollout::too_slow(&f.assets, b.state, b.x - a.x)
         {
-            anim.state_changed();
+            anim.state_changed(table);
         }
         if changed {
             let between = before.is_some_and(|b| {
@@ -142,7 +174,12 @@ fn one(
             let begun = begins(&f.assets.code, before, (now.state, now.state_age));
             let kept = kept || begun == Begins::Carried && !colanim::reset_carried(&f.assets.code, now.state);
             if !kept {
-                anim.state_changed();
+                anim.state_changed(table);
+                // an action carried on has run its last step's commands by then: their colours go
+                if begun == Begins::Carried {
+                    let colors = |e: &Event| matches!(e, Event::Color { .. } | Event::ColorEnd { .. });
+                    while events.next_if(|(f, e)| *f <= n && colors(e)).is_some() {}
+                }
             }
             if body != 0 && !body_kept {
                 body = 0;
@@ -191,6 +228,18 @@ fn one(
         if changed && let Some(state) = colanim::body_on_entry(now.state) {
             body = state;
             set_body(&mut anim, state);
+        }
+        let own = before.filter(|_| changed).map(|b| b.state);
+        // (a round of Sheik's charge with all the needles there starts the glow anew)
+        if before.is_some_and(|b| {
+            let round = b.state == now.state && now.state_age < b.state_age;
+            round && charged::needles_go_round(&f.assets.code, now.state)
+        }) && let Some(id) = full(n - 1)
+        {
+            anim.start(table, id, 0);
+        }
+        if let Some(id) = own.and_then(|b| charged::starts(&f.assets.code, b, now.state)) {
+            anim.start(table, id, 0);
         }
         if changed && let Some(id) = colanim::on_entry(now.state, before.map(|b| b.state)) {
             anim.start(table, id, 0);

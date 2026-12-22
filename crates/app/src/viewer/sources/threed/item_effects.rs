@@ -106,7 +106,7 @@ pub fn show(lib: &EffectLibrary, places: &Places, game: &GameFrames, frame: Fram
                     continue;
                 }
                 let seed = u64::from(*spawn) << 40 ^ (f0 as u64) << 16 ^ (ei as u64) << 8 ^ 0x4954;
-                one(lib, places, track, e, f0, frame, seed, out);
+                one(lib, places, game, track, e, f0, frame, seed, out);
             }
         }
     }
@@ -159,11 +159,27 @@ fn animated(lib: &EffectLibrary, places: &Places, track: &Track, frame: Frame, s
     }
 }
 
+/// How far the fighter at `port` moved from the frame before `f` to `f`.
+fn moved(game: &GameFrames, port: Option<u8>, f: Frame) -> Option<Vec3> {
+    let track = game
+        .players
+        .iter()
+        .find(|t| Some(t.port) == port && !t.follower)?;
+    let on = |f: Frame| {
+        track
+            .at(usize::try_from(f - game.first).ok()?)
+            .filter(|s| s.present)
+    };
+    let (a, b) = (on(f - 1)?, on(f)?);
+    Some(Vec3::new(b.x - a.x, b.y - a.y, 0.0))
+}
+
 /// Effect `e` of the item `track`, started on `f0`, as it shows on `frame`.
 #[allow(clippy::too_many_arguments)]
 fn one(
     lib: &EffectLibrary,
     places: &Places,
+    game: &GameFrames,
     track: &Track,
     e: &ItemEffect,
     f0: Frame,
@@ -190,6 +206,8 @@ fn one(
     let mut start = m.w_axis.truncate();
     if e.hold == Hold::FixedAlong {
         start -= Vec3::new(it.vel[0], it.vel[1], 0.0);
+        // (the laser leaves the gun where the frame began, the flash where its holder is by now)
+        start += moved(game, it.owner, f0).unwrap_or_default();
     }
     // the item takes what is on it along when it goes, or its state's end does
     let gone = (f0..=frame).find(|&f| match (e.when, track.at(f)) {
