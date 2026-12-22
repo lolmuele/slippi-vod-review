@@ -19,11 +19,13 @@
 //! `skeleton.ts` (MIT).
 
 use crate::anim::{Srt, rest_pose, track};
+use crate::big_screen::Shows;
 use crate::hsd::aobj::jtrack;
 use crate::hsd::archive::Result;
 use crate::hsd::light::{AnimatedLight, Fog, LightKind, lflag};
 use crate::hsd::scene::{JointTree, Spline};
 use crate::material::{Lighting, TexTable, animate_with, hidden_joints, tex_table, visibility};
+use crate::model::rmode;
 use crate::model::{PreparedModel, Textures, WorldMesh};
 use crate::pose::{pose, srt_matrix};
 use crate::stadium::{Field, Fields, NORMAL, SCREEN_JOINTS, screen_joint};
@@ -52,9 +54,8 @@ pub struct StageEvents {
     pub backgrounds: Vec<(i32, u8)>,
     /// Pokémon Stadium: the fields shown (see [`crate::stadium`]); `None` is the normal one.
     pub stadium: Option<Fields>,
-    /// Pokémon Stadium: the type whose picture the big screen shows (see
-    /// [`crate::stadium::screen_at`]); `None` leaves the screen dark.
-    pub screen: Option<u16>,
+    /// Pokémon Stadium: what the big screen shows.
+    pub screen: Shows,
     /// Pokémon Stadium: when a field goes down or comes up (see [`crate::stadium::moves`]).
     pub stadium_moves: Vec<Range<i32>>,
 }
@@ -511,9 +512,12 @@ impl StageScene {
                     squash(&mut m, f.scale, f.lift);
                 }
                 let screen_layer = ps.screen && SCREEN_JOINTS.contains(&m.joint);
-                let picture = events.screen.and_then(screen_joint);
+                let picture = match events.screen {
+                    Shows::Picture(kind) => screen_joint(kind),
+                    _ => None,
+                };
                 if screen_layer && m.joint == RUN_TIME_LAYER && picture.is_none() {
-                    blacken(&mut m);
+                    screen(&mut m);
                 }
                 let shown = play.shown
                     && (!screen_layer
@@ -533,17 +537,17 @@ impl StageScene {
 /// The big screen's layer the game draws at run time (see [`crate::stadium`]).
 const RUN_TIME_LAYER: usize = 2;
 
-/// Draw a mesh black: the big screen's run-time layer without what the game draws on it (its
-/// text is drawn on black, and its copies of the picture around a fighter can't be timed).
-fn blacken(m: &mut WorldMesh) {
+/// Make a mesh the big screen's run-time layer: black, but for the picture that is put on it
+/// while drawing.
+fn screen(m: &mut WorldMesh) {
     let mat = &mut m.material;
+    mat.screen = true;
+    mat.render_mode &= !(rmode::VERTEX | rmode::DIFFUSE | rmode::SPECULAR);
+    mat.render_mode |= rmode::CONSTANT;
     mat.textures = Default::default();
     mat.diffuse = [0.0, 0.0, 0.0, 1.0];
     mat.ambient = [0.0, 0.0, 0.0, 1.0];
     mat.specular = [0.0, 0.0, 0.0, 1.0];
-    for c in m.clr.as_chunks_mut::<4>().0 {
-        *c = [0.0, 0.0, 0.0, 1.0];
-    }
 }
 
 /// Multiply a mesh's heights by `scale` (> 0) and add `lift`; its normals follow.

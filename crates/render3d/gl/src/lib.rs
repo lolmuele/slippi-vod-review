@@ -17,7 +17,7 @@ mod canvas;
 mod particles;
 mod shader;
 
-pub use canvas::{Canvas, Outer, Projector};
+pub use canvas::{Canvas, Outer, Picture, Projector, Screen};
 pub use particles::ParticleRenderer;
 
 use glam::{Mat3, Mat4, Vec3};
@@ -81,6 +81,8 @@ pub struct Style<'a> {
     pub shadows: &'a [Projector<'a>],
     /// The scene's mirror image, for what mirrors it.
     pub mirror: Option<Projector<'a>>,
+    /// What Pokémon Stadium's big screen shows (`None`: black).
+    pub screen: Option<Screen<'a>>,
 }
 
 /// Shadows a surface can take.
@@ -98,6 +100,7 @@ impl<'a> Style<'a> {
             flat: Flat::No,
             shadows: &[],
             mirror: None,
+            screen: None,
         }
     }
 }
@@ -518,6 +521,15 @@ impl StageRenderer {
                 t1[i * 4..i * 4 + 4].copy_from_slice(&d.tev1);
             }
         }
+        let mut color = mat.diffuse;
+        if let Some(s) = style.screen.filter(|_| mat.screen) {
+            // the constant colour times the picture (a diffuse map, multiplied)
+            const MODULATE: i32 = 4;
+            bound[0] = Some((s.picture.texture, None));
+            tex[..4].copy_from_slice(&[1, 0, 1, MODULATE]);
+            mtx[..9].copy_from_slice(&s.map.to_cols_array());
+            color[..3].copy_from_slice(&s.color);
+        }
         let mut pe = mat.pe.unwrap_or_else(|| default_pe(rm));
         if matches!(style.flat, Flat::Shape(_)) {
             pe = default_pe(0);
@@ -538,7 +550,7 @@ impl StageRenderer {
             gl.uniform_1_i32(u.u_lit.as_ref(), flag(rm & rmode::DIFFUSE != 0));
             gl.uniform_1_i32(u.u_specular.as_ref(), flag(rm & rmode::SPECULAR != 0));
             gl.uniform_3_f32_slice(u.u_mat_ambient.as_ref(), &mat.ambient[..3]);
-            let [r, g, b, _] = mat.diffuse;
+            let [r, g, b, _] = color;
             gl.uniform_4_f32(u.u_dif_color.as_ref(), r, g, b, mat.alpha.clamp(0.0, 1.0));
             gl.uniform_4_f32_slice(u.u_spec_color.as_ref(), &mat.specular);
             gl.uniform_1_f32(u.u_shininess.as_ref(), mat.shininess);

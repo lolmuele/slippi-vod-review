@@ -117,9 +117,11 @@ pub struct ItemState {
 }
 
 /// The whole replay as the 2D renderer reads it.
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct GameFrames {
     pub stage: u16,
+    /// The match's time limit in seconds, when its clock counts down.
+    pub time_limit: Option<u32>,
     pub first: Frame,
     pub last: Frame,
     pub players: Vec<PlayerTrack>,
@@ -339,6 +341,8 @@ impl GameFrames {
 
         Ok(Self {
             stage: start.stage,
+            // (the clock's kind is in the lowest bits: 2 counts down)
+            time_limit: (start.bitfield[0] & 3 == 2).then_some(start.timer),
             first,
             last,
             players: tracks.into_iter().map(|(_, _, t)| t).collect(),

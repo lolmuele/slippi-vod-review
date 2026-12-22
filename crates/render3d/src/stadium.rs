@@ -20,10 +20,8 @@
 //! The big screen (the display part, `map_head` part 1) has layers on top of each other at one
 //! place: joint 2 shows what the game draws at run time (text, or a copy of the picture around a
 //! fighter), joints 3 to 9 pictures. The game (`grpstadium.c` in the decompilation) shows one
-//! layer at a time. Which and for how long is mostly random (`HSD_Randf` at points of a frame we
-//! can't reproduce), except the announcement of a transformation: from event 3 its type's picture
-//! for [`ANNOUNCE_FRAMES`]. We show that and leave every other layer out (the screen's dark
-//! grid shows).
+//! layer at a time (see [`crate::big_screen`]); from event 3 it is the type's picture for
+//! [`ANNOUNCE_FRAMES`].
 
 use std::ops::Range;
 

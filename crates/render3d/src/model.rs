@@ -84,6 +84,8 @@ pub struct Material {
     pub mirror: Option<f32>,
     /// Only shadows of what is higher than its joint (less this) fall on it (`None`: all).
     pub shadow_above: Option<f32>,
+    /// Pokémon Stadium's big screen, whose picture is made while drawing (black without one).
+    pub screen: bool,
     pub pe: Option<PeDesc>,
     /// The PE alpha test references, 0..1 (animated).
     pub alpha_ref: [f32; 2],
@@ -106,6 +108,7 @@ impl Material {
                 tint: [0.0; 4],
                 mirror: None,
                 shadow_above: None,
+                screen: false,
                 pe: m.pe,
                 alpha_ref: m.pe.map_or([0.0; 2], |p| {
                     [f32::from(p.ref0) / 255.0, f32::from(p.ref1) / 255.0]
@@ -130,6 +133,7 @@ impl Material {
             tint: [0.0; 4],
             mirror: None,
             shadow_above: None,
+            screen: false,
             pe: None,
             alpha_ref: [0.0; 2],
             textures: [None; MAX_TEX],

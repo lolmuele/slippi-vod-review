@@ -359,7 +359,18 @@ impl GameFiles {
     }
 
     /// Read a file by its disc path (`"GrIz.dat"`). On an ISO the case of the name doesn't matter.
+    /// A few files (Pokémon Stadium, the common items, red Falcon) come in an American version
+    /// beside the Japanese one: that one is read, as the game does in English.
     pub fn read(&mut self, name: &str) -> Result<Vec<u8>, IsoError> {
+        if let Some(stem) = name.strip_suffix(".dat")
+            && let Ok(b) = self.read_exact(&format!("{stem}.usd"))
+        {
+            return Ok(b);
+        }
+        self.read_exact(name)
+    }
+
+    fn read_exact(&mut self, name: &str) -> Result<Vec<u8>, IsoError> {
         match self {
             GameFiles::Iso(d) => d.read_path(name),
             GameFiles::Dir(dir) => {
@@ -515,6 +526,9 @@ pub(crate) mod tests {
         let mut files = GameFiles::dir(&dir);
         assert_eq!(files.read("GrIz.dat").unwrap(), b"fountain");
         assert!(matches!(files.read("../x"), Err(IsoError::NotFound(_))));
+        // the American version before the Japanese one
+        std::fs::write(dir.join("GrIz.usd"), b"USA").unwrap();
+        assert_eq!(files.read("GrIz.dat").unwrap(), b"USA");
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

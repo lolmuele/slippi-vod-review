@@ -11,6 +11,7 @@
 pub mod accessory;
 pub mod actions;
 pub mod anim;
+pub mod big_screen;
 pub mod billboard;
 pub mod camera;
 pub mod colanim;
@@ -28,6 +29,7 @@ pub mod pose;
 pub mod shake;
 pub mod shapes;
 pub mod shield;
+pub mod sis;
 pub mod stadium;
 pub mod stage;
 pub mod stage_play;

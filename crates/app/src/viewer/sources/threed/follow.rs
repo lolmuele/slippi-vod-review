@@ -68,8 +68,18 @@ pub struct CameraSetup<'a> {
 
 /// The game camera after frame index `i` of `game`.
 pub fn camera_at(setup: &CameraSetup, game: &GameFrames, i: usize) -> GameCamera {
+    run(setup, game, i.saturating_sub(RUN), i, |_, _| {})
+}
+
+/// Run the game camera over the frame indices `start` to `i`; `each` sees it after every one.
+pub fn run(
+    setup: &CameraSetup,
+    game: &GameFrames,
+    start: usize,
+    i: usize,
+    mut each: impl FnMut(usize, &GameCamera),
+) -> GameCamera {
     let n = game.players.len();
-    let start = i.saturating_sub(RUN);
     // the fighters' subjects, then the stage's
     let mut cam = GameCamera::new(*setup.stage, n + 1).with_quakes(setup.quakes.clone());
     let mut subjects = vec![Subject::Off; n + 1];
@@ -107,6 +117,7 @@ pub fn camera_at(setup: &CameraSetup, game: &GameFrames, i: usize) -> GameCamera
         if k == start && start > 0 {
             cam.settle();
         }
+        each(k, &cam);
     }
     cam
 }

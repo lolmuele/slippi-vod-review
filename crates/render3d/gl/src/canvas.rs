@@ -3,8 +3,9 @@
 //! coordinates: a surface's colour is multiplied by the picture at the place its point had in it
 //! (`TObjSetupTevModulateShadow`).
 
-use glam::{Mat4, Vec3};
+use glam::{Mat3, Mat4, Vec3};
 use glow::HasContext;
+use svr_render3d::gx::texture::Rgba;
 
 /// A picture to draw into.
 pub struct Canvas {
@@ -127,6 +128,109 @@ impl Canvas {
             gl.delete_texture(self.color);
         }
     }
+}
+
+/// A picture that is shown on a surface: a copy of what was drawn, or one made in memory.
+pub struct Picture {
+    pub(crate) texture: glow::Texture,
+    size: (i32, i32),
+}
+
+impl Picture {
+    pub fn new(gl: &glow::Context) -> Result<Picture, String> {
+        // SAFETY: a fresh object on `gl`, set up with valid enums.
+        let texture = unsafe {
+            let t = gl.create_texture()?;
+            gl.bind_texture(glow::TEXTURE_2D, Some(t));
+            for (name, v) in [
+                (glow::TEXTURE_MIN_FILTER, glow::LINEAR_MIPMAP_LINEAR),
+                (glow::TEXTURE_MAG_FILTER, glow::LINEAR),
+                (glow::TEXTURE_WRAP_S, glow::CLAMP_TO_EDGE),
+                (glow::TEXTURE_WRAP_T, glow::CLAMP_TO_EDGE),
+            ] {
+                gl.tex_parameter_i32(glow::TEXTURE_2D, name, v as i32);
+            }
+            gl.bind_texture(glow::TEXTURE_2D, None);
+            t
+        };
+        Ok(Picture {
+            texture,
+            size: (0, 0),
+        })
+    }
+
+    /// Put `image` in it (its first row at v = 0).
+    pub fn set(&mut self, gl: &glow::Context, image: &Rgba) {
+        let (w, h) = (image.width as i32, image.height as i32);
+        if image.pixels.len() < (image.width * image.height * 4) as usize {
+            return;
+        }
+        // SAFETY: the texture was made on `gl`; the pixels are as many as the size says.
+        unsafe {
+            gl.active_texture(glow::TEXTURE0);
+            gl.bind_texture(glow::TEXTURE_2D, Some(self.texture));
+            gl.tex_image_2d(
+                glow::TEXTURE_2D,
+                0,
+                glow::RGBA8 as i32,
+                w,
+                h,
+                0,
+                glow::RGBA,
+                glow::UNSIGNED_BYTE,
+                glow::PixelUnpackData::Slice(Some(&image.pixels)),
+            );
+            gl.generate_mipmap(glow::TEXTURE_2D);
+            gl.bind_texture(glow::TEXTURE_2D, None);
+        }
+        self.size = (w, h);
+    }
+
+    /// Copy a part of what has been drawn (left, bottom, width, height in pixels) into it; its
+    /// lowest row is at v = 0.
+    pub fn copy(&mut self, gl: &glow::Context, [x, y, w, h]: [i32; 4]) {
+        if w <= 0 || h <= 0 {
+            return;
+        }
+        // SAFETY: the texture was made on `gl` and is given storage before it is written.
+        unsafe {
+            gl.active_texture(glow::TEXTURE0);
+            gl.bind_texture(glow::TEXTURE_2D, Some(self.texture));
+            if self.size != (w, h) {
+                gl.tex_image_2d(
+                    glow::TEXTURE_2D,
+                    0,
+                    glow::RGBA8 as i32,
+                    w,
+                    h,
+                    0,
+                    glow::RGBA,
+                    glow::UNSIGNED_BYTE,
+                    glow::PixelUnpackData::Slice(None),
+                );
+                self.size = (w, h);
+            }
+            gl.copy_tex_sub_image_2d(glow::TEXTURE_2D, 0, 0, 0, x, y, w, h);
+            gl.generate_mipmap(glow::TEXTURE_2D);
+            gl.bind_texture(glow::TEXTURE_2D, None);
+        }
+    }
+
+    /// Free the GL object (on the context it was made on).
+    pub fn destroy(&mut self, gl: &glow::Context) {
+        // SAFETY: the texture was created on `gl`; the owner calls this once, when done.
+        unsafe { gl.delete_texture(self.texture) }
+    }
+}
+
+/// What a surface marked `Material::screen` shows.
+#[derive(Clone, Copy)]
+pub struct Screen<'a> {
+    pub picture: &'a Picture,
+    /// The surface's texture coordinates to the picture's.
+    pub map: Mat3,
+    /// The picture is multiplied by it.
+    pub color: [f32; 3],
 }
 
 /// A picture laid over the scene.
