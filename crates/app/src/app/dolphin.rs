@@ -150,21 +150,12 @@ impl DolphinWindow {
                 None
             }
             DolphinEvent::OpenFailed(problem) => {
+                self.explain(&problem);
                 match problem {
-                    OpenProblem::NoDolphin(found) => {
-                        self.note = Some(format!(
-                            "Can't open the replay in Dolphin: no playback Dolphin. {}",
-                            dolphin_text(&found).1
-                        ));
-                        self.open = true;
+                    OpenProblem::NoDolphin(_) => {
                         self.message = Some((Tone::Error, "No playback Dolphin".into()));
                     }
-                    OpenProblem::NoIso(iso) => {
-                        self.note = Some(format!(
-                            "Choose your Melee ISO to open replays in Dolphin. {}",
-                            iso_text(&iso).1
-                        ));
-                        self.open = true;
+                    OpenProblem::NoIso(_) => {
                         self.message = Some((Tone::Error, "No Melee ISO".into()));
                     }
                     OpenProblem::Failed(e) => {
@@ -179,6 +170,22 @@ impl DolphinWindow {
             | DolphinEvent::RenderCache(_)
             | DolphinEvent::RenderLookup { .. } => None,
         }
+    }
+
+    /// Open the window if what's missing (Dolphin, the ISO) can be chosen there.
+    pub fn explain(&mut self, problem: &OpenProblem) {
+        self.note = Some(match problem {
+            OpenProblem::NoDolphin(found) => format!(
+                "Can't open the replay in Dolphin: no playback Dolphin. {}",
+                dolphin_text(found).1
+            ),
+            OpenProblem::NoIso(iso) => format!(
+                "Choose your Melee ISO to open replays in Dolphin. {}",
+                iso_text(iso).1
+            ),
+            OpenProblem::Failed(_) => return,
+        });
+        self.open = true;
     }
 
     /// "Open in Dolphin" was clicked. If it fails for lack of an ISO, choosing one opens it.

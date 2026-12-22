@@ -38,6 +38,7 @@ fn marker(frame: Frame, actions: Vec<MarkerAction>) -> Marker {
         color: Rgba::WHITE,
         note: None,
         actions,
+        take_over: None,
     }
 }
 

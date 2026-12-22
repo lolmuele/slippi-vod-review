@@ -425,6 +425,7 @@ pub fn marker_for(e: &GameEvent, pause: bool) -> Marker {
         color,
         note: None,
         actions: Vec::new(),
+        take_over: None,
     };
     if pause {
         crate::viewer::markers::actions::ensure_pause(&mut m);

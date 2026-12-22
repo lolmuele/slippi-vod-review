@@ -198,7 +198,7 @@ pub const COMMANDS: &[CommandDef] = &[
     def(C::BindDrawings, "marker.bindDrawings", "Bind new drawings to the marker paused on", G::Markers, S::Viewer, key(Key::B)),
     repeating(def(C::NextEvent, "event.next", "Next event", G::Markers, S::Viewer, key(Key::E))),
     repeating(def(C::PreviousEvent, "event.previous", "Previous event", G::Markers, S::Viewer, shift(Key::E))),
-    later(def(C::TakeOver, "viewer.takeOver", "Take over a player…", G::Markers, S::Viewer, key(Key::T))),
+    def(C::TakeOver, "viewer.takeOver", "Take over a player…", G::Markers, S::Viewer, key(Key::T)),
     def(C::SaveSession, "session.save", "Save session", G::App, S::Global, ctrl(Key::S)),
     def(C::SaveSessionAs, "session.saveAs", "Save session as…", G::App, S::Global, Some(KeyChord::ctrl_shift(Key::S))),
     def(C::OpenSession, "session.open", "Open session…", G::App, S::Global, ctrl(Key::O)),

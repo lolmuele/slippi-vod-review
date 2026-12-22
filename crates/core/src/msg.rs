@@ -4,6 +4,7 @@
 //! Dolphin 6.x, take-over 7.x).
 
 use crate::settings::{ReplayDir, ReplayDirStatus, Settings};
+pub use crate::types::TakeOverRole;
 use crate::types::{Frame, LibraryEntry};
 use std::path::PathBuf;
 
@@ -257,18 +258,6 @@ pub enum OpenProblem {
     NoIso(IsoStatus),
     /// Dolphin couldn't be started or its files written.
     Failed(String),
-}
-
-/// Who plays a port during a take-over (7.1).
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
-pub enum TakeOverRole {
-    /// Keeps doing what the replay recorded, until the replay ends.
-    #[default]
-    Replay,
-    /// The person taking over: the first controller plugged in.
-    You,
-    /// Freed from the replay: the next controller plugged in plays it, else it stands still.
-    Free,
 }
 
 /// Play on from a frame of a replay.

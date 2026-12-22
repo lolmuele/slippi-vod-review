@@ -104,6 +104,7 @@ impl Markers {
             color: PALETTE[(n as usize - 1) % PALETTE.len()],
             note: None,
             actions: Vec::new(),
+            take_over: None,
         };
         let id = marker.id;
         self.list.push(marker);
@@ -124,6 +125,11 @@ impl Markers {
     /// Whether a marker sits on `frame`.
     pub fn has_frame(&self, frame: Frame) -> bool {
         self.list.iter().any(|m| m.frame == frame)
+    }
+
+    /// The marker on `frame`, if there is one.
+    pub fn on_frame(&self, frame: Frame) -> Option<&Marker> {
+        self.list.iter().find(|m| m.frame == frame)
     }
 
     /// Remove a marker; returns whether there was one.

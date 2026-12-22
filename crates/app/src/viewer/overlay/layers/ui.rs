@@ -379,6 +379,7 @@ mod tests {
             color: Rgba::WHITE,
             note: None,
             actions: Vec::new(),
+            take_over: None,
         };
         let ms = [m(500), m(100), m(300)];
         assert_eq!(nearest_marker(&ms, 400).unwrap().frame, 300);

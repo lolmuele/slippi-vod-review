@@ -197,6 +197,7 @@ mod tests {
                 color: Rgba::WHITE,
                 note: None,
                 actions: Vec::new(),
+                take_over: None,
             }],
             layers: Vec::new(),
             view: ViewState::default(),

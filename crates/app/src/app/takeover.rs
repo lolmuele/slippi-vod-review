@@ -1,0 +1,575 @@
+//! The "Take over" window (plan step 7.2): which player to take over at the frame on screen, what
+//! the others do, how much earlier to start; then how the take-over is doing.
+//!
+//! `T` on a marker with a prepared take-over starts it without asking. The work is done by the
+//! take-over service (`svr_takeover::run`).
+
+use crate::viewer::sources::twod::paint::port_color;
+use eframe::egui::{self, RichText};
+use std::path::PathBuf;
+use svr_core::Frame;
+use svr_core::consts::format_frame_time;
+use svr_core::msg::{OpenProblem, TakeOver, TakeOverCommand, TakeOverEvent};
+use svr_core::settings::Settings;
+use svr_core::types::{TakeOverPoint, TakeOverRole};
+
+/// The longest lead-in offered, in frames.
+const MAX_LEAD_IN: u32 = 600;
+
+/// The frame on screen, as far as a take-over cares.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Here {
+    pub replay: PathBuf,
+    pub frame: Frame,
+    pub players: Vec<PlayerHere>,
+    /// What the marker on this frame has prepared.
+    pub prepared: Option<TakeOverPoint>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct PlayerHere {
+    pub port: u8,
+    /// Character, and the player's name if known.
+    pub name: String,
+    /// A CPU reads no controller, so it can't be taken over.
+    pub cpu: bool,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum TakeOverAction {
+    Send(TakeOverCommand),
+    /// Keep this on a marker at the frame on screen.
+    Prepare(TakeOverPoint),
+}
+
+/// The choices in the window, kept for the next time.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Choice {
+    you: u8,
+    /// Ports freed from the replay.
+    free: [bool; 4],
+    lead_in: u32,
+}
+
+impl Default for Choice {
+    fn default() -> Self {
+        Self {
+            you: 0,
+            free: [false; 4],
+            lead_in: 60,
+        }
+    }
+}
+
+impl Choice {
+    /// The choices for this replay's players; `None` if nobody can be taken over.
+    fn fit(self, players: &[PlayerHere]) -> Option<Self> {
+        let can = |port: u8| players.iter().any(|p| p.port == port && !p.cpu);
+        let you = if can(self.you) {
+            self.you
+        } else {
+            players.iter().find(|p| !p.cpu)?.port
+        };
+        Some(Self { you, ..self })
+    }
+
+    fn point(self, players: &[PlayerHere]) -> TakeOverPoint {
+        let mut roles = [TakeOverRole::Replay; 4];
+        for p in players {
+            let port = usize::from(p.port);
+            if let (Some(role), Some(free)) = (roles.get_mut(port), self.free.get(port)) {
+                *role = match (p.port == self.you, *free && !p.cpu) {
+                    (true, _) => TakeOverRole::You,
+                    (false, true) => TakeOverRole::Free,
+                    (false, false) => TakeOverRole::Replay,
+                };
+            }
+        }
+        TakeOverPoint {
+            roles,
+            lead_in: self.lead_in,
+        }
+    }
+}
+
+/// The port the person takes over (0 = P1).
+fn taken_port(point: &TakeOverPoint) -> Option<u8> {
+    (0..4).find(|p| point.roles[usize::from(*p)] == TakeOverRole::You)
+}
+
+/// "Take over P2": what `T` does on a marker with `point`.
+pub fn summary(point: &TakeOverPoint) -> String {
+    match taken_port(point) {
+        Some(p) => format!("Take over P{}", p + 1),
+        None => "Take over".into(),
+    }
+}
+
+/// Key under which a control's rect is stored in egui's temp data, so tests can click it:
+/// `"start"`, `"prepare"`, `"again"`, `"stop"`, `"you-<port>"`, `"free-<port>"`.
+pub fn control_id(what: &str) -> egui::Id {
+    egui::Id::unique("take-over").with(what)
+}
+
+fn remember(ui: &egui::Ui, what: &str, r: &egui::Response) {
+    ui.ctx().data_mut(|d| d.insert_temp(control_id(what), r.rect));
+}
+
+enum State {
+    Starting,
+    Running { again: bool },
+    Failed(String),
+}
+
+struct Status {
+    state: State,
+    /// What was started, once the service says so.
+    setup: Option<TakeOver>,
+    notes: Vec<String>,
+}
+
+#[derive(Default)]
+pub struct TakeOverWindow {
+    choice: Choice,
+    picking: bool,
+    status: Option<Status>,
+}
+
+impl TakeOverWindow {
+    /// `T` or the button: start what the marker here has prepared, else ask.
+    pub fn request(&mut self, here: &Here, settings: Option<&Settings>) -> Option<TakeOverCommand> {
+        match &here.prepared {
+            Some(point) => Some(self.start(here, *point, settings)),
+            None => {
+                self.picking = true;
+                None
+            }
+        }
+    }
+
+    /// Esc. Returns whether there was something to close.
+    pub fn back(&mut self) -> bool {
+        std::mem::take(&mut self.picking)
+    }
+
+    fn start(&mut self, here: &Here, point: TakeOverPoint, settings: Option<&Settings>) -> TakeOverCommand {
+        self.picking = false;
+        self.status = Some(Status {
+            state: State::Starting,
+            setup: None,
+            notes: Vec::new(),
+        });
+        TakeOverCommand::Start {
+            setup: TakeOver {
+                replay: here.replay.clone(),
+                frame: here.frame,
+                lead_in: point.lead_in,
+                roles: point.roles,
+                controller: None,
+            },
+            dolphin: settings.and_then(|s| s.dolphin_path.clone()),
+            iso: settings.and_then(|s| s.iso_path.clone()),
+        }
+    }
+
+    pub fn on_event(&mut self, event: TakeOverEvent) {
+        match event {
+            TakeOverEvent::Starting { setup, notes } => {
+                self.status = Some(Status {
+                    state: State::Starting,
+                    setup: Some(setup),
+                    notes,
+                });
+            }
+            TakeOverEvent::Running { again } => {
+                if let Some(s) = &mut self.status {
+                    s.state = State::Running { again };
+                }
+            }
+            // Starting another one first closes the last: only its own end clears the window.
+            TakeOverEvent::Ended => {
+                if self.status.as_ref().is_some_and(|s| s.setup.is_some()) {
+                    self.status = None;
+                }
+            }
+            TakeOverEvent::Failed(problem) => {
+                let why = match problem {
+                    OpenProblem::NoDolphin(_) => {
+                        "Slippi's playback Dolphin wasn't found (see the Dolphin window).".into()
+                    }
+                    OpenProblem::NoIso(_) => "There is no usable Melee ISO (see the Dolphin window).".into(),
+                    OpenProblem::Failed(e) => e,
+                };
+                self.status = Some(Status {
+                    state: State::Failed(why),
+                    setup: None,
+                    notes: Vec::new(),
+                });
+            }
+        }
+    }
+
+    /// Draw the window. `here` is the frame on screen, if a replay is shown.
+    pub fn show(
+        &mut self,
+        ctx: &egui::Context,
+        settings: Option<&Settings>,
+        here: Option<&Here>,
+    ) -> Vec<TakeOverAction> {
+        let mut actions = Vec::new();
+        if self.picking {
+            match here {
+                Some(here) => self.picker(ctx, settings, here, &mut actions),
+                None => self.picking = false,
+            }
+        } else if self.status.is_some() {
+            self.progress(ctx, &mut actions);
+        }
+        actions
+    }
+
+    fn picker(
+        &mut self,
+        ctx: &egui::Context,
+        settings: Option<&Settings>,
+        here: &Here,
+        actions: &mut Vec<TakeOverAction>,
+    ) {
+        let mut open = true;
+        let mut start = false;
+        let mut prepare = false;
+        let choice = self.choice.fit(&here.players);
+        egui::Window::new("Take over")
+            .id(control_id("picker"))
+            .open(&mut open)
+            .collapsible(false)
+            .resizable(false)
+            .default_width(380.0)
+            .show(ctx, |ui| {
+                let Some(mut c) = choice else {
+                    ui.label("There is no player to take over in this replay.");
+                    return;
+                };
+                ui.label(format!(
+                    "Play on from {} (frame {}) in Dolphin, with your controller.",
+                    format_frame_time(here.frame),
+                    here.frame
+                ));
+                ui.add_space(4.0);
+                egui::Grid::new(control_id("players"))
+                    .num_columns(2)
+                    .spacing([16.0, 4.0])
+                    .show(ui, |ui| {
+                        for p in &here.players {
+                            let text = RichText::new(format!("P{} {}", p.port + 1, p.name))
+                                .color(port_color(p.port));
+                            let r = ui.add_enabled(!p.cpu, egui::RadioButton::new(c.you == p.port, text));
+                            remember(ui, &format!("you-{}", p.port), &r);
+                            if r.clicked() {
+                                c.you = p.port;
+                            }
+                            if c.you == p.port {
+                                ui.label(RichText::new("you").strong());
+                            } else if p.cpu {
+                                ui.weak("CPU, keeps replaying");
+                            } else if let Some(free) = c.free.get_mut(usize::from(p.port)) {
+                                ui.horizontal(|ui| {
+                                    ui.selectable_value(free, false, "keeps replaying").on_hover_text(
+                                        "Does what it did in the replay, whatever you do, until the replay ends",
+                                    );
+                                    let r = ui.selectable_value(free, true, "is free").on_hover_text(
+                                        "A second controller plays it. Without one it stands still.",
+                                    );
+                                    remember(ui, &format!("free-{}", p.port), &r);
+                                });
+                            }
+                            ui.end_row();
+                        }
+                    });
+                ui.add_space(4.0);
+                ui.horizontal(|ui| {
+                    ui.label("Start");
+                    ui.add(
+                        egui::DragValue::new(&mut c.lead_in)
+                            .range(0..=MAX_LEAD_IN)
+                            .suffix(" frames"),
+                    );
+                    ui.label(format!(
+                        "earlier ({:.1} s to get ready)",
+                        f64::from(c.lead_in) / 60.0
+                    ));
+                });
+                ui.add_space(4.0);
+                ui.weak("Plug your controller in first. With a GameCube adapter, close Slippi Dolphin too.");
+                ui.add_space(4.0);
+                ui.horizontal(|ui| {
+                    let r = ui.button("Take over (Enter)");
+                    remember(ui, "start", &r);
+                    start = r.clicked() || ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Enter));
+                    let r = ui
+                        .button("Save on a marker")
+                        .on_hover_text("Then T starts it at once when you are on the marker");
+                    remember(ui, "prepare", &r);
+                    prepare = r.clicked();
+                });
+                self.choice = c;
+            });
+        self.picking &= open;
+        let Some(choice) = self.choice.fit(&here.players) else {
+            return;
+        };
+        let point = choice.point(&here.players);
+        if start {
+            actions.push(TakeOverAction::Send(self.start(here, point, settings)));
+        } else if prepare {
+            self.picking = false;
+            actions.push(TakeOverAction::Prepare(point));
+        }
+    }
+
+    fn progress(&mut self, ctx: &egui::Context, actions: &mut Vec<TakeOverAction>) {
+        let Some(status) = &self.status else { return };
+        let failed = matches!(status.state, State::Failed(_));
+        let mut open = true;
+        let mut window = egui::Window::new("Take over")
+            .id(control_id("progress"))
+            .collapsible(true)
+            .resizable(false)
+            .default_width(380.0);
+        if failed {
+            window = window.open(&mut open);
+        }
+        window.show(ctx, |ui| {
+            match &status.state {
+                State::Failed(e) => {
+                    ui.add(egui::Label::new(RichText::new(e).color(ui.visuals().error_fg_color)).wrap());
+                    return;
+                }
+                State::Starting => {
+                    ui.horizontal(|ui| {
+                        ui.spinner();
+                        ui.label("Dolphin is starting and running up to the moment (5 to 30 seconds).");
+                    });
+                }
+                State::Running { again } => {
+                    if let Some(s) = &status.setup {
+                        let port = (1..).zip(s.roles).find(|(_, r)| *r == TakeOverRole::You);
+                        if let Some((port, _)) = port {
+                            let from = format_frame_time(s.frame);
+                            ui.label(RichText::new(format!("P{port} is yours from {from}.")).strong());
+                        }
+                    }
+                    if !again {
+                        ui.label("The start couldn't be saved: press F2 in Dolphin before F1.");
+                    }
+                }
+            }
+            for note in &status.notes {
+                ui.add(egui::Label::new(format!("• {note}")).wrap());
+            }
+            ui.add_space(4.0);
+            ui.horizontal(|ui| {
+                let can = matches!(status.state, State::Running { again: true });
+                let r = ui.add_enabled(can, egui::Button::new("Again"));
+                remember(ui, "again", &r);
+                if r.on_hover_text("Go back to the start of the take-over (F1 in Dolphin)")
+                    .clicked()
+                {
+                    actions.push(TakeOverAction::Send(TakeOverCommand::Again));
+                }
+                let r = ui.button("Close Dolphin");
+                remember(ui, "stop", &r);
+                if r.clicked() {
+                    actions.push(TakeOverAction::Send(TakeOverCommand::Stop));
+                }
+            });
+        });
+        if !open {
+            self.status = None;
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use TakeOverRole::{Free, Replay, You};
+    use egui::{Event, PointerButton};
+
+    fn here(players: &[(u8, bool)]) -> Here {
+        Here {
+            replay: "/r/a.slp".into(),
+            frame: 1234,
+            players: players
+                .iter()
+                .map(|&(port, cpu)| PlayerHere {
+                    port,
+                    name: "Fox".into(),
+                    cpu,
+                })
+                .collect(),
+            prepared: None,
+        }
+    }
+
+    struct App {
+        ctx: egui::Context,
+        window: TakeOverWindow,
+        here: Here,
+    }
+
+    impl App {
+        fn new(here: Here) -> Self {
+            Self {
+                ctx: egui::Context::default(),
+                window: TakeOverWindow::default(),
+                here,
+            }
+        }
+
+        fn frame(&mut self, events: Vec<Event>) -> Vec<TakeOverAction> {
+            let input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(1000.0, 700.0),
+                )),
+                events,
+                ..Default::default()
+            };
+            let mut actions = Vec::new();
+            let mut out = self.ctx.run_ui(input, |ui| {
+                actions = self.window.show(ui.ctx(), None, Some(&self.here));
+            });
+            out.textures_delta.clear();
+            actions
+        }
+
+        fn click(&mut self, what: &str) -> Vec<TakeOverAction> {
+            // A window takes a few passes to settle in place.
+            for _ in 0..3 {
+                self.frame(Vec::new());
+            }
+            let rect: egui::Rect = self
+                .ctx
+                .data(|d| d.get_temp(control_id(what)))
+                .unwrap_or_else(|| panic!("no {what}"));
+            let pos = rect.center();
+            let button = |pressed| Event::PointerButton {
+                pos,
+                button: PointerButton::Primary,
+                pressed,
+                modifiers: Default::default(),
+            };
+            self.frame(vec![Event::PointerMoved(pos)]);
+            self.frame(vec![button(true)]);
+            self.frame(vec![button(false)])
+        }
+    }
+
+    fn started(actions: &[TakeOverAction]) -> &TakeOver {
+        match actions {
+            [TakeOverAction::Send(TakeOverCommand::Start { setup, .. })] => setup,
+            other => panic!("not a start: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn picking_a_player_and_starting() {
+        let mut app = App::new(here(&[(0, false), (1, false)]));
+        assert!(app.frame(Vec::new()).is_empty());
+        assert_eq!(app.window.request(&app.here, None), None);
+        assert!(app.click("you-1").is_empty());
+        assert!(app.click("free-0").is_empty());
+        let actions = app.click("start");
+        let setup = started(&actions);
+        assert_eq!(setup.roles, [Free, You, Replay, Replay]);
+        assert_eq!((setup.frame, setup.lead_in), (1234, 60));
+        assert!(!app.window.back(), "the picker is closed");
+        // The choices stay for the next time.
+        app.window.request(&app.here, None);
+        let enter = Event::Key {
+            key: egui::Key::Enter,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: Default::default(),
+        };
+        app.frame(Vec::new());
+        assert_eq!(
+            started(&app.frame(vec![enter])).roles,
+            [Free, You, Replay, Replay]
+        );
+    }
+
+    #[test]
+    fn choices_fit_the_replay() {
+        let c = Choice {
+            you: 1,
+            free: [true, false, true, true],
+            lead_in: 30,
+        };
+        let point = |players: &[(u8, bool)]| {
+            let players = here(players).players;
+            c.fit(&players).map(|c| c.point(&players).roles)
+        };
+        assert_eq!(
+            point(&[(0, false), (1, false)]),
+            Some([Free, You, Replay, Replay])
+        );
+        assert_eq!(
+            point(&[(2, false), (3, false)]),
+            Some([Replay, Replay, You, Free])
+        );
+        assert_eq!(
+            point(&[(0, true), (3, false)]),
+            Some([Replay, Replay, Replay, You])
+        );
+        assert_eq!(point(&[(0, true), (2, true)]), None);
+        let p = c.point(&here(&[(0, false), (1, false)]).players);
+        assert_eq!(summary(&p), "Take over P2");
+    }
+
+    #[test]
+    fn a_prepared_marker_starts_at_once() {
+        let mut app = App::new(here(&[(0, false), (1, false)]));
+        app.window.request(&app.here, None);
+        let actions = app.click("prepare");
+        let [TakeOverAction::Prepare(point)] = actions[..] else {
+            panic!("{actions:?}");
+        };
+        assert!(!app.window.back());
+        app.here.prepared = Some(point);
+        let cmd = app.window.request(&app.here, None).unwrap();
+        assert_eq!(started(&[TakeOverAction::Send(cmd)]).roles, point.roles);
+    }
+
+    #[test]
+    fn progress_and_problems() {
+        let mut app = App::new(here(&[(0, false), (1, false)]));
+        app.here.prepared = Some(TakeOverPoint {
+            roles: [You, Replay, Replay, Replay],
+            lead_in: 60,
+        });
+        let Some(TakeOverCommand::Start { setup, .. }) = app.window.request(&app.here, None) else {
+            panic!("no start");
+        };
+        // The end of a take-over that ran before this one.
+        app.window.on_event(TakeOverEvent::Ended);
+        assert!(app.window.status.is_some());
+        app.window.on_event(TakeOverEvent::Starting {
+            setup,
+            notes: vec!["a note".into()],
+        });
+        assert!(app.click("again").is_empty(), "not running yet");
+        app.window.on_event(TakeOverEvent::Running { again: true });
+        let send = |c| vec![TakeOverAction::Send(c)];
+        assert_eq!(app.click("again"), send(TakeOverCommand::Again));
+        assert_eq!(app.click("stop"), send(TakeOverCommand::Stop));
+        app.window.on_event(TakeOverEvent::Ended);
+        assert!(app.window.status.is_none());
+        app.window
+            .on_event(TakeOverEvent::Failed(OpenProblem::Failed("why".into())));
+        assert!(app.frame(Vec::new()).is_empty());
+        assert!(matches!(&app.window.status, Some(Status { state: State::Failed(e), .. }) if e == "why"));
+    }
+}

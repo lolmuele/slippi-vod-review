@@ -32,6 +32,7 @@ use app::keybinds::{self, CommandId, KeyContext, Keymap, ShortcutsWindow};
 use app::render::Renders;
 use app::setup::{SetupAction, SetupWindow};
 use app::tabs::OpenTabs;
+use app::takeover::{TakeOverAction, TakeOverWindow};
 use eframe::egui;
 use library::Library;
 use library::browser::{Browser, BrowserAction};
@@ -45,7 +46,9 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 use svr_core::Frame;
-use svr_core::msg::{Command, DolphinEvent, Event, IndexEvent, SettingsCommand, SettingsEvent};
+use svr_core::msg::{
+    Command, DolphinEvent, Event, IndexEvent, SettingsCommand, SettingsEvent, TakeOverEvent,
+};
 use svr_core::settings::Settings;
 use viewer::events::EventPrefs;
 use viewer::sources::video::check::SyncCheck;
@@ -196,6 +199,8 @@ struct SvrApp {
     /// Shortcut commands taken from the input in `raw_input_hook`, handled in `ui`.
     pending_keys: Vec<CommandId>,
     dolphin: DolphinWindow,
+    /// Taking over a player (7.2).
+    takeover: TakeOverWindow,
     /// Files dragged onto the window (2.7).
     file_drop: FileDrop,
     /// HQ renders (6.2).
@@ -280,8 +285,12 @@ impl SvrApp {
                         services.send(Command::Dolphin(retry));
                     }
                 }
-                // Nothing in the UI starts a take-over yet (7.2).
-                Event::TakeOver(_) => {}
+                Event::TakeOver(e) => {
+                    if let TakeOverEvent::Failed(problem) = &e {
+                        self.dolphin.explain(problem);
+                    }
+                    self.takeover.on_event(e);
+                }
             }
         }
     }
@@ -299,6 +308,40 @@ impl SvrApp {
         }
     }
 
+    /// Take over a player at the frame on screen: at once if its marker has it prepared, else ask
+    /// how (7.2).
+    fn take_over(&mut self) {
+        let Some(v) = self.tabs.active_tab_mut() else {
+            return;
+        };
+        let Some(here) = v.take_over_here() else { return };
+        v.pause();
+        if let Some(cmd) = self.takeover.request(&here, self.settings.as_ref())
+            && let Some(services) = &self.services
+        {
+            services.send(Command::TakeOver(cmd));
+        }
+    }
+
+    /// The take-over window, over the viewer (also when it fills the screen).
+    fn take_over_window(&mut self, ctx: &egui::Context) {
+        let here = self.tabs.active_tab().and_then(|v| v.take_over_here());
+        for action in self.takeover.show(ctx, self.settings.as_ref(), here.as_ref()) {
+            match action {
+                TakeOverAction::Send(c) => {
+                    if let Some(services) = &self.services {
+                        services.send(Command::TakeOver(c));
+                    }
+                }
+                TakeOverAction::Prepare(point) => {
+                    if let Some(v) = self.tabs.active_tab_mut() {
+                        v.prepare_take_over(point);
+                    }
+                }
+            }
+        }
+    }
+
     /// The "Open in Dolphin" button (when a replay tab is shown) and its outcome, in the top bar.
     fn dolphin_buttons(&mut self, ui: &mut egui::Ui) {
         if self.tabs.active_tab().is_some_and(|v| v.shown_frame().is_some()) {
@@ -308,6 +351,26 @@ impl SvrApp {
                 .clicked()
             {
                 self.open_in_dolphin();
+            }
+            let prepared = self
+                .tabs
+                .active_tab()
+                .and_then(|v| v.take_over_here())
+                .and_then(|h| h.prepared);
+            let text = match &prepared {
+                Some(point) => app::takeover::summary(point),
+                None => "Take over…".into(),
+            };
+            let key = self.keymap.label(CommandId::TakeOver);
+            if ui
+                .button(text)
+                .on_hover_text(format!(
+                    "Play on from this frame yourself, with your controller, in Dolphin{}",
+                    key.map(|k| format!(" ({k})")).unwrap_or_default()
+                ))
+                .clicked()
+            {
+                self.take_over();
             }
             if let Some(m) = self.dolphin.message.clone() {
                 app::dolphin::tone_label(ui, m);
@@ -350,6 +413,8 @@ impl SvrApp {
             match cmd {
                 CommandId::Shortcuts => self.cheat_sheet = !self.cheat_sheet,
                 CommandId::Back if self.cheat_sheet => self.cheat_sheet = false,
+                CommandId::Back if self.takeover.back() => {}
+                CommandId::TakeOver => self.take_over(),
                 _ if self.tabs.command(ctx, cmd) => {}
                 _ if self.sessions.command(ctx, &self.tabs, cmd) => {}
                 _ if self.tabs.viewer_shown() => viewer.push(cmd),
@@ -662,6 +727,7 @@ impl eframe::App for SvrApp {
         }
         // After the keys and the tab bar, which can switch tabs: hidden tabs pause.
         self.tabs.update();
+        self.take_over_window(ui.ctx());
         self.correct_damaged_entry();
         let in_viewer = self.tabs.viewer_shown();
         // The app's windows wait while only the viewer is shown.
@@ -964,6 +1030,7 @@ fn main() -> std::process::ExitCode {
                 cheat_sheet: false,
                 pending_keys: Vec::new(),
                 dolphin: DolphinWindow::default(),
+                takeover: TakeOverWindow::default(),
                 file_drop: FileDrop::default(),
                 renders: Renders::default(),
                 setup: SetupWindow::skipped(skip_setup),
