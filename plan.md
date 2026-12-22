@@ -87,7 +87,7 @@ It is written so that independent agents can each pick up one step, finish it, a
 | 7.2 | Take-over UX in the viewer | 7.1, 2.3 | done |
 | 7.3 | Take-over stage B: patched playback Dolphin (optional) | 7.2 | not needed (7.1 does it without a fork) |
 | 7.4 | Take-over: Dolphin's window borderless over the view (owner's wish) | 7.2 | done |
-| 7.5 | Take-over: an opponent that reacts once hit: random DI, tech, recovery (owner's wish) | 7.2 | in progress (branch `step/7.5-reacting-opponent`) |
+| 7.5 | Take-over: an opponent that reacts once hit: random DI, tech, recovery (owner's wish) | 7.2 | done |
 | 8.1 | Packaging: Linux AppImage + Windows installer | 0.1 | done (X11 + Mesa tested in CI; Wayland and NVIDIA untested) |
 | 8.2 | Release workflow + first-run setup wizard | 8.1, 6.1 | done (publishing runs on the first `v*` tag; dry run tested) |
 | R4  | Research: mistake taxonomy, signals and labelled ground truth (execution vs decision) ([report](docs/research/R4-mistakes.md)) | 5.1 | in progress (report and labelling sheet done; waiting for the owner's labels) |
@@ -178,6 +178,7 @@ but they aren't tested), live spectating of games in progress.
 | 2026-12-22 | **Controllers come from the user's netplay Dolphin settings**, and the game itself gives the first one plugged in to the taken-over player (the next to a freed one); a keyboard layout is added when only the adapter is set up | No controller setup in this app, and no need to plug into the port the player had |
 | 2026-12-22 | **Going back = a Dolphin save state** made by the app at the start of the lead-in (a hotkey bound to a named pipe), loaded with F1; Dolphin's other hotkeys are off in this folder | A retry takes 0.4 s instead of a restart. Playback Dolphin seeks with the arrow keys and pauses with Space, which collides with playing on the keyboard |
 | 2026-12-22 | **Dolphin's window is put over the view from outside, through the X11 window manager** (`x11rb`, pure Rust): no borders, transient for our window, moved after ours; its main window is withdrawn. Elsewhere only Dolphin's own position settings are used | Dolphin has settings for the window's place but none for its borders. Embedding (reparenting) would break its keyboard focus, and Windows would need `unsafe` |
+| 2026-12-22 | **An opponent that reacts is part of the *restore* code** (`crates/takeover/src/react.rs`): we write its inputs while it is hit, and switch the game's own CPU player on for recovery and "fights back". Its dice are thrown with everything the controllers did | Real inputs go through the game's own DI and tech rules, and the game can already recover with every character. A save state brings back the game's dice, so every try would go the same way with those |
 | 2026-12-07 | **Take-over is staged**: research first, then the simplest working approach (savestate / TM CE), then optionally a patched playback Dolphin | Smooth take-over probably needs C++/ASM changes to Slippi; it shouldn't block the rest of the app |
 | 2026-12-07 | Session files reference replays by **path + content hash**, never by path alone | Lets missing replays be relinked, and keeps portable sessions possible later |
 | 2026-12-07 | Internal time unit is the **Slippi frame index** (integer, starts at −123) everywhere: markers, events, drawings, video sync | One unit, no float drift; matches peppi and slippi-js |
@@ -1117,10 +1118,10 @@ Goal: at frame N of a replay, hand control of port X to a real controller with t
 - **Touches:** `crates/takeover/`, viewer UI, `TakeOver*` messages, `TakeOverPoint`
 - **Do** (the owner, 2026-12-22: "after getting hit (by the player's input) the opponent went into random di/recovery mode
   (configurable) like in unclepunch combo training"):
-  - [ ] A third choice for the other players besides "keeps replaying" and "is free": replays until the person taking over
+  - [x] A third choice for the other players besides "keeps replaying" and "is free": replays until the person taking over
         hits it, then reacts.
-  - [ ] Configurable: DI, tech, recovery, and what it does once it can act again.
-  - [ ] Another try can go another way (F1 must not give the same "random" DI each time).
+  - [x] Configurable: DI, tech, recovery, and what it does once it can act again.
+  - [x] Another try can go another way (F1 must not give the same "random" DI each time).
 - **Not from TM-CE's source** (its README forbids that for LLMs): the game's own CPU does the recovering.
 - **Done when:** a combo started in a take-over can be practised against changing DI, and the opponent recovers when sent
   off stage.
@@ -2894,3 +2895,19 @@ _(Append here: gotchas, deviations from the plan, things the next agent must kno
   - With the side panel hidden, or in fullscreen, Dolphin covers the app's take-over window; F1, F2 and Esc still work.
   - Testing on a hidden display with the GPU: Xvfb with Mesa's zink on the NVIDIA Vulkan driver
     (`__GLX_VENDOR_LIBRARY_NAME=mesa MESA_LOADER_DRIVER_OVERRIDE=zink LIBGL_KOPPER_DRI2=1`).
+- **2026-12-22 · 7.5 an opponent that reacts** (`crates/takeover/src/react.rs`; `TakeOverRole::Reacts` and `Reaction` in `types.rs`):
+  - It replays until it is in hitlag from a hit of the person taking over, or grabbed or thrown (by anybody: in doubles a
+    partner's grab counts too). A hit from before the take-over doesn't count.
+  - **DI** is the stick held through hitlag and 3 frames more (random: 8 directions or none), also as the *previous* stick, so it isn't
+    smash DI. During a throw "away" and "toward" are worked out anew each frame, since throws swing it round.
+  - **Techs**: no timing needed. The game asks for "L pressed less than 20 frames ago and not in the 40 before" (`0x680`, `0x684` in
+    the fighter), and we write those two. The stick picks in place, left or right.
+  - **CPU**: the slot's type becomes CPU at the first hit; the behaviour type (`0x1A94`) switches per frame between 4 (plays) and 5
+    (reads the controller, so our inputs count). `0x800A101C` resets it before each use. Recovery starts past the ledge in the air
+    and out of hitstun, until it lands. The ledge distances are there for the six tournament stages; on others it doesn't recover
+    by itself.
+  - Our memory sits in front of the code itself (`bl` over it), so save states cover it. Same inputs from the same save state give the
+    same DI: nobody manages that by hand, a bot does.
+  - Nana goes on by herself once Popo reacts.
+  - Tried in Dolphin with a bot that reads the game's memory and attacks: Puff on FD (all DI and tech choices, throws, recovery,
+    respawn, F1), Ice Climbers on Battlefield. Not tried: other characters' recoveries, doubles, a person at a controller.

@@ -11,7 +11,7 @@ use svr_core::Frame;
 use svr_core::consts::format_frame_time;
 use svr_core::msg::{OpenProblem, TakeOver, TakeOverCommand, TakeOverEvent, ViewSpot};
 use svr_core::settings::Settings;
-use svr_core::types::{TakeOverPoint, TakeOverRole};
+use svr_core::types::{After, Di, Reaction, TakeOverPoint, TakeOverRole, Tech};
 
 /// The longest lead-in offered, in frames.
 const MAX_LEAD_IN: u32 = 600;
@@ -46,17 +46,19 @@ pub enum TakeOverAction {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Choice {
     you: u8,
-    /// Ports freed from the replay.
-    free: [bool; 4],
+    /// What the players that aren't taken over do.
+    others: [TakeOverRole; 4],
     lead_in: u32,
+    reaction: Reaction,
 }
 
 impl Default for Choice {
     fn default() -> Self {
         Self {
             you: 0,
-            free: [false; 4],
+            others: [TakeOverRole::Replay; 4],
             lead_in: 60,
+            reaction: Reaction::default(),
         }
     }
 }
@@ -77,17 +79,18 @@ impl Choice {
         let mut roles = [TakeOverRole::Replay; 4];
         for p in players {
             let port = usize::from(p.port);
-            if let (Some(role), Some(free)) = (roles.get_mut(port), self.free.get(port)) {
-                *role = match (p.port == self.you, *free && !p.cpu) {
+            if let (Some(role), Some(other)) = (roles.get_mut(port), self.others.get(port)) {
+                *role = match (p.port == self.you, p.cpu) {
                     (true, _) => TakeOverRole::You,
-                    (false, true) => TakeOverRole::Free,
-                    (false, false) => TakeOverRole::Replay,
+                    (false, false) => *other,
+                    (false, true) => TakeOverRole::Replay,
                 };
             }
         }
         TakeOverPoint {
             roles,
             lead_in: self.lead_in,
+            reaction: self.reaction,
         }
     }
 }
@@ -106,13 +109,103 @@ pub fn summary(point: &TakeOverPoint) -> String {
 }
 
 /// Key under which a control's rect is stored in egui's temp data, so tests can click it:
-/// `"start"`, `"prepare"`, `"again"`, `"stop"`, `"you-<port>"`, `"free-<port>"`.
+/// `"start"`, `"prepare"`, `"again"`, `"stop"`, `"you-<port>"`, `"replays-<port>"`,
+/// `"reacts-<port>"`, `"free-<port>"`, and for a player that reacts `"di-<n>"`, `"tech-<n>"`,
+/// `"recover"`, `"after-<n>"`.
 pub fn control_id(what: &str) -> egui::Id {
     egui::Id::unique("take-over").with(what)
 }
 
 fn remember(ui: &egui::Ui, what: &str, r: &egui::Response) {
     ui.ctx().data_mut(|d| d.insert_temp(control_id(what), r.rect));
+}
+
+/// What a player that isn't taken over can do: the choice, its text and id, and what it means.
+const OTHERS: [(TakeOverRole, &str, &str, &str); 3] = [
+    (
+        TakeOverRole::Replay,
+        "keeps replaying",
+        "replays",
+        "Does what it did in the replay, whatever you do, until the replay ends",
+    ),
+    (
+        TakeOverRole::Reacts,
+        "reacts once hit",
+        "reacts",
+        "Replays until you hit or grab it. From then on it plays by itself, as chosen below.",
+    ),
+    (
+        TakeOverRole::Free,
+        "is free",
+        "free",
+        "A second controller plays it. Without one it stands still.",
+    ),
+];
+
+type Choices<T> = [(T, &'static str, &'static str)];
+
+const DI: &Choices<Di> = &[
+    (Di::Random, "random", "Another direction for each hit, or none"),
+    (Di::Away, "away", "The stick away from you"),
+    (Di::Toward, "toward you", "The stick toward you"),
+    (Di::None, "none", "The stick is let go"),
+];
+
+const TECH: &Choices<Tech> = &[
+    (Tech::Random, "random", "In place, left, right, or missed"),
+    (Tech::Always, "always", "In place, left or right"),
+    (
+        Tech::Never,
+        "never",
+        "Lies there a moment, then gets up in some direction",
+    ),
+];
+
+const AFTER: &Choices<After> = &[
+    (
+        After::Escapes,
+        "shields or jumps",
+        "For a moment, as soon as it can act: if you hit it before that, the combo was real",
+    ),
+    (After::Fights, "fights back", "The game's CPU plays it (level 9)"),
+    (After::Nothing, "waits", "Stands there until you hit it again"),
+];
+
+fn choose<T: Copy + PartialEq>(
+    ui: &mut egui::Ui,
+    id: &str,
+    label: &str,
+    value: &mut T,
+    choices: &Choices<T>,
+) {
+    ui.label(label);
+    ui.horizontal(|ui| {
+        for (n, (choice, text, hover)) in choices.iter().enumerate() {
+            let r = ui.selectable_value(value, *choice, *text).on_hover_text(*hover);
+            remember(ui, &format!("{id}-{n}"), &r);
+        }
+    });
+    ui.end_row();
+}
+
+fn reaction(ui: &mut egui::Ui, r: &mut Reaction) {
+    ui.label("Once hit:");
+    ui.indent(control_id("reaction"), |ui| {
+        egui::Grid::new(control_id("reaction-grid"))
+            .num_columns(2)
+            .spacing([16.0, 4.0])
+            .show(ui, |ui| {
+                choose(ui, "di", "DI", &mut r.di, DI);
+                choose(ui, "tech", "Techs", &mut r.tech, TECH);
+                choose(ui, "after", "Then", &mut r.after, AFTER);
+                ui.label("Off stage");
+                let c = ui
+                    .checkbox(&mut r.recover, "recovers")
+                    .on_hover_text("The game's CPU brings it back (on the six tournament stages)");
+                remember(ui, "recover", &c);
+                ui.end_row();
+            });
+    });
 }
 
 enum State {
@@ -177,6 +270,7 @@ impl TakeOverWindow {
                 replay: here.replay.clone(),
                 frame: here.frame,
                 lead_in: point.lead_in,
+                reaction: point.reaction,
                 roles: point.roles,
                 controller: None,
             },
@@ -286,20 +380,21 @@ impl TakeOverWindow {
                                 ui.label(RichText::new("you").strong());
                             } else if p.cpu {
                                 ui.weak("CPU, keeps replaying");
-                            } else if let Some(free) = c.free.get_mut(usize::from(p.port)) {
+                            } else if let Some(role) = c.others.get_mut(usize::from(p.port)) {
                                 ui.horizontal(|ui| {
-                                    ui.selectable_value(free, false, "keeps replaying").on_hover_text(
-                                        "Does what it did in the replay, whatever you do, until the replay ends",
-                                    );
-                                    let r = ui.selectable_value(free, true, "is free").on_hover_text(
-                                        "A second controller plays it. Without one it stands still.",
-                                    );
-                                    remember(ui, &format!("free-{}", p.port), &r);
+                                    for (value, text, id, hover) in OTHERS {
+                                        let r = ui.selectable_value(role, value, text).on_hover_text(hover);
+                                        remember(ui, &format!("{id}-{}", p.port), &r);
+                                    }
                                 });
                             }
                             ui.end_row();
                         }
                     });
+                if c.point(&here.players).roles.contains(&TakeOverRole::Reacts) {
+                    ui.add_space(4.0);
+                    reaction(ui, &mut c.reaction);
+                }
                 ui.add_space(4.0);
                 ui.horizontal(|ui| {
                     ui.label("Start");
@@ -319,7 +414,8 @@ impl TakeOverWindow {
                 ui.horizontal(|ui| {
                     let r = ui.button("Take over (Enter)");
                     remember(ui, "start", &r);
-                    start = r.clicked() || ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Enter));
+                    start = r.clicked()
+                        || ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Enter));
                     let r = ui
                         .button("Save on a marker")
                         .on_hover_text("Then T starts it at once when you are on the marker");
@@ -417,7 +513,7 @@ impl TakeOverWindow {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use TakeOverRole::{Free, Replay, You};
+    use TakeOverRole::{Free, Reacts, Replay, You};
     use egui::{Event, PointerButton};
 
     fn here(players: &[(u8, bool)]) -> Here {
@@ -529,8 +625,9 @@ mod tests {
     fn choices_fit_the_replay() {
         let c = Choice {
             you: 1,
-            free: [true, false, true, true],
+            others: [Free, Replay, Free, Reacts],
             lead_in: 30,
+            reaction: Reaction::default(),
         };
         let point = |players: &[(u8, bool)]| {
             let players = here(players).players;
@@ -542,7 +639,7 @@ mod tests {
         );
         assert_eq!(
             point(&[(2, false), (3, false)]),
-            Some([Replay, Replay, You, Free])
+            Some([Replay, Replay, You, Reacts])
         );
         assert_eq!(
             point(&[(0, true), (3, false)]),
@@ -565,6 +662,36 @@ mod tests {
         app.here.prepared = Some(point);
         let cmd = app.window.request(&app.here, None).unwrap();
         assert_eq!(started(&[TakeOverAction::Send(cmd)]).roles, point.roles);
+    }
+
+    #[test]
+    fn a_player_that_reacts_and_how() {
+        let mut app = App::new(here(&[(0, false), (1, false)]));
+        app.window.request(&app.here, None);
+        assert!(app.click("reacts-1").is_empty());
+        for control in ["di-1", "tech-2", "after-1", "recover"] {
+            assert!(app.click(control).is_empty());
+        }
+        let want = Reaction {
+            di: Di::Away,
+            tech: Tech::Never,
+            recover: false,
+            after: After::Fights,
+        };
+        let actions = app.click("prepare");
+        let [TakeOverAction::Prepare(point)] = actions[..] else {
+            panic!("{actions:?}");
+        };
+        assert_eq!(
+            (point.roles, point.reaction),
+            ([You, Reacts, Replay, Replay], want)
+        );
+        // And from the marker it starts the same way.
+        app.here.prepared = Some(point);
+        let cmd = app.window.request(&app.here, None).unwrap();
+        let actions = [TakeOverAction::Send(cmd)];
+        let setup = started(&actions);
+        assert_eq!((setup.roles, setup.reaction), (point.roles, want));
     }
 
     #[test]
@@ -597,6 +724,7 @@ mod tests {
         app.here.prepared = Some(TakeOverPoint {
             roles: [You, Replay, Replay, Replay],
             lead_in: 60,
+            reaction: Reaction::default(),
         });
         let Some(TakeOverCommand::Start { setup, .. }) = app.window.request(&app.here, None) else {
             panic!("no start");

@@ -33,6 +33,8 @@ const BUTTONS: i32 = 0x65c;
 /// and at least 40.
 const SINCE_L: i32 = 0x680;
 const SINCE_L_BEFORE: i32 = 0x684;
+/// Falling helplessly once the hitstun is over.
+const TUMBLE: i32 = 38;
 /// Lying on the floor, getting up from it, and the techs.
 const FLOOR: i32 = 183;
 const FLOOR_COUNT: i32 = 22;
@@ -211,30 +213,27 @@ impl Reacts {
     fn hurt(&self, a: &mut Asm) {
         a.put([cmpwi(8, 1)])
             .branch(When::NotEqual, "not hurt")
-            .put([li(0, 0), stw(0, SINCE, 11), lwz(0, HOLD, 11), cmpwi(0, 0)])
+            .put([li(0, 0), stw(0, SINCE, 11)]);
+        if matches!(self.reaction.di, Di::Toward | Di::Away) {
+            // Each frame anew: a throw can swing it round to the other side first.
+            let toward = self.reaction.di == Di::Toward;
+            let (left, right) = (SIDES + 4, SIDES + 8);
+            let (you_left, you_right) = if toward { (left, right) } else { (right, left) };
+            a.put([stw(0, DI_Y, 11)])
+                .put([lfs(0, YOUR_X, 10), lfs(1, X, 31)])
+                .put([lwz(6, you_right, 10), fcmpu(0, 1)])
+                .branch(When::Greater, "side")
+                .put([lwz(6, you_left, 10)])
+                .label("side")
+                .put([stw(6, DI_X, 11)]);
+        }
+        a.put([lwz(0, HOLD, 11), cmpwi(0, 0)])
             .branch(When::Greater, "chosen");
-        match self.reaction.di {
-            Di::None => {
-                a.put([li(0, 0), stw(0, DI_X, 11), stw(0, DI_Y, 11)]);
-            }
-            Di::Random => {
-                dice(a, 9);
-                a.put([slwi(6, 0, 3), add(6, 10, 6)])
-                    .put([lwz(0, DIRECTIONS, 6), stw(0, DI_X, 11)])
-                    .put([lwz(0, DIRECTIONS + 4, 6), stw(0, DI_Y, 11)]);
-            }
-            Di::Toward | Di::Away => {
-                let toward = self.reaction.di == Di::Toward;
-                let (left, right) = (SIDES + 4, SIDES + 8);
-                let (you_left, you_right) = if toward { (left, right) } else { (right, left) };
-                a.put([li(0, 0), stw(0, DI_Y, 11)])
-                    .put([lfs(0, YOUR_X, 10), lfs(1, X, 31)])
-                    .put([lwz(6, you_right, 10), fcmpu(0, 1)])
-                    .branch(When::Greater, "side")
-                    .put([lwz(6, you_left, 10)])
-                    .label("side")
-                    .put([stw(6, DI_X, 11)]);
-            }
+        if self.reaction.di == Di::Random {
+            dice(a, 9);
+            a.put([slwi(6, 0, 3), add(6, 10, 6)])
+                .put([lwz(0, DIRECTIONS, 6), stw(0, DI_X, 11)])
+                .put([lwz(0, DIRECTIONS + 4, 6), stw(0, DI_Y, 11)]);
         }
         dice(a, 3);
         a.put([slwi(6, 0, 2), add(6, 10, 6), lwz(0, SIDES, 6), stw(0, TECH_X, 11)]);
@@ -262,16 +261,24 @@ impl Reacts {
             .label("di")
             .put([lwz(7, DI_X, 11), lwz(8, DI_Y, 11), li(6, 0), li(12, 0)])
             // As if held before: a new push would also be smash DI.
-            .put([stw(7, LAST_STICK_X, 31), stw(8, LAST_STICK_Y, 31)])
-            .branch(When::Always, "write");
+            .put([stw(7, LAST_STICK_X, 31), stw(8, LAST_STICK_Y, 31)]);
+        // It can land at once.
+        ready_to_tech(a, "write");
+        a.branch(When::Always, "write");
     }
 
     /// Between hits. Goes to "write" with r7, r8 = the stick, r6 = the trigger, r12 = the buttons.
     fn free(&self, a: &mut Asm) {
-        a.label("free")
-            .put([cmpwi(8, 2)])
-            .branch(When::Equal, "wait")
-            .put([lbz(0, FLAGS_HITSTUN, 31), andi(0, 0, 2), cmpwi(0, 0)])
+        a.label("free").put([cmpwi(8, 2)]).branch(When::Equal, "wait");
+        // Tumbling, in hitstun or not: ready to tech, or not at all.
+        a.put([cmpwi(4, TUMBLE)])
+            .branch(When::Equal, "tumbles")
+            .put([addi(0, 4, -75), cmplwi(0, 17)])
+            .branch(When::NotLess, "no tumble")
+            .label("tumbles");
+        ready_to_tech(a, "no tumble");
+        a.label("no tumble");
+        a.put([lbz(0, FLAGS_HITSTUN, 31), andi(0, 0, 2), cmpwi(0, 0)])
             .branch(When::NotEqual, "tumble");
         if self.reaction.after == After::Fights {
             a.branch(When::Always, "cpu");
@@ -297,7 +304,10 @@ impl Reacts {
         match self.reaction.after {
             After::Fights => {}
             After::Nothing => {
-                a.put([cmpwi(4, 38)]).branch(When::Equal, "tumble");
+                a.put([cmpwi(4, TUMBLE)])
+                    .branch(When::Equal, "tumble")
+                    .put([addi(0, 4, -75), cmplwi(0, 17)])
+                    .branch(When::Less, "tumble");
             }
             After::Escapes => {
                 // Counted from when it can act.
@@ -330,11 +340,8 @@ impl Reacts {
             .branch(When::Always, "write");
 
         a.label("tumble")
+            // To the side the tech goes.
             .put([lwz(7, TECH_X, 11), li(8, 0), li(6, 0), li(12, 0)])
-            .put([li(0, 0xff), stb(0, SINCE_L_BEFORE, 31), stb(0, SINCE_L, 31)])
-            .put([lwz(0, TECHS, 11), cmpwi(0, 0)])
-            .branch(When::Equal, "write")
-            .put([li(0, 0), stb(0, SINCE_L, 31)])
             .branch(When::Always, "write");
 
         a.label("cpu")
@@ -360,6 +367,14 @@ impl Reacts {
             .put([stw(6, TRIGGER, 31), stw(12, BUTTONS, 31)])
             .branch(When::Always, "skip");
     }
+}
+
+/// Press L in time for a tech, or don't; goes to `missed` in the second case.
+fn ready_to_tech(a: &mut Asm, missed: &'static str) {
+    a.put([li(0, 0xff), stb(0, SINCE_L_BEFORE, 31), stb(0, SINCE_L, 31)])
+        .put([lwz(0, TECHS, 11), cmpwi(0, 0)])
+        .branch(When::Equal, missed)
+        .put([li(0, 0), stb(0, SINCE_L, 31)]);
 }
 
 fn cpu_start(a: &mut Asm, behaviour: i32) {

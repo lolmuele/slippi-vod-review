@@ -649,6 +649,10 @@ mod tests {
         assert_eq!(g.stick(), [0.0, 0.0]);
         assert!(!g.frame(241, false, false));
         assert_eq!(g.stick(), [1.0, 0.0], "thrown");
+        // Swung to the other side of P1 before it is let go.
+        g.set(0xb0, (-20.0f32).to_bits());
+        g.frame(241, false, false);
+        assert_eq!(g.stick(), [-1.0, 0.0]);
     }
 
     #[test]
@@ -721,7 +725,16 @@ mod tests {
                 ..Reaction::default()
             });
             for _ in 0..20 {
+                g.set(0x18c4, 0);
+                g.frame(HIT, true, false);
+                assert_eq!(g.techs(), want, "it can land right after the hitlag");
                 g.hit();
+                assert_eq!(g.techs(), want);
+            }
+            // Still tumbling after the hitstun, with nothing to press meanwhile.
+            for action in [HIT, 38] {
+                g.m.mem.insert(FIGHTER + 0x680, 30);
+                g.frame(action, false, false);
                 assert_eq!(g.techs(), want);
             }
             // Missed: up from the floor, or to a side.
