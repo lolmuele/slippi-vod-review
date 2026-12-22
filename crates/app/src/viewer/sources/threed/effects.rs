@@ -25,7 +25,7 @@ use svr_render3d::effects::dispatch::{self, Anchor, Facing, Size, Thing};
 use svr_render3d::effects::events::{
     Begins, DEATH_BLAST_MODEL, DeathKind, FighterFrame, STAR_KO_TWINKLE, ScreenKo, StarKo, StateFrame,
     begins, carried_keeps_effects, damage_frames, hit_point, keeps_effects, keeps_trail, landed_between,
-    last_death, parting_events, script_events, state_left, wipes,
+    last_death, parting_events, script_events, state_left, swallowed, wipes,
 };
 use svr_render3d::effects::hits::{self, Landed, SparkLimits};
 use svr_render3d::effects::items as item_list;
@@ -1010,9 +1010,10 @@ fn hits(
         for hit in damage_frames(percent, frame - HIT_SHOWS, frame) {
             let Some(now) = state(hit) else { continue };
             // a throw's own damage, as it lets go, has no spark (`ftCo_800DDDE4`)
-            if state(hit - 1)
-                .is_some_and(|b| b.state != now.state && THROWN.iter().any(|r| r.contains(&b.state)))
-            {
+            if state(hit - 1).is_some_and(|b| {
+                b.state != now.state && THROWN.iter().any(|r| r.contains(&b.state))
+                    || swallowed(b.state, now.state)
+            }) {
                 continue;
             }
             let (pos, landed) = match landing(fighters, places, game, k, hit) {
@@ -1703,25 +1704,25 @@ fn moves(lib: &EffectLibrary, fighters: &[Fighter], game: &GameFrames, frame: Fr
             let s = track.at(usize::try_from(n - game.first).ok()?)?;
             (s.present && shown(&models, k, s.character)).then_some(*s)
         };
-        // the frames the script raised each flag on
-        let flags: Vec<(i32, u8)> = if list.iter().any(|m| needs_flags(m)) {
+        // the frames the script raised each flag on, and those the last action's did as it was left
+        let (flags, parted) = if list.iter().any(|m| needs_flags(m)) {
             let at = |n: Frame| state_at(fighters, &models, track, game.first, k, n);
-            script_events(
-                &f.assets.code,
-                at,
-                |st| f.assets.script(st),
-                frame - MOVE_LOOKBACK,
-                frame,
+            let script = |st| f.assets.script(st);
+            let (code, from) = (&f.assets.code, frame - MOVE_LOOKBACK);
+            let raised = |events: Vec<(i32, Event)>| -> Vec<(i32, u8)> {
+                let raised = events.into_iter().filter_map(|(n, e)| match e {
+                    Event::Flag { bit } => Some((n, bit)),
+                    Event::Var { idx, value } if value != 0 => Some((n, moves::VAR + idx)),
+                    _ => None,
+                });
+                raised.collect()
+            };
+            (
+                raised(script_events(code, at, script, from, frame)),
+                raised(parting_events(code, at, script, from, frame)),
             )
-            .into_iter()
-            .filter_map(|(n, e)| match e {
-                Event::Flag { bit } => Some((n, bit)),
-                Event::Var { idx, value } if value != 0 => Some((n, moves::VAR + idx)),
-                _ => None,
-            })
-            .collect()
         } else {
-            Vec::new()
+            (Vec::new(), Vec::new())
         };
         let joints = Joints::new(f, track, game.first);
         // how far it went on frame `n`, sideways
@@ -1745,6 +1746,7 @@ fn moves(lib: &EffectLibrary, fighters: &[Fighter], game: &GameFrames, frame: Fr
                 Some(moves::Now {
                     state: s.state,
                     flag: bit.is_some_and(|b| flags.contains(&(n, b))),
+                    parted: bit.is_some_and(|b| parted.contains(&(n, b))),
                     airborne: s.airborne,
                     turned: rebound
                         && went(n - 1).zip(went(n)).is_some_and(|(a, b)| {

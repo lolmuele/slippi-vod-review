@@ -411,10 +411,76 @@ fn own_joints(n: usize, more: u32, parts: Option<&PartMap>) -> (Vec<Option<usize
         .unzip()
 }
 
+/// The action states of a fighter Kirby breathes in, and of one coming out of him or of his star.
+pub const BREATHED_IN: u16 = 288;
+pub const LET_OUT: u16 = 292;
+
+/// How Kirby's mouth shrinks those he breathes in, from his own attributes.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Mouth {
+    /// Where it is, from his place: the way he faces, and up (+0x38).
+    at: [f32; 2],
+    /// How near they begin to shrink (+0x40), and by how much at most (+0x44).
+    near: f32,
+    shrink: f32,
+    /// How many frames they take to grow back: a count (+0x70), and what of it a frame takes
+    /// (+0x64).
+    growing: f32,
+}
+
+impl Mouth {
+    /// Read with `attribute(offset)`.
+    pub fn read(attribute: impl Fn(u16) -> Option<f32>) -> Option<Mouth> {
+        Some(Mouth {
+            at: [attribute(0x38)?, attribute(0x3c)?],
+            near: attribute(0x40)?,
+            shrink: attribute(0x44)?.clamp(0.0, 1.0),
+            growing: (attribute(0x70)? / attribute(0x64)?).max(1.0),
+        })
+    }
+
+    /// The size of somebody at `them` whom Kirby, at `kirby` and facing `facing`, breathes in
+    /// (`ftCo_800BD39C`).
+    pub fn sucked(&self, kirby: [f32; 2], facing: f32, them: [f32; 2]) -> f32 {
+        let far = (them[0] - kirby[0] - self.at[0] * facing).hypot(them[1] - kirby[1] - self.at[1]);
+        if far < self.near {
+            1.0 - self.shrink + self.shrink * far / self.near
+        } else {
+            1.0
+        }
+    }
+
+    /// The size of somebody `frames` after coming out (`ftCo_800BE6AC`).
+    pub fn grown(&self, frames: f32) -> f32 {
+        1.0 - self.shrink + self.shrink * (frames / self.growing).clamp(0.0, 1.0)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::fighter::FighterAssets;
+
+    #[test]
+    fn those_breathed_in_shrink_and_grow_back() {
+        let own = |o| match o {
+            0x38 => Some(4.0),
+            0x3c => Some(3.0),
+            0x40 => Some(10.0),
+            0x44 => Some(0.8),
+            0x64 => Some(2.0),
+            0x70 => Some(20.0),
+            _ => None,
+        };
+        let m = Mouth::read(own).unwrap();
+        // far away, half way, and in the mouth of one facing left
+        assert_eq!(m.sucked([0.0, 0.0], -1.0, [-30.0, 3.0]), 1.0);
+        assert!((m.sucked([0.0, 0.0], -1.0, [-9.0, 3.0]) - 0.6).abs() < 1e-6);
+        assert!((m.sucked([0.0, 0.0], -1.0, [-4.0, 3.0]) - 0.2).abs() < 1e-6);
+        assert!((m.grown(0.0) - 0.2).abs() < 1e-6 && (m.grown(5.0) - 0.6).abs() < 1e-6);
+        assert_eq!(m.grown(40.0), 1.0);
+        assert_eq!(Mouth::read(|_| None), None);
+    }
 
     #[test]
     fn states_say_whose_move_they_are() {

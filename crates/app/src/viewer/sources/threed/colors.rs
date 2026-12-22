@@ -13,7 +13,7 @@ use svr_core::Frame;
 use svr_render3d::charged;
 use svr_render3d::colanim::{self, Lasting, Look, Table, id};
 use svr_render3d::copies::KIRBY;
-use svr_render3d::effects::events::{Begins, begins, damage_frames, script_events};
+use svr_render3d::effects::events::{Begins, begins, damage_frames, script_events, swallowed};
 use svr_render3d::effects::hits::element;
 use svr_render3d::item::ItemLibrary;
 use svr_render3d::material::{LightUse, Lighting};
@@ -278,7 +278,7 @@ fn one(
         if before.and_then(|b| shield_hit(&b, &now)) == Some(true) && anim.start(table, id::POWERSHIELD, 0) {
             anim.step(table, lasting(body), &mut spawned);
         }
-        if hits.contains(&n) {
+        if hits.contains(&n) && !before.is_some_and(|b| swallowed(b.state, now.state)) {
             // the hit's flash, by its element and strength, run once at once (`ftCo_8008DA4C`)
             let (elem, knockback) = match landing(fighters, places, game, k, n) {
                 Some((_, l)) => (l.element, l.knockback),

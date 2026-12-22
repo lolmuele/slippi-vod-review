@@ -394,6 +394,7 @@ fn over(
             state: s.state,
             starts,
             carried: starts && begins_with(a, before, s) == Begins::Carried,
+            parting,
             events,
             stunned: DAMAGE.contains(&s.state) && s.misc > 0.0,
             hand,

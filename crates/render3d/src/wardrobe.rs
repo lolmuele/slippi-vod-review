@@ -140,6 +140,8 @@ pub struct Step {
     pub starts: bool,
     /// It carries the last one on ([`crate::effects::events::Begins::Carried`]).
     pub carried: bool,
+    /// The script commands of the action before that ran on it, in that one's last step.
+    pub parting: Vec<Event>,
     /// The script commands that ran on it.
     pub events: Vec<Event>,
     /// Still in hitstun (in the damage states).
@@ -504,6 +506,21 @@ impl<'a> Wearing<'a> {
     }
 
     /// The next frame.
+    /// Carry out script commands.
+    fn run(&mut self, s: &Step, events: &[Event]) {
+        for e in events {
+            match e {
+                Event::GroupsBack => self.worn.groups.clone_from(&self.base),
+                _ => self.of.event(&mut self.worn, self.code, s, e),
+            }
+            if let Event::Var { idx, value } = e
+                && let Some(v) = self.vars.get_mut(usize::from(*idx))
+            {
+                *v = *value;
+            }
+        }
+    }
+
     pub fn step(&mut self, s: &Step) {
         let (of, code) = (self.of, self.code);
         let starts = s.starts || self.last.is_none();
@@ -518,6 +535,9 @@ impl<'a> Wearing<'a> {
         }
         if starts {
             let keeps = self.last.is_some_and(|(l, _)| same_move(code, l, s.state));
+            if keeps {
+                self.run(s, &s.parting);
+            }
             let mut w = of.plain();
             w.groups.clone_from(&self.base);
             if keeps {
@@ -553,18 +573,8 @@ impl<'a> Wearing<'a> {
             }
         }
         self.held = s.hand;
+        self.run(s, &s.events);
         let (w, vars) = (&mut self.worn, &mut self.vars);
-        for e in &s.events {
-            match e {
-                Event::GroupsBack => w.groups.clone_from(&self.base),
-                _ => of.event(w, code, s, e),
-            }
-            if let Event::Var { idx, value } = e
-                && let Some(v) = vars.get_mut(usize::from(*idx))
-            {
-                *v = *value;
-            }
-        }
         if hurt(s.state) && (starts || self.last.is_some_and(|(_, stunned)| stunned) && !s.stunned) {
             of.wince(w, code, starts);
         }
@@ -880,6 +890,13 @@ mod tests {
             ],
         );
         assert!(worn.groups[1] == 1 && worn.empty_handed);
+        // his mouth opens in the last step before someone is in it
+        let mut caught = step(374, true, Vec::new());
+        caught.parting = run[0].events.clone();
+        let before = step(371, true, Vec::new());
+        assert_eq!(w.wear("Kb", &[before.clone(), caught.clone()]).groups[1], 1);
+        caught.state = 14;
+        assert_eq!(w.wear("Kb", &[before, caught]).groups[1], w.plain().groups[1]);
         assert_eq!(w.wear("Mr", &run), w.plain());
     }
 

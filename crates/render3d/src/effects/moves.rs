@@ -397,6 +397,8 @@ pub struct Now {
     pub state: u16,
     /// Its script raised the effect's flag.
     pub flag: bool,
+    /// The script of the action it left on this frame did, in its last step.
+    pub parted: bool,
     pub airborne: bool,
     /// It goes the other way than the frame before.
     pub turned: bool,
@@ -939,7 +941,7 @@ pub const MOVES: &[MoveEffect] = &[
         VAR,
         0x49A,
         &[At::Raw(Y_ROT_N)],
-        Some(&[353, 354, 371, 372]),
+        Some(&[353, 354, 356, 357, 371, 372, 374, 375]),
     ),
     on(&["Kb"], &[393, 396], 0x49B, &[At::Raw(Y_ROT_N)], None),
     on(&["Kb"], &[395, 398], 0x49C, &[At::Raw(Y_ROT_N)], None),
@@ -1097,7 +1099,16 @@ pub fn spans(
             Start::Reach(_) => is_on && before(n).is_none_or(|b| !on.contains(&b)),
             Start::EnterFrom { from, .. } => is_on && before(n).is_some_and(|b| from.contains(&b)),
             Start::Leave(_) => !is_on && before(n).is_some_and(|b| on.contains(&b)),
-            Start::Raised { .. } | Start::Toggle { .. } => is_on && s.flag,
+            Start::Toggle { .. } => is_on && s.flag,
+            Start::Raised { .. } | Start::First { .. }
+                if s.parted
+                    && before(n).is_some_and(|b| on.contains(&b))
+                    && (m.keep.is_none() || keep(s.state)) =>
+            {
+                let raised = |g: i32| now(g).is_some_and(|s| s.flag);
+                matches!(m.start, Start::Raised { .. }) || !(run_start(n - 1)..n).any(raised)
+            }
+            Start::Raised { .. } => is_on && s.flag,
             Start::First { .. } => {
                 let raised = |g: i32| now(g).is_some_and(|s| s.flag);
                 is_on && s.flag && !(run_start(n)..n).any(raised)
@@ -1195,6 +1206,24 @@ mod tests {
     }
 
     #[test]
+    fn a_flag_raised_in_an_actions_last_step_counts() {
+        let inhale = MOVES.iter().find(|m| m.id == 0x49A).unwrap();
+        // someone is caught (374) or he is hit (75) as the script raises the flag, on frame 10
+        let spans = |next: u16| {
+            let now = |n: i32| {
+                let state = if n < 10 { 371 } else { next };
+                (0..30).contains(&n).then(|| Now {
+                    parted: n == 10,
+                    ..on_frame(state, false)
+                })
+            };
+            spans(inhale, now, 20, 20, 1)
+        };
+        assert_eq!(spans(374), [(10, None)]);
+        assert_eq!(spans(75), []);
+    }
+
+    #[test]
     fn a_zip_leaves_sparks_from_its_second_frame_on() {
         let zip = MOVES
             .iter()
@@ -1239,6 +1268,7 @@ mod tests {
         Now {
             state,
             flag,
+            parted: false,
             airborne: false,
             turned: false,
             carried: Carried::No,

@@ -14,7 +14,7 @@ use glam::{Mat4, Vec3};
 use std::sync::Arc;
 use svr_core::Frame;
 use svr_render3d::colanim;
-use svr_render3d::copies::KIRBY;
+use svr_render3d::copies::{BREATHED_IN, KIRBY, LET_OUT, Mouth};
 use svr_render3d::effects::PosedEffect;
 use svr_render3d::effects::events::{ScreenKo, StarKo};
 use svr_render3d::fighter::{FighterAssets, NANA, character_code};
@@ -190,6 +190,36 @@ fn centre(meshes: &[WorldMesh]) -> Option<Vec3> {
 /// Common action states of a fighter holding someone: `Catch` (212) .. `ThrowLw` (222).
 const HOLDING: std::ops::RangeInclusive<u16> = 212..=222;
 
+/// The size of fighter `k` on frame index `i` while a Kirby breathes it in or it comes back out
+/// ([`Mouth`]), if so.
+fn mouthed(fighters: &[Fighter], game: &GameFrames, k: usize, i: usize) -> Option<f32> {
+    let track = game.players.get(fighters.get(k)?.track)?;
+    let s = track.at(i)?;
+    if !matches!(s.state, BREATHED_IN | LET_OUT) {
+        return None;
+    }
+    let kirbys = fighters
+        .iter()
+        .filter(|f| f.assets.code == KIRBY && f.track != fighters[k].track);
+    if s.state == LET_OUT {
+        let mouth = kirbys
+            .into_iter()
+            .find_map(|f| Mouth::read(|o| f.assets.special_attribute(o)))?;
+        let same = |j: &usize| track.at(*j).is_some_and(|b| b.state == LET_OUT);
+        let since = (0..i).rev().take_while(same).count();
+        return Some(mouth.grown(since as f32));
+    }
+    // (as it was before it moved on this frame; it starts at the end of its first)
+    let before = track.at(i.checked_sub(1)?).filter(|b| b.state == s.state)?;
+    let them = [before.x, before.y];
+    let sizes = kirbys.filter_map(|f| {
+        let by = game.players.get(f.track)?.at(i - 1)?;
+        let mouth = Mouth::read(|o| f.assets.special_attribute(o))?;
+        Some(mouth.sucked([by.x, by.y], by.facing, them))
+    });
+    sizes.min_by(f32::total_cmp)
+}
+
 /// Who throws fighter `k` (in state `state` at `(x, y)`) on frame index `i`: of the other tracks'
 /// shown fighters that have an animation for a victim in that state, one holding someone
 /// (grab or throw states) first, then the nearest. The replay doesn't name the thrower; this is
@@ -275,6 +305,9 @@ pub fn pose(
             let Some(mut puppet) = track.and_then(|t| puppets::puppet(f, t, game.first, i, &by)) else {
                 return Look::default();
             };
+            if let (Some(size), Some(top)) = (mouthed(fighters, game, k, i), puppet.joints.first_mut()) {
+                top.scale = top.scale.map(|v| v * size);
+            }
             let sway = track.and_then(|t| hang::dress(f, t, game.first, i, &by, winds, &mut puppet));
             let st = track.map_or_else(Status::default, |t| status(s, frame, t, i));
             // a star KO flies into the background

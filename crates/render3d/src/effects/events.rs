@@ -663,6 +663,13 @@ pub fn damage_frames(at: impl Fn(i32) -> Option<f32>, from: i32, to: i32) -> Vec
         .collect()
 }
 
+/// Whether damage taken as a fighter goes from state `before` to `now` is a swallow's, which
+/// shows no hit: caught by Yoshi's tongue (his own or Kirby's), in Kirby's mouth
+/// (`ftCo_800DE2CC` without a damage state after it).
+pub fn swallowed(before: u16, now: u16) -> bool {
+    matches!((before, now), (276, 277) | (289, 290..=292) | (331, 332))
+}
+
 /// Where a hit's spark shows: between the hit fighter's middle and the nearest other fighter's,
 /// at most `reach` from the hit one.
 pub fn hit_point(victim: Vec3, attackers: impl IntoIterator<Item = Vec3>, reach: f32) -> Vec3 {
@@ -719,6 +726,12 @@ mod tests {
         assert!(near(54, Vec3::new(0.0, -14.25, -51.0)));
         assert!(k.place_on(93).is_some_and(|p| p.y < -50.0));
         assert_eq!(k.place_on(94), None);
+    }
+
+    #[test]
+    fn a_swallow_is_no_hit() {
+        assert!(swallowed(276, 277) && swallowed(289, 292) && swallowed(289, 290));
+        assert!(!swallowed(288, 84) && !swallowed(276, 88) && !swallowed(277, 277));
     }
 
     #[test]
