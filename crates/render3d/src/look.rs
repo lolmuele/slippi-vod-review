@@ -819,6 +819,13 @@ mod tests {
     const CHAIN: [Option<usize>; 4] = [None, Some(0), Some(1), Some(2)];
 
     #[test]
+    fn the_judge_has_an_action_for_each_number() {
+        assert_eq!((judge_number(355), judge_number(363)), (Some(1), Some(9)));
+        assert_eq!((judge_number(364), judge_number(372)), (Some(1), Some(9)));
+        assert_eq!((judge_number(354), judge_number(373)), (None, None));
+    }
+
+    #[test]
     fn copies_run_the_code_of_what_they_copy() {
         assert_eq!(original(0x36), 0x36);
         assert_eq!(original(0x88), 0x36);

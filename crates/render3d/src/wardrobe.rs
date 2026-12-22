@@ -871,6 +871,8 @@ mod tests {
         // a Link's bow through its aiming and shot
         assert!(same_move("Lk", 344, 346) && !same_move("Lk", 349, 14));
         assert!(!same_move("Mr", 344, 346));
+        // the Judge keeps its number between the ground and the air
+        assert!(same_move("Gw", 357, 366) && same_move("Gw", 366, 357) && !same_move("Gw", 357, 358));
         // Kirby's full mouth, but not on breathing in again or swallowing
         assert!(same_move("Kb", 358, 359) && !same_move("Kb", 359, 367));
         let w = wardrobe();

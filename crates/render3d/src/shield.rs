@@ -315,6 +315,25 @@ mod tests {
     }
 
     #[test]
+    fn a_trigger_let_go_of_keeps_its_last_pressure() {
+        let look = Look {
+            full_health: 60.0,
+            smallest: 0.15,
+            pressure_size: [1.0, 1.0],
+            light_alpha: 128.0,
+            dead_zone: 0.25,
+            colors: Vec::new(),
+            ko_colors: Vec::new(),
+            ko_size: 1.0,
+        };
+        assert_eq!(look.pressure([1.0]), 1.0);
+        assert_eq!(look.pressure([0.625, 1.0]), 0.5);
+        assert_eq!(look.pressure([0.0, 0.1, 0.625, 1.0]), 0.5);
+        assert_eq!(look.pressure([0.0, 0.0]), 0.0);
+        assert_eq!(look.pressure([]), 0.0);
+    }
+
+    #[test]
     fn each_model_starts_with_its_action() {
         let list = [
             (14, false),

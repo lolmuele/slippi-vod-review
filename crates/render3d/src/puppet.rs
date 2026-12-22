@@ -713,6 +713,21 @@ mod tests {
     }
 
     #[test]
+    fn ice_turns_steadily_at_a_speed_of_its_own() {
+        let p = Posing {
+            ice_turns: [-0.1, -0.2],
+            ..Posing::default()
+        };
+        assert_eq!(p.ice_turn(0, 7), 0.0);
+        for dice in 0..50 {
+            let one = p.ice_turn(1, dice);
+            assert!((-0.2..=-0.1).contains(&one), "{one}");
+            assert!((p.ice_turn(5, dice) - 5.0 * one).abs() < 1e-5);
+        }
+        assert_eq!(Posing::default().ice_turn(30, 3), 0.0);
+    }
+
+    #[test]
     fn steps_add_up_to_a_steady_move() {
         // six frames: each step's share leaves equal pieces
         let (mut now, to) = (srt(0.0, 0.0), srt(6.0, 0.6));

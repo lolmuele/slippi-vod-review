@@ -82,7 +82,7 @@ It is written so that independent agents can each pick up one step, finish it, a
 | 6.4 | Source switching (2D ⇄ video) | 6.3 | done |
 | 6.5 | HQ 3D render backend (melee-3d-viewer in a headless browser → video) | R2, 6.2 | todo |
 | 6.6 | Live 3D view (Rust port of melee-3d-viewer's renderer) | R2, 2.3 | done (first version; open work in 6.7) |
-| 6.7 | 3D view polish and missing pieces (follow-ups to 6.6) | 6.6 | in progress (parts 1–2 merged: replay reading, shield draw order, status tints, stage backgrounds; part 3: particles, hit sparks, dust, sword trails, Fox/Falco shine and Firebird, game-like follow camera; part 4: the game's camera ported from the decompilation; part 5: Pokémon Stadium's screen, stage and hit quakes, script effects and launch smoke from the decompilation; part 6: element hit effects and the special moves' own effects from the decompilation, Firefox's body turn; part 7: the game's colour animations, shields, shield hits and breaks, the KO blast's colours, Illusion/Phantasm afterimages and more fighters' move effects, all from the decompilation; part 8 in progress: the remaining effects, branch `step/6.7-3d-part8`; open items listed in the step) |
+| 6.7 | 3D view polish and missing pieces (follow-ups to 6.6) | 6.6 | done (parts 1–2 merged: replay reading, shield draw order, status tints, stage backgrounds; part 3: particles, hit sparks, dust, sword trails, Fox/Falco shine and Firebird, game-like follow camera; part 4: the game's camera ported from the decompilation; part 5: Pokémon Stadium's screen, stage and hit quakes, script effects and launch smoke from the decompilation; part 6: element hit effects and the special moves' own effects from the decompilation, Firefox's body turn; part 7: the game's colour animations, shields, shield hits and breaks, the KO blast's colours, Illusion/Phantasm afterimages and more fighters' move effects, all from the decompilation; part 8: every remaining effect, items, held items, props, poses, hair and capes, stages' own logic, lighting, Kirby's copies and the game's HUD, cross-checked with the decompilation; what is left is listed in the step) |
 | 7.1 | Take-over stage A (simplest working approach from R3) | R3, 6.1 | todo |
 | 7.2 | Take-over UX in the viewer | 7.1, 2.3 | todo |
 | 7.3 | Take-over stage B: patched playback Dolphin (optional) | 7.2 | todo |
@@ -264,6 +264,9 @@ but they aren't tested), live spectating of games in progress.
 | 2026-12-17 | 3D **the decompilation may be used for all of the 3D renderer**, drawing and timing included (how effects are drawn, blended and aged), not only its logic. Same limits: our own code, no decompilation code copied, no game data or generated tables in the repo | Owner's decision (2026-12-17): matching how things look by trial and error took too long |
 | 2026-12-18 | HQ renders **have no music**: the render user folder turns on the playback Dolphin's own optional code `$Optional: Game Music OFF` (`GameSettings/GALE01.ini`, `[Gecko_Enabled]`, cheats on). The watch window keeps the music. Renders also run with **no speed limit and VSync off** | Owner's issues. The playback Dolphin ships the code for this; turning it on is one line in our own user folder, and the sound effects stay. VSync is the likeliest cap on the dump speed that R1 couldn't explain; both are unmeasured until someone runs a render with Dolphin |
 | 2026-12-18 | The **HQ video's volume and mute** are app-wide settings (`video_volume`, `video_muted`, additive in `crates/core`), not per tab or per session | One machine's speakers; a session opened elsewhere shouldn't change them |
+| 2026-12-22 | 3D **the game's own HUD is drawn from the disc** (`svr_render3d::hud`: percents, stocks, emblems, clock, Ready/GO!, name tags, lenses, edge arrows). The app's text HUD, with the frame number, stays for the 2D view and when the files can't be read | Owner's request: the textures come from the ISO anyway |
+| 2026-12-22 | 3D **the game's dice are our own, seeded by frame and player**: what the game picks at random (spark kinds, dust directions, Battlefield's changes, the big screen) looks right but isn't the same pick as in the match; the same frame always looks the same | The replay records the random seed per frame, but the calls between two frames can't be replayed without running the game |
+| 2026-12-22 | 3D **what the replay leaves out is worked out from the frames before**, in passes over the whole game when it loads (`wear::Cues`) or by looking back a bounded number of frames: charge levels, Kirby's ability, faces and hands, effects still running, hair and capes (90 frames back) | Any frame can be shown without playing up to it; seeking stays immediate |
 
 ---
 
@@ -946,7 +949,7 @@ Goal: at frame N of a replay, hand control of port X to a real controller with t
     `crates/replay/src/{items,stage_events}.rs`. Sources used are listed in `crates/render3d/THIRD_PARTY_NOTICES`.
   - The 6.6 work branches (`step/6.6-3d-*`) are all merged into `main` through `step/6.6-3d-port`; start new work from `main`.
 - **Do (no owner decision needed; work them out by observation in Dolphin, the replay data, HSDLib or public facts):**
-  - [ ] Status tints: match the game. Some of ours are invented (e.g. Puff tinted pale blue in Rest and other intangible frames, where
+  - [x] Status tints: match the game. Some of ours are invented (e.g. Puff tinted pale blue in Rest and other intangible frames, where
         the game shows no tint). Add the white glow on both fighters during the match entry (`EntryStart`/`EntryEnd`).
         _Done (fitted to frame dumps): no tint for dodges, ledge, throws, Rest or hits; white in `EntryStart`/`EntryEnd`; a white pulse
         every 11 frames for the 120 invulnerable frames after a respawn. Still open: the smash-charge flash, element hit flashes
@@ -964,19 +967,21 @@ Goal: at frame N of a replay, hand control of port X to a real controller with t
         _Part 5: the stage's looping quake (Pokémon Stadium while its fields change), the big screen's camera subject
         during a transformation announcement, hit quakes by hitstun (flying hits, hits while lying down, ground bounces,
         shield breaks), quakes ordered by strength as the game runs them. Still open: character moves' shakes._
-  - [ ] Stage backgrounds: FD's galaxy and grid backgrounds are dark in ours; Battlefield's background is a bright swirl where the game
+  - [x] Stage backgrounds: FD's galaxy and grid backgrounds are dark in ours; Battlefield's background is a bright swirl where the game
         is dark. What decides FD's galaxy → grid switch (around frames 1900–2100 in some replays, not in others) is unknown.
         _Part 2: FD's galaxy shows (its joints are flagged hidden and shown by their animation's visibility tracks, which we
         dropped); each stage shows the background phase a match starts in (FD's galaxy, Battlefield's dark swirl) instead of
         every phase at once. Still open: Battlefield's swirl is too bright (its alpha is right, about 0.17, so overlapping
         layers add up: unexplained); the phase switches (FD's grid, Battlefield's warp, grid tunnel and sunset) need the
-        stage's timing._
-  - [ ] FoD leaves; FoD's pond (the game uses a reflection; a flat colour would be invented); Pokémon Stadium's big screen (what it shows
+        stage's timing._ _Part 8: the stages run their own logic (`stage_play.rs`): FD's steps counted from "GO!", Battlefield's
+        changes at random moments of our own (the game's dice aren't recorded)._
+  - [x] FoD leaves; FoD's pond (the game uses a reflection; a flat colour would be invented); Pokémon Stadium's big screen (what it shows
         when is unknown; its layers and `OV*` images are in the file). _Part 5 (decompilation, `grpstadium.c`): the screen
         shows the coming type's picture for the 601 frames of a transformation announcement and is black otherwise (the
         game's other pictures are random and its text isn't drawn), one layer at a time: no more flicker._ Rock field (`GrPs4.dat`) is by elimination only: check it once a
-        replay with a rock transformation is at hand.
-  - [ ] Particle effects: hit sparks, dust, landing/dash smoke, launch smoke, shield hit and shield break, the port-coloured KO column
+        replay with a rock transformation is at hand. _Part 8: FoD's mirror, jets and splashes; the big screen shows the clock, the
+        leader, close-ups and the match, with its text (`big_screen.rs`, `sis.rs`)._
+  - [x] Particle effects: hit sparks, dust, landing/dash smoke, launch smoke, shield hit and shield break, the port-coloured KO column
         and star after the blast explosion. HSDLib (MIT) has a portable particle system (`ParticleSystem.cs`, `ParticleGenerator.cs`,
         `Particle.cs`, `ParticleEncoding.cs`). Which effect the game spawns when, where and turned how must come from observation, not
         from melee-3d-viewer's `fx/` (decompilation-derived). The blast dome is a bit brighter than the game's.
@@ -1020,35 +1025,39 @@ Goal: at frame N of a replay, hand control of port X to a real controller with t
         hits' background flash (`lbBgFlash`), the bright flash on a hit's first frame (the game shows one, ours
         starts a frame later; the normal spark is particles only), our shield-break lightning weaker than the
         game's, the KO column flat red where the game's is red to white._
-  - [ ] Items: ~~item 0x38 is unidentified~~ _(part 7: 0x38/0x39 are Fox's and Falco's Illusion afterimages, drawn
+        _Part 8: all of these; see "6.7 part 8" in the notes for how, and for the few things still open._
+  - [x] Items: ~~item 0x38 is unidentified~~ _(part 7: 0x38/0x39 are Fox's and Falco's Illusion afterimages, drawn
         now)_ (6 frames under the stage in `lras-fod-fox-puff-v3.19.0.slp` from frame 1092); ~~items are drawn
         after see-through shields (draw order)~~ _fixed: shields are drawn after the items now._
   - [x] Replay reading: `stadiumTransformations.slp` (slippi-js test replay, v3.17) fails with "failed to fill whole buffer"; a v0.1.0
         replay screenshots at frame -123 instead of the asked frame. _Fixed in `crates/replay`: the scan lost the open frame before
         v2.2; events shorter than their version says are retried zero-padded; stage events before v3.18 are kept (see the notes)._
-  - [ ] Not yet checked for lack of a replay on the dev machine: the charge shot's size per charge (misc byte 4 is the charge power),
+  - [x] Not yet checked for lack of a replay on the dev machine: the charge shot's size per charge (misc byte 4 is the charge power),
         turnip faces and item material animations, Kirby's copy items (0x82–0x99), capes, Disable, Toad's spores, Pokémon and stage
-        items, whether inhaled (`CaptureWaitKirby`) or barrelled (`BarrelWait`) fighters are hidden.
-  - [ ] Windows: build and run the app with the 3D view on Windows (so far only the render3d crates were checked with `cargo check`).
+        items, whether inhaled (`CaptureWaitKirby`) or barrelled (`BarrelWait`) fighters are hidden. _Part 8: done from the
+        decompilation (`look.rs`, `props.rs`); Pokémon and stage items other than Shy Guys and Dream Land's fliers aren't used in
+        the replays the app is for and stay undrawn or plain._
+  - [ ] Windows: run the app with the 3D view on Windows (CI builds and tests it there; nobody has looked at the picture yet).
   - [x] Costume accessories: Jigglypuff's (flower, cap, headband, crown) are drawn (`svr_render3d::accessory`: a second joint tree in
         the costume's file, its root on the fighter's joint 6); Pichu's colours each show their own and Peach's second costume is
         Daisy's dress (`fighter::starting_parts` takes the costume). Rules from the decompilation; every colour checked against
-        Dolphin. _Still open: the cloth physics (the headband's ends hang stiffly; in the game they swing)._
+        Dolphin. _Still open: the cloth physics (the headband's ends hang stiffly; in the game they swing)._ _Part 8: they swing (`sway.rs`)._
 - **Kept for now, re-derive later by observation** (owner's decision 2026-12-09, see the decision log): DOL data offsets (`dol.ts`),
   a fighter's starting parts and the root-motion rule, item article indices and article drawing, Game & Watch's offsets, the Kirby
   hats groundwork. They came from melee-3d-viewer files that cite the decompilation.
-  - [ ] Re-derive each from Dolphin observation (RAM reads at public addresses, frame dumps) or public facts, and replace it.
+  _(2026-12-17: the owner allows the decompilation for all of the renderer, so re-deriving isn't needed any more.)_
+  - [x] Re-derive each from Dolphin observation (RAM reads at public addresses, frame dumps) or public facts, and replace it.
 - **Needs the owner's decision first** (the only written source is melee-3d-viewer code that its own headers say came from the
   decompilation; options per item: re-derive by observation, accept that source, or leave it out):
   - [x] Sword trails (Marth, Roy, Link): `fx/swordtrail.ts`. _Owner: re-derive by observation and HSDLib. Done in part 3
         (`render3d/src/trail.rs`): the fighter's own `SBM_AfterImageDesc`, the ribbon built like HSDLib's `AfterImageRenderer`,
         on/off from the action script's sword-trail events; matched to Roy's Blazer in Dolphin._
-  - [ ] Jigglypuff/Kirby Rollout spin: `rollout.ts`.
-  - [ ] The `0x04000000` second model root: `fighter.ts applyAnim`.
-  - [ ] Items held in the hand (hold pose, attachment): `itemhold.ts`, `parts.ts`. Items are drawn at the replay's item position for now.
-  - [ ] Puff's costume accessory (`PlyPurin<Col>Hat_TopN_joint`, e.g. the red flower): which joint it follows. Could be fitted by
+  - [x] Jigglypuff/Kirby Rollout spin: `rollout.ts`. _Part 8, from the decompilation._
+  - [x] The `0x04000000` second model root: `fighter.ts applyAnim`. _Part 8, from the decompilation._
+  - [x] Items held in the hand (hold pose, attachment): `itemhold.ts`, `parts.ts`. Items are drawn at the replay's item position for now. _Part 8, from the decompilation._
+  - [x] Puff's costume accessory (`PlyPurin<Col>Hat_TopN_joint`, e.g. the red flower): which joint it follows. Could be fitted by
         observation.
-  - [ ] Kirby's copy-ability hats.
+  - [x] Kirby's copy-ability hats. _Part 8, from the decompilation._
 - **Done when:** each item above is matched against the game in Dolphin or listed with the owner's decision.
 
 ### 7.1 Take-over stage A
@@ -2705,6 +2714,60 @@ _(Append here: gotchas, deviations from the plan, things the next agent must kno
     part fix, Jigglypuff's shield break (FD fixture 8389), the KO (FD fixture 3296), Luigi's Cyclone, a laser and a
     15% hit on Peach. Seen and left open: the camera sits a little lower than the game's in one Battlefield replay
     (Luigi, frames 12016–12027), and Battlefield's background phase differs there (galaxy against sunset).
+- **2026-12-22 · 6.7 part 8** — branch `step/6.7-3d-part8`: everything the 3D view still lacked, then a cross-check with the
+  decompilation (owner's decision of 2026-12-17). Modules are in `crates/render3d/src/` unless "app" is said
+  (`crates/app/src/viewer/sources/threed/`).
+  - **Order of a frame in the game**, which most timing questions come down to: fighters' hitlag, animation and script, input,
+    physics, map collision, accessories, attack collisions; then hair, HUD, camera; then effects and particles. An action the
+    *collision* phase starts (landing, bouncing) hasn't stepped yet when the frame is drawn; one the *input* phase starts has.
+    The last script step of an action runs on the frame another replaces it. Script clocks start a step early (`script.rs`).
+  - **Action changes** (`script.rs`, `wardrobe.rs` `same_move`, `colanim.rs` `kept_from`): an action starts anew, partway or carried
+    on. The game's change flags decide whether effects, colours, model parts and trails go on; the tables are from each
+    fighter's code. Colour animations step once more for every change, also for those the replay hides because two happen
+    within one frame (standing, falling or jumping in between: `stood_between`, `fell_between`, `jumped_between`).
+  - **Hits** (app `effects.rs`, `effects/hits.rs`): the hitbox is picked by where it touches and by the damage dealt; trades use the
+    attacker's last action one frame on; throws' hits without damage spark too (`taps`); a spark uses the way the victim
+    faced *before* the hit. `effects/knock.rs` has the knockback formula, for what a hit did to someone on the ground: driven into
+    the floor (0x406), buried, frozen (`Cues::struck`). The hurt pose of those comes from it as well.
+  - **Hitlag**: only the special moves' effects stand still in it (`MoveEffect::stops`); effects shared by all fighters, sparks and
+    particles run on. Sword trails and hanging joints stand still.
+  - **Move effects** (`effects/moves.rs`): one table for the fighters' code; `Start` has the ways one begins, `keep` the states it lasts
+    through. Effects started by code don't start again when an action is carried on.
+  - **Particles** (`particles/`): one list for the whole scene, newest first, ties by generator order. Generators stop with their
+    effect, their particles live on. Mirrored textures and pieces per joint are handled in `place.rs`/`draw.rs`.
+  - **Items** (`item.rs`, `look.rs`, `held.rs`, app `items.rs`, `item_effects.rs`): state tables are read from the DOL; `look.rs` is what
+    each item's code does to its model (spin, growth, fuse, charge size, hidden parts). Held items sit on the holder's hand and
+    stand still with it. Lasers that hit on the frame they appear aren't in the replay and are worked out.
+  - **Bodies** (`puppet.rs`, `facing.rs`, `stand.rs`, `rollout.rs`, `thrown.rs`): blending, shield tilt, lean, half turns, feet and bodies on
+    slopes, Rollout and Egg Roll, captives held, swallowed or in an egg. A thrown fighter's animation is in the *thrower's* file.
+  - **Hanging joints** (`sway.rs`, `chain.rs`, `gusts.rs`): hair, capes, tails, ropes and chains. They depend on what came before, so
+    they run in from 90 frames earlier; the floor under them is the stage's (`ground.rs`), flat on moving platforms.
+  - **Looks and faces** (`wardrobe.rs`, `shapes.rs`, app `wear.rs`): model parts, faces and hands from the scripts; Kirby's hats and copied
+    moves (`copies.rs`); full-charge glows counted from the frames (`charged.rs`); props such as trophy stands, the respawn
+    platform, Yoshi's egg and Kirby's star (`props.rs`).
+  - **Shields** (`shield.rs`): a light shield's size and transparency come from the recorded triggers (`Look::pressure`,
+    `PlayerState::trigger` in `twod/frames.rs`). This replaces part 7's "drawn at full press".
+  - **Stages** (`stage_play.rs`, `stage_scene.rs`, `stage_scene/particles.rs`, `stadium.rs`, `big_screen.rs`, `sis.rs`): their own logic, lights,
+    fog, shadows, FoD's mirror and jets, Whispy, Shy Guys, the big screen and its text. Files ending in `.usd` win over `.dat`.
+  - **HUD** (`hud.rs`): marks, lenses and digits run one frame behind the fighters, as in the game. "GAME!" never shows: replays stop
+    on the last hit's frame. Not done: the +1/−1 at a KO in time matches.
+  - **Camera** (`gamecam.rs`, app `follow.rs`): items it follows, quakes by scripts, items, stage and Whispy, screen KOs, two steps before
+    the first frame.
+  - **Ids**: `PlayerState.character` is the *external* id (Samus 16, Zelda 18, Sheik 19); replays' post-frame events use the internal one.
+  - **Comparing with Dolphin**: `tools/dolphin-ref/` still does it. A frame dump repeats its second picture, and long dumps slip by one
+    frame now and then: compare the clocks before believing a difference of one frame. To measure a tint, draw ours without
+    and with half of it and solve for the game's. `SVR_FX_DEBUG=1` prints the effects, hits, colours and items of a frame.
+  - **Correction** to part 7: its shield break is state 205 in `timeout-dl-puff-ditto-v3.19.1.slp`, not frame 8389 of the FD fixture.
+  - **Differs from the match on purpose**, because the replay doesn't record it: everything the game rolls dice for (decision log,
+    2026-12-22), e.g. which of two hit sparks shows, dust directions, Battlefield's backgrounds, how fast a frozen fighter spins,
+    Dr. Mario's pill colours.
+  - **Still open, all small**: attacks of two items meeting make no spark; gusts of Bob-ombs and G&W's manhole; Ness turning in
+    PSI Magnet; quakes of Yoshi's and Jigglypuff's rolls off walls; a frozen fighter bouncing off walls or KO'd toward the screen;
+    the smoke ring of Samus's bomb; Zelda drifting toward the camera in one tumble (cause unknown); Mewtwo's tail settles a little
+    differently; stages without a model in `stage.rs` (e.g. Hyrule Temple) stay 2D.
+  - **Never compared with Dolphin** (written from the decompilation only): Samus's forward throw, wall and air grapples, Young
+    Link's hookshot, Ness's yo-yo charges, Kirby's copies of DK, Mewtwo and G&W, Toad's spores, Kirby's copy of
+    Bowser's breath, Falcon Kick and the tornadoes on slopes, Quick Attack along the ground.
 - **2026-12-11 · I.1 (timeline issues)** — `viewer::events::EventLayout` replaces the `combined` bool. By-player rows are
   built in `TabEvents::tracks` from the `stocks.p*` tracks passed in; `viewer::tab::shown_rows` then hides those stock
   rows and orders player rows → markers → other event rows. Rows sort ranges before points so a point marker isn't

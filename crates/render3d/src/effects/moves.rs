@@ -1186,6 +1186,14 @@ mod tests {
     use super::*;
 
     #[test]
+    fn only_the_special_moves_effects_stop_in_hitlag() {
+        assert!(MOVES.iter().any(|m| m.fighters == SPACIES && m.stops()));
+        let floor = |m: &&MoveEffect| matches!(m.start, Start::DrivenIn(_));
+        assert!(MOVES.iter().filter(floor).all(|m| !m.stops()));
+        assert_eq!(MOVES.iter().filter(floor).count(), 1);
+    }
+
+    #[test]
     fn ids_make_what_the_game_makes() {
         // Fox's reflector: one model of his effect file, sized as the fighter
         let p = pieces(0x488);
