@@ -142,6 +142,8 @@ pub struct Hitbox {
     /// The hit sound's strength (0 to 7).
     pub severity: u8,
     pub ignore_scale: bool,
+    /// It can meet another attack's hitbox, and stop it or be stopped.
+    pub clanks: bool,
 }
 
 /// A script run out as a timeline.
@@ -442,6 +444,7 @@ impl Run<'_, '_> {
                     base_knockback: (w4 >> 23) as u16,
                     element: ((w4 >> 18) & 0x1f) as u8,
                     severity: ((w4 >> 6) & 7) as u8,
+                    clanks: w4 & (1 << 17) != 0,
                 })
             }
             12 | 13 => Self::hitbox_change(code, w)?,
@@ -500,6 +503,7 @@ impl Run<'_, '_> {
                     base_knockback: (w4 >> 23) as u16,
                     element: ((w4 >> 18) & 0x1f) as u8,
                     severity: ((w4 >> 7) & 7) as u8,
+                    clanks: w3 & (1 << 1) != 0,
                 })
             }
             12 | 13 => Self::hitbox_change(code, w)?,
@@ -700,7 +704,7 @@ mod tests {
                 cmd(11, 1 << 23 | 4 << 11 | 1 << 10 | 18),
                 (768 << 16) as u32 | 256,
                 ((-512i32 as u32 & 0xffff) << 16) | 128,
-                361 << 23 | 70 << 14,
+                361 << 23 | 70 << 14 | 1 << 1,
                 30 << 23 | 2 << 18 | 3 << 7,
                 cmd(21, 0),
                 cmd(19, 1 << 24 | 5),
@@ -725,7 +729,10 @@ mod tests {
             (h.angle, h.growth, h.set_knockback, h.base_knockback),
             (361, 70, 0, 30)
         );
-        assert_eq!((h.element, h.severity, h.ignore_scale), (2, 3, false));
+        assert_eq!(
+            (h.element, h.severity, h.ignore_scale, h.clanks),
+            (2, 3, false, true)
+        );
         assert_eq!(
             &events[1..],
             &[

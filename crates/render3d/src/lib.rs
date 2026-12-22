@@ -22,6 +22,7 @@ pub mod iso;
 pub mod material;
 pub mod motion;
 
+pub mod facing;
 pub mod fighter;
 pub mod gamecam;
 pub mod gx;

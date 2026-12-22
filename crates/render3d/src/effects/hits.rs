@@ -282,8 +282,26 @@ pub fn effect(
     }
 }
 
+/// Less than this much stronger than another attack, an attack is stopped by it (`ftCommonData`
+/// +0x3CC, in percent).
+const CLANK_RANGE: i32 = 9;
+
+/// Which of two attacks that meet are stopped, by what they deal: each that is makes a spark
+/// (`ftColl_80077970`).
+pub fn clank(damage: [f32; 2]) -> [bool; 2] {
+    let [a, b] = damage.map(|d| d as i32);
+    [a - CLANK_RANGE < b, b - CLANK_RANGE < a]
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn the_weaker_attack_is_stopped() {
+        assert_eq!(clank([3.0, 12.0]), [true, false]);
+        assert_eq!(clank([10.0, 12.0]), [true, true]);
+        assert_eq!(clank([12.0, 3.0]), [false, true]);
+    }
+
     use super::*;
     use crate::script::Hitbox;
 
@@ -302,6 +320,7 @@ mod tests {
             element,
             severity: 1,
             ignore_scale: false,
+            clanks: true,
         }
     }
 

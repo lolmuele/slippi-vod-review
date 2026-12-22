@@ -236,8 +236,14 @@ pub const ITEMS: &[ItemEffect] = &[
     // Bowser's flames (each one of four at random)
     it(&[0x64], When::Made, What::Flame(0x2EE5), Hold::SpaceSized),
     it(&[0x9A], When::Made, What::Flame(0xA028), Hold::SpaceSized),
-    // Mewtwo letting go of a Shadow Ball
-    it(&[0x70, 0x90], When::Launched, g(0x43), Hold::Fixed).joint(2),
+    // a Shadow Ball that hit a wall or the ground (0x40E)
+    it(
+        &[0x70, 0x90],
+        When::Enter(&[10, 11, 12, 13, 14, 15, 16, 17]),
+        g(0x43),
+        Hold::Fixed,
+    )
+    .joint(2),
     // the blasters' flash where a laser leaves them
     it(&[0x36, 0x37], When::Made, m(0xBBD), Hold::FixedAlong),
     it(&[0x88, 0x89], When::Made, m(0x80E8), Hold::FixedAlong),

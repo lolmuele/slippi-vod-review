@@ -30,6 +30,8 @@ pub struct Cues {
     needles: Vec<(usize, u32)>,
     /// Whose charge is full ([`svr_render3d::charged`]), from which frame index on.
     full: Vec<(usize, Option<&'static str>)>,
+    /// The frame indices Fox or Falco fire their blaster on.
+    shots: Vec<usize>,
     /// The camera shakes its scripts ask for, by frame index.
     shakes: Vec<(usize, Quake)>,
 }
@@ -42,6 +44,11 @@ impl Cues {
         set.take_while(|(i, ..)| over.contains(i))
             .find(|(_, k, _)| *k == idx)
             .map(|&(i, _, v)| (i, v))
+    }
+
+    /// Whether the blaster is fired on frame index `i`.
+    pub fn fires(&self, i: usize) -> bool {
+        self.shots.binary_search(&i).is_ok()
     }
 
     /// The camera shakes asked for on frame index `i`.
@@ -244,6 +251,16 @@ pub fn ahead(track: &PlayerTrack, i: usize) -> impl Iterator<Item = f32> {
         .map(|s| s.state_age)
 }
 
+/// Whether Fox's or Falco's code fires the blaster on `e` in action `state`: throwing backward,
+/// up or down (`ftFx_Throw_Anim`), or with the blaster itself (`ftFx_SpecialN_CreateBlasterShot`).
+fn fires(state: u16, e: &Event) -> bool {
+    match e {
+        Event::Flag { bit } => *bit == 0 && (220..=222).contains(&state),
+        Event::Var { idx, value } => *idx == 2 && *value != 0 && (341..=346).contains(&state),
+        _ => false,
+    }
+}
+
 /// How many frames back an action's start is looked for.
 const LONGEST_ACTION: usize = 600;
 
@@ -298,6 +315,9 @@ fn over(
         let all = parting.iter().chain(&events);
         cues.shakes
             .extend(all.filter_map(|e| Some((i, Quake::asked(e)?))));
+        if matches!(a.code.as_str(), "Fx" | "Fc") && events.iter().any(|e| fires(s.state, e)) {
+            cues.shots.push(i);
+        }
         cues.vars.extend(events.iter().filter_map(|e| match *e {
             Event::Var { idx, value } => Some((i, idx, value)),
             _ => None,
@@ -369,6 +389,7 @@ mod tests {
             vars: vec![(5, 1, 1), (8, 3, 1), (20, 1, 0)],
             needles: vec![(4, 1), (9, 2)],
             full: vec![(7, Some("Sk")), (12, None)],
+            shots: vec![6, 11],
             shakes: vec![
                 (3, Quake::Small),
                 (7, Quake::Large),
@@ -386,8 +407,18 @@ mod tests {
             [6, 7, 11, 12].map(|i| c.full(i)),
             [None, Some("Sk"), Some("Sk"), None]
         );
+        assert!(c.fires(11) && !c.fires(7));
         assert_eq!(c.shakes(7).collect::<Vec<_>>(), [Quake::Large, Quake::Small]);
         assert_eq!(c.shakes(8).count(), 0);
+    }
+
+    #[test]
+    fn a_throw_and_the_blaster_fire_by_other_commands() {
+        let flag = |bit| Event::Flag { bit };
+        let var = |idx, value| Event::Var { idx, value };
+        assert!(fires(220, &flag(0)) && !fires(219, &flag(0)) && !fires(221, &flag(3)));
+        assert!(fires(342, &var(2, 1)) && !fires(342, &var(2, 0)) && !fires(342, &var(0, 1)));
+        assert!(!fires(220, &var(2, 1)));
     }
 
     #[test]

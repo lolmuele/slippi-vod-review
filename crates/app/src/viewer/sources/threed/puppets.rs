@@ -9,6 +9,7 @@ use std::f32::consts::{FRAC_PI_2, PI};
 use svr_core::Frame;
 use svr_render3d::actions::stand_in;
 use svr_render3d::effects::moves;
+use svr_render3d::facing;
 use svr_render3d::fighter::FighterAssets;
 use svr_render3d::puppet::{Moment, Puppet};
 use svr_render3d::rollout;
@@ -80,15 +81,39 @@ pub(super) fn puppet<'a>(
             body.rot[2] = t.lean;
         }
     }
+    if let Some((_, round)) = turning(f, track, i).filter(|t| t.1 != 0.0)
+        && let Some(body) = p.joints.get_mut(f.assets.script_bone(TURNING_PART, true))
+    {
+        body.rot[1] = round;
+    }
     if let Some(worn) = wear::on(f, i) {
         f.assets.wardrobe.dress(&mut p.joints, worn);
     }
     Some(p)
 }
 
-/// Kirby's and Jigglypuff's jumps in the air (Kirby's with a hat after his own).
+/// Which way `f`'s model is turned on frame index `i`, and how far its body is on its way round
+/// (see [`facing::turned`]).
+fn turning(f: &Fighter, track: &PlayerTrack, i: usize) -> Option<(f32, f32)> {
+    let s = track.at(i)?;
+    if jumps_in_air(&f.assets.code, s.state) {
+        return Some((s.facing * FRAC_PI_2, 0.0));
+    }
+    facing::turned(&f.assets.code, track.follower, i, |j| {
+        let s = track.at(j).filter(|s| s.character == f.character)?;
+        Some(facing::Moment {
+            state: s.state,
+            age: s.state_age,
+            facing: s.facing,
+            percent: s.percent,
+        })
+    })
+}
+
+/// Kirby's, Jigglypuff's and Yoshi's jumps in the air (Kirby's with a hat after his own).
 fn jumps_in_air(code: &str, state: u16) -> bool {
     match code {
+        "Ys" => state == 27,
         "Kb" => (341..=350).contains(&state),
         "Pr" => (341..=345).contains(&state),
         _ => false,
@@ -112,7 +137,7 @@ pub(super) fn turned(f: &Fighter, track: &PlayerTrack, i: usize) -> f32 {
     if let Some(t) = rolling(f, track, i).and_then(|b| b.turn) {
         return t.way;
     }
-    let faces = s.facing * FRAC_PI_2;
+    let faces = turning(f, track, i).map_or(s.facing * FRAC_PI_2, |t| t.0);
     let code = f.assets.code.as_str();
     let (jump, shine) = (jumps_in_air(code, s.state), shine_turn(code, s.state));
     if !jump && !shine {
@@ -171,6 +196,8 @@ pub(super) fn joints(f: &Fighter, track: &PlayerTrack, first: Frame, n: Frame) -
 const LOOK_BACK: i32 = 600;
 /// `DamageFlyRoll`.
 const TUMBLING: u16 = 91;
+/// The common part a hit from behind turns (`FtPart_TransN`).
+const TURNING_PART: u8 = 1;
 /// The common part a Rollout turns (`FtPart_YRotN`).
 const ROLLING_PART: u8 = 3;
 

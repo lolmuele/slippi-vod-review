@@ -306,8 +306,15 @@ fn one(
                 out.background.push((n, id));
             }
             let level = table.levels.map_or(0, |l| l.level(knockback));
-            if anim.start(table, colanim::for_hit(elem, level), 0) {
+            // (one that turns somebody round and does nothing else has none)
+            let turned = elem == element::CAPE && !DAMAGE.contains(&now.state);
+            if !turned && anim.start(table, colanim::for_hit(elem, level), 0) {
                 anim.step(table, lasting(body), &mut spawned);
+                // let go of by a throw, in the thrower's animation phase: a fighter whose own
+                // comes after that (its action is a step further then) has this frame's step yet
+                if changed && now.hitlag <= 0.0 && now.state_age >= 2.0 {
+                    anim.step(table, lasting(body), &mut spawned);
+                }
             }
         }
         if n >= effects_from {

@@ -79,6 +79,11 @@ pub fn show(lib: &EffectLibrary, places: &Places, game: &GameFrames, frame: Fram
                 .or_insert(Track { frames: Vec::new() });
             t.frames.push((f, *it));
         }
+        for mut it in places.unseen(f) {
+            (it.x, it.y) = (it.x + it.vel[0], it.y + it.vel[1]);
+            let frames = vec![(f, it)];
+            tracks.insert((it.kind, it.spawn_id), Track { frames });
+        }
     }
     for ((kind, spawn), track) in &tracks {
         let (Some(&(first, _)), Some(&(last, _))) = (track.frames.first(), track.frames.last()) else {
@@ -302,18 +307,10 @@ fn hurts_owner(kind: u16) -> bool {
     kind <= 0x2a || matches!(kind, 0x3a | 0x3b)
 }
 
-/// Where on `hit` an item's hitbox came nearest one of the `targets` of the fighter at `port`, or
-/// of the item with spawn id `me`: how far it was off (0: it touched), the point on the target and the hitbox. The first that
-/// touches wins, as in the game.
-pub fn touching(
-    places: &Places,
-    game: &GameFrames,
-    port: Option<u8>,
-    me: Option<u32>,
-    hit: Frame,
-    targets: &[Target],
-) -> Option<(f32, Vec3, Hitbox)> {
-    let mut best: Option<(f32, Vec3, Hitbox)> = None;
+/// The hitboxes the items have on `hit`: each item as it was the frame before (or was made), the
+/// hitbox, and where its middle went from and to.
+fn hitboxes(places: &Places, game: &GameFrames, hit: Frame) -> Vec<(ItemState, Hitbox, Vec3, Vec3)> {
+    let mut out = Vec::new();
     let (then, now) = (items_on(game, hit - 1), items_on(game, hit));
     // each as it was the frame before, moved on (a projectile is gone or in another state once
     // it hit), and the ones made on this frame or changed
@@ -332,11 +329,15 @@ pub fn touching(
         (*b, after)
     });
     let changed = now.iter().filter(|n| n.state_age == 0).map(|n| (*n, *n));
-    for (from, to) in moved.chain(changed) {
-        let own = from.owner.is_some() && from.owner == port && !hurts_owner(from.kind);
-        if own || Some(from.spawn_id) == me {
-            continue;
-        }
+    let unseen = places.unseen(hit).into_iter().map(|n| {
+        let after = ItemState {
+            x: n.x + n.vel[0],
+            y: n.y + n.vel[1],
+            ..n
+        };
+        (n, after)
+    });
+    for (from, to) in moved.chain(changed).chain(unseen) {
         let Some(m) = places.model(from.kind) else {
             continue;
         };
@@ -350,25 +351,82 @@ pub fn touching(
         let (a, b) = (places.joints(&from, hit - 1), places.joints(&to, hit));
         for h in on.into_iter().flatten() {
             let bone = usize::from(h.bone);
-            let (Some(from), Some(to)) = (a.get(bone), b.get(bone)) else {
+            if let (Some(a), Some(b)) = (a.get(bone), b.get(bone)) {
+                let (a, b) = (a.transform_point3(h.offset), b.transform_point3(h.offset));
+                out.push((from, h, a, b));
+            }
+        }
+    }
+    out
+}
+
+/// Where on `hit` an item's hitbox came nearest one of the `targets` of the fighter at `port`, or
+/// of the item with spawn id `me`: how far it was off (0: it touched), the point on the target
+/// and the hitbox. The first that touches wins, as in the game.
+pub fn touching(
+    places: &Places,
+    game: &GameFrames,
+    port: Option<u8>,
+    me: Option<u32>,
+    hit: Frame,
+    targets: &[Target],
+) -> Option<(f32, Vec3, Hitbox)> {
+    let mut best: Option<(f32, Vec3, Hitbox)> = None;
+    for (it, h, from, to) in hitboxes(places, game, hit) {
+        let own = it.owner.is_some() && it.owner == port && !hurts_owner(it.kind);
+        if own || Some(it.spawn_id) == me {
+            continue;
+        }
+        for &(ta, tb, hr, tm) in targets {
+            let (p, overlap) = hits::touch(from, to, h.size, ta, tb, hr, tm);
+            if !p.is_finite() {
                 continue;
-            };
-            let (from, to) = (from.transform_point3(h.offset), to.transform_point3(h.offset));
-            for &(ta, tb, hr, tm) in targets {
-                let (p, overlap) = hits::touch(from, to, h.size, ta, tb, hr, tm);
-                if !p.is_finite() {
-                    continue;
-                }
-                if overlap >= 0.0 {
-                    return Some((0.0, p, h));
-                }
-                if best.is_none_or(|(g, _, _)| -overlap < g) {
-                    best = Some((-overlap, p, h));
-                }
+            }
+            if overlap >= 0.0 {
+                return Some((0.0, p, h));
+            }
+            if best.is_none_or(|(g, _, _)| -overlap < g) {
+                best = Some((-overlap, p, h));
             }
         }
     }
     best
+}
+
+/// The items whose attack met one of `own` on `hit`: hitboxes or hurtboxes of the fighter at
+/// `port` (each a [`Target`] and what it deals; `clash`: only the attacks other attacks can meet):
+/// where, what both deal (the fighter's first), and whether the item was gone or another thing by
+/// the end of the frame.
+pub fn meeting(
+    places: &Places,
+    game: &GameFrames,
+    port: u8,
+    hit: Frame,
+    own: &[(Target, f32)],
+    clash: bool,
+) -> Vec<(Vec3, [f32; 2], bool)> {
+    let mut out = Vec::new();
+    let mut met: Vec<(u16, u32)> = Vec::new();
+    for (it, h, from, to) in hitboxes(places, game, hit) {
+        let id = (it.kind, it.spawn_id);
+        if clash && !h.clanks || it.owner == Some(port) && !hurts_owner(it.kind) || met.contains(&id) {
+            continue;
+        }
+        let meets = own.iter().find_map(|&((a, b, r, m), damage)| {
+            let (p, overlap) = hits::touch(from, to, h.size, a, b, r, m);
+            (p.is_finite() && overlap >= 0.0).then_some((p, damage))
+        });
+        let Some((p, damage)) = meets else { continue };
+        met.push(id);
+        let now = items_on(game, hit).iter().find(|n| (n.kind, n.spawn_id) == id);
+        // (one turned back has another owner)
+        if now.is_some_and(|n| n.owner != it.owner) {
+            continue;
+        }
+        let stopped = now.is_none_or(|n| n.state != it.state);
+        out.push((p, [damage, f32::from(h.damage)], stopped));
+    }
+    out
 }
 
 #[cfg(test)]

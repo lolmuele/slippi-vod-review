@@ -197,6 +197,11 @@ fn own_frames(code: &str, state: u16) -> Option<f32> {
     }
 }
 
+/// The joint an action's flags name as the one it turns the fighter with (0: none).
+fn turning_joint(flags: u32) -> Option<usize> {
+    Some((flags >> 6 & 7) as usize).filter(|j| *j != 0)
+}
+
 /// What moves a stretch of frames' joints on from the pose before them.
 enum Run {
     /// An animation taking over in this many frames.
@@ -252,6 +257,8 @@ impl FighterAssets {
         for (run, start, end) in runs.into_iter().rev() {
             match run {
                 Run::Blend(whole) => {
+                    // the joint the action before turned the fighter with
+                    let mut turned = start.checked_sub(1).and_then(at).and_then(|b| self.turns_by(&b));
                     let mut done = 0.0;
                     for j in start..=end {
                         let m = at(j)?;
@@ -264,7 +271,13 @@ impl FighterAssets {
                             let to = self.target(&m, age);
                             let t = share(rate, done, whole);
                             done += rate;
+                            let there = turned.take().and_then(|j| Some((j, *to.joints.get(j)?)));
                             body = self.moved(body, to, t);
+                            if let Some((j, there)) = there
+                                && let Some(now) = body.joints.get_mut(j)
+                            {
+                                *now = there;
+                            }
                         }
                     }
                 }
@@ -308,6 +321,14 @@ impl FighterAssets {
             }
         }
         to
+    }
+
+    /// The joint `m`'s animation turns the whole fighter with (one turning round, say): the next
+    /// action has it where it belongs at once, however long the others take.
+    fn turns_by(&self, m: &Moment) -> Option<usize> {
+        let of = m.thrower.unwrap_or(self);
+        let (_, flags) = of.actions.of_entry(&of.anims, self.entry(m)?)?;
+        turning_joint(flags)
     }
 
     /// The action-table entry whose animation `m` plays.
@@ -652,6 +673,13 @@ mod tests {
         // letting go keeps falling back
         t.follow([0.0, 0.0], 0.5);
         assert!((t.much - 0.25).abs() < 1e-6, "{t:?}");
+    }
+
+    #[test]
+    fn an_actions_flags_name_the_joint_it_turns_by() {
+        assert_eq!(turning_joint(0x4000_003f), None);
+        assert_eq!(turning_joint(0x0000_00ff), Some(3));
+        assert_eq!(turning_joint(0x0000_0800 | 4 << 6), Some(4));
     }
 
     #[test]

@@ -7,7 +7,7 @@
 //! particle generators placed, turned and sized as the game does, with the particles the models'
 //! animations start.
 
-use super::super::twod::frames::{GameFrames, PlayerState, PlayerTrack};
+use super::super::twod::frames::{GameFrames, Hurtbox, PlayerState, PlayerTrack};
 use super::colors::Colors;
 use super::fighters::{Fighter, shown};
 use super::item_effects;
@@ -32,6 +32,7 @@ use svr_render3d::effects::items as item_list;
 use svr_render3d::effects::launch::{self, FlyFrame, SmokeTimes};
 use svr_render3d::effects::moves::{self, At, Carried, Hold, MoveEffect, Param, Start, Turn};
 use svr_render3d::effects::{EffectFile, PosedEffect, PreparedEffect};
+use svr_render3d::facing;
 use svr_render3d::hsd::archive::Archive;
 use svr_render3d::iso::GameFiles;
 use svr_render3d::item::ItemLibrary;
@@ -364,9 +365,12 @@ fn script_effects(
         };
         // the way it faced as an event of frame `n` ran
         let faced_on = |n: Frame| {
-            let turns = at(n - 1)
-                .zip(at(n))
-                .is_some_and(|(b, s)| rollout::faces_after(&f.assets.code, b.state, s.state));
+            // (its code looks at it after its script ran)
+            let code = &f.assets.code;
+            let turns = at(n - 1).zip(at(n)).is_some_and(|(b, s)| {
+                rollout::faces_after(code, b.state, s.state)
+                    || b.state == s.state && facing::stays(code, s.state)
+            });
             facing_on(if turns { n - 1 } else { n })
         };
         let mut events = script_events(
@@ -771,29 +775,9 @@ pub(super) fn landing(
             .at(usize::try_from(n - game.first).ok()?)?;
         shown(&models, j, s.character).then_some(*s)
     };
-    let place = |s: &PlayerState| {
-        Mat4::from_translation(Vec3::new(s.x, s.y, 0.0)) * Mat4::from_rotation_y(s.facing * FRAC_PI_2)
-    };
-    // the victim as the hit found it: its last frame's action one frame on, where it is now
     let victim = &fighters[k];
     let (before, now) = (state(k, hit - 1)?, state(k, hit)?);
-    let age = before.state_age + if before.hitlag > 0.0 { 0.0 } else { 1.0 };
-    let at = PlayerState {
-        facing: before.facing,
-        ..now
-    };
-    let (body, _, _) = victim
-        .assets
-        .pose_joints(before.state, age, before.airborne, place(&at));
-    let hurt: Vec<_> = victim
-        .assets
-        .hurtboxes
-        .iter()
-        .filter_map(|h| {
-            let m = *body.get(h.bone)?;
-            Some((m.transform_point3(h.a), m.transform_point3(h.b), h.radius, m))
-        })
-        .collect();
+    let hurt = hurt_places(victim, game, &before, &now, hit);
     // what it dealt, as worn down or charged up as it was
     let dealt = now.percent - before.percent;
     // (a move's code may have given its hitbox another damage than its script)
@@ -810,6 +794,36 @@ pub(super) fn landing(
         },
     };
     Some((p, landed))
+}
+
+/// The hurtboxes of `victim` as a hit on frame `hit` found them: its last frame's action
+/// (`before`) one frame on, where it is `now`.
+fn hurt_places(
+    victim: &Fighter,
+    game: &GameFrames,
+    before: &PlayerState,
+    now: &PlayerState,
+    hit: Frame,
+) -> Vec<Target> {
+    let age = before.state_age + if before.hitlag > 0.0 { 0.0 } else { 1.0 };
+    let yaw = turned_on(victim, game, hit - 1).unwrap_or(before.facing * FRAC_PI_2);
+    let place = Mat4::from_translation(Vec3::new(now.x, now.y, 0.0)) * Mat4::from_rotation_y(yaw);
+    let (body, _, _) = victim
+        .assets
+        .pose_joints(before.state, age, before.airborne, place);
+    let boxes = victim.assets.hurtboxes.iter();
+    boxes
+        .filter_map(|h| {
+            let m = *body.get(h.bone)?;
+            Some((m.transform_point3(h.a), m.transform_point3(h.b), h.radius, m))
+        })
+        .collect()
+}
+
+/// How far `f`'s model is turned about the vertical on frame `n`.
+fn turned_on(f: &Fighter, game: &GameFrames, n: Frame) -> Option<f32> {
+    let i = usize::try_from(n - game.first).ok()?;
+    Some(puppets::turned(f, game.players.get(f.track)?, i))
 }
 
 /// A capsule something can be hit on: its ends, radius and the joint it hangs from.
@@ -1127,8 +1141,8 @@ fn clanks(
             let Some(script) = f.assets.script(b.state) else {
                 continue;
             };
-            let place = Mat4::from_translation(Vec3::new(s.x, s.y, 0.0))
-                * Mat4::from_rotation_y(b.facing * FRAC_PI_2);
+            let yaw = turned_on(f, game, n - 1).unwrap_or(b.facing * FRAC_PI_2);
+            let place = Mat4::from_translation(Vec3::new(s.x, s.y, 0.0)) * Mat4::from_rotation_y(yaw);
             let age = b.state_age + 1.0;
             let (joints, _, _) = f.assets.pose_joints(b.state, age, b.airborne, place);
             let targets: Vec<Target> = hits::active(script, age)
@@ -1162,6 +1176,117 @@ fn clanks(
                 frame - n,
                 &mut out.particles,
             );
+        }
+    }
+}
+
+/// The sparks of attacks that hurt nobody in the last [`HIT_SHOWS`] frames: those that met an
+/// item's (`ftColl_80077970`), and those that hit somebody invincible (`ftColl_80076ED8`). It
+/// shows by the fighter stopping for a moment though it hit nobody, or by the item being gone.
+fn harmless(
+    lib: &EffectLibrary,
+    places: &Places,
+    fighters: &[Fighter],
+    game: &GameFrames,
+    frame: Frame,
+    out: &mut Shown,
+) {
+    let models: Vec<(usize, u8)> = fighters.iter().map(|f| (f.track, f.character)).collect();
+    let on = |t: &PlayerTrack, n: Frame| t.at(usize::try_from(n - game.first).ok()?).copied();
+    for n in (frame - HIT_SHOWS).max(game.first + 1)..=frame.min(game.last) {
+        // a hit on somebody, or on a shield: that is what stopped them
+        let hurt = game.players.iter().any(|t| {
+            on(t, n - 1)
+                .zip(on(t, n))
+                .is_some_and(|(b, s)| s.percent > b.percent + 0.01 || shield_hit(&b, &s).is_some())
+        });
+        if hurt {
+            continue;
+        }
+        let mut spark = |at: Vec3, which: u64| {
+            particles(
+                lib,
+                &Run::of(CLANK_SPARK, Put::At(at)),
+                (n as u64) << 16 ^ which ^ 0x4943_0000_0000,
+                frame - n,
+                &mut out.particles,
+            );
+        };
+        let stops = |b: &PlayerState, s: &PlayerState| b.hitlag <= 1.0 && s.hitlag > 0.0;
+        let mut blocked = false;
+        for (k, f) in fighters.iter().enumerate() {
+            let Some(track) = game.players.get(f.track) else {
+                continue;
+            };
+            let (Some(b), Some(s)) = (on(track, n - 1), on(track, n)) else {
+                continue;
+            };
+            if !shown(&models, k, s.character) || s.hurtbox != Hurtbox::Invulnerable {
+                continue;
+            }
+            let hurt = hurt_places(f, game, &b, &s, n);
+            let stopped = game.players.iter().any(|t| {
+                t.port != track.port && on(t, n - 1).zip(on(t, n)).is_some_and(|(b, s)| stops(&b, &s))
+            });
+            let at = if stopped {
+                touching(fighters, places, game, Struck::Fighter(k), n, &hurt, None).map(|t| t.0)
+            } else {
+                let boxes: Vec<(Target, f32)> = hurt.iter().map(|h| (*h, 0.0)).collect();
+                let met = item_effects::meeting(places, game, track.port, n, &boxes, false);
+                met.into_iter().find(|m| m.2).map(|m| m.0)
+            };
+            if let Some(at) = at {
+                spark(at, (k as u64) << 12 ^ 0x800);
+                blocked = true;
+            }
+        }
+        if blocked || game.items(n - 1).is_empty() && game.items(n).is_empty() {
+            continue;
+        }
+        for (k, f) in fighters.iter().enumerate() {
+            let Some(track) = game.players.get(f.track) else {
+                continue;
+            };
+            let (Some(b), Some(s)) = (on(track, n - 1), on(track, n)) else {
+                continue;
+            };
+            if !shown(&models, k, s.character) || b.hitlag > 1.0 {
+                continue;
+            }
+            let Some(script) = f.assets.script(s.state) else {
+                continue;
+            };
+            let active: Vec<Hitbox> = hits::active(script, s.state_age)
+                .into_iter()
+                .flatten()
+                .filter(|h| h.clanks)
+                .collect();
+            if active.is_empty() {
+                continue;
+            }
+            let Some(joints) = puppets::joints(f, track, game.first, n) else {
+                continue;
+            };
+            let own: Vec<(Target, f32)> = active
+                .iter()
+                .filter_map(|h| {
+                    let m = *joints.get(f.assets.script_bone(h.bone, h.common_bone))?;
+                    let p = m.transform_point3(h.offset);
+                    let target = (p, p, h.size * f.assets.scale, Mat4::IDENTITY);
+                    Some((target, f32::from(h.damage)))
+                })
+                .collect();
+            let met = item_effects::meeting(places, game, track.port, n, &own, true);
+            for (i, (at, damage, gone)) in met.into_iter().enumerate() {
+                let [fighter, item] = hits::clank(damage);
+                let stopped = stops(&b, &s);
+                if !stopped && !gone {
+                    continue;
+                }
+                for j in 0..u64::from(fighter || stopped) + u64::from(item) {
+                    spark(at, (k as u64) << 12 ^ (i as u64) << 4 ^ j);
+                }
+            }
         }
     }
 }
@@ -1824,6 +1949,7 @@ pub fn pose(
     hits(lib, places, fighters, game, frame, &mut shown);
     item_hits(lib, places, fighters, game, frame, &mut shown);
     clanks(lib, places, fighters, game, frame, &mut shown);
+    harmless(lib, places, fighters, game, frame, &mut shown);
     shields(lib, places, fighters, game, frame, &mut shown);
     smoke(lib, fighters, game, frame, &mut shown);
     moves(lib, fighters, game, frame, &mut shown);

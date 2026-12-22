@@ -14,8 +14,9 @@ use crate::anim::track::TRA_Y;
 use crate::hsd::scene::JointTree;
 use crate::item::ItemModel;
 use crate::motion;
+use crate::particles::Rng;
 use glam::{Mat4, Vec3};
-use std::f32::consts::{FRAC_PI_2, PI, TAU};
+use std::f32::consts::{FRAC_PI_2, FRAC_PI_4, PI, TAU};
 
 /// An item on one frame, as a replay has it.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -254,9 +255,9 @@ fn steps_at_once(kind: u16, first: bool) -> u32 {
         0x4c | 0x4d => 1 + u32::from(first),
         // PK Flash's explosion (its code makes one more)
         0x4e if first => 2,
-        // Fox's and Falco's afterimages, PK Flash and PK Thunder, held needles, Sheik's chain,
+        // Fox's and Falco's afterimages, PK Flash and PK Thunder, held needles, capes, Sheik's chain,
         // Ness's yo-yo, Din's Fire, Young Link's milk
-        0x38 | 0x39 | 0x44..=0x49 | 0x50 | 0x61 | 0x66 | 0x6c | 0x7b if first => 1,
+        0x38 | 0x39 | 0x44..=0x49 | 0x50 | 0x53 | 0x54 | 0x61 | 0x66 | 0x6c | 0x7b if first => 1,
         // Mr. Game & Watch's props
         0x72..=0x7a | 0x7c if first => 1,
         _ => 0,
@@ -295,6 +296,13 @@ fn unseen(m: &ItemModel, kind: u16, now: &Seen) -> bool {
 /// Whether items of type `kind` are Mr. Game & Watch's props, coloured and outlined as he is.
 pub fn is_prop(kind: u16) -> bool {
     matches!(original(kind), 0x72..=0x7a | 0x7c)
+}
+
+/// Whether items of type `kind` stand still while their holder does (hit something, or hit): the
+/// moves' code sees to it (`pre_hitlag_cb`). Mr. Game & Watch's props, the capes, Sheik's chain,
+/// Ness's yo-yo, Peach's parasol and Toad.
+pub fn stops_with_holder(kind: u16) -> bool {
+    is_prop(kind) || matches!(original(kind), 0x53 | 0x54 | 0x61 | 0x66..=0x68)
 }
 
 /// Yoshi's Story's Shy Guys (`itheiho.c`).
@@ -396,6 +404,32 @@ pub fn original(kind: u16) -> u16 {
     copy.copied().unwrap_or(kind)
 }
 
+/// How far off its way a Shadow Ball with this part of a full charge is, `age` frames after it was
+/// let go (up and to the side): it goes back and forth, in `every` frames, along a line that
+/// turns a little each time (`it_802C4D10`; the replay doesn't have its random numbers).
+fn jitter(age: u32, every: f32, charge: f32, dice: u32) -> [f32; 2] {
+    let every = every.max(1.0);
+    let mut rng = Rng::new(u64::from(dice));
+    let mut angle = rng.unit() * TAU;
+    let mut speed = 2.0 + rng.unit();
+    let mut change = -speed / (0.5 * every);
+    let mut count = every;
+    let much = 0.5 * charge + 0.5;
+    let mut at = [0.0; 2];
+    for _ in 0..age.min(LONGEST) {
+        count += 1.0;
+        if count >= every {
+            count = 0.0;
+            angle += FRAC_PI_4 * (2.0 * rng.unit() - 1.0);
+            change = -speed / (0.5 * every);
+        }
+        speed += change;
+        at[0] += speed * much * angle.sin();
+        at[1] += speed * much * angle.cos();
+    }
+    at
+}
+
 /// How the item `m` of type `kind` looks: `back(n)` is what it was `n` frames ago (`None`: not
 /// there yet).
 pub fn look(m: &ItemModel, kind: u16, back: &dyn Fn(u32) -> Option<Seen>, around: &Around) -> Look {
@@ -410,6 +444,10 @@ pub fn look(m: &ItemModel, kind: u16, back: &dyn Fn(u32) -> Option<Seen>, around
     let life = || (1..LONGEST).take_while(|n| back(*n).is_some()).count() as f32;
     let first = life() == now.age as f32;
     let ran = now.age.saturating_sub(around.stood);
+    let now = match is_prop(kind) {
+        true => now,
+        false => Seen { age: ran, ..now },
+    };
     let mut l = Look::plain((ran + steps_at_once(kind, first)) as f32);
     let all = |s: f32| Some(Vec3::splat(s));
 
@@ -607,6 +645,8 @@ pub fn look(m: &ItemModel, kind: u16, back: &dyn Fn(u32) -> Option<Seen>, around
             let faster = (own(1) - 1.0 - now.timer).max(0.0);
             l.clock = (own(0) - now.timer).max(0.0) + faster * (own(2) - 1.0);
         }
+        // (as big as it is, thrown by Mewtwo's own throw)
+        0x70 if now.state == 9 => {}
         // the charge shot and the Shadow Ball by their charge
         0x5e | 0x70 => {
             let charge = match (now.state, now.misc) {
@@ -620,6 +660,13 @@ pub fn look(m: &ItemModel, kind: u16, back: &dyn Fn(u32) -> Option<Seen>, around
                 if kind == 0x70 && now.state == 0 {
                     l.changes
                         .push((j, Change::Mirror(-around.owner_size.unwrap_or(1.0))));
+                } else if kind == 0x70 {
+                    let [y, z] = jitter(now.age, count(8), charge / 7.0, around.dice);
+                    l.changes.extend([
+                        (j, Change::MoveTo(0, 0.0)),
+                        (j, Change::MoveTo(1, y)),
+                        (j, Change::MoveTo(2, z)),
+                    ]);
                 }
             }
         }
@@ -761,6 +808,7 @@ mod tests {
         assert!(!hidden(0x40, 4, 5, 1.0) && hidden(0x40, 4, 5, 0.0));
         assert!(!hidden(0x7a, 1, 5, 2.0) && hidden(0x7a, 1, 5, 1.0));
         // Toad comes and goes
+        assert!(stops_with_holder(0x54) && stops_with_holder(0x73) && !stops_with_holder(0x5f));
         assert!(hidden(0x68, 0, 6, 9.0) && !hidden(0x68, 0, 7, 9.0) && hidden(0x68, 0, 53, 9.0));
     }
 
@@ -785,6 +833,20 @@ mod tests {
         assert_eq!((steps_at_once(0x4c, true), steps_at_once(0x4c, false)), (2, 1));
         assert_eq!((steps_at_once(0x4e, true), steps_at_once(0x4e, false)), (2, 0));
         assert_eq!((steps_at_once(0x45, true), steps_at_once(0x36, true)), (1, 0));
+    }
+
+    #[test]
+    fn a_shadow_ball_wavers_back_and_forth() {
+        assert_eq!(jitter(0, 6.0, 1.0, 3), [0.0; 2]);
+        // it stays near its way, moves on every frame, less when hardly charged
+        let far = |c: f32| {
+            let of = |a| jitter(a, 6.0, c, 3);
+            (1..200).map(|a| of(a)[0].hypot(of(a)[1])).fold(0.0, f32::max)
+        };
+        assert!(far(1.0) > 2.0 && far(1.0) < 40.0, "{}", far(1.0));
+        assert!((far(0.0) - far(1.0) / 2.0).abs() < 1e-3);
+        assert_eq!(jitter(9, 6.0, 1.0, 3), jitter(9, 6.0, 1.0, 3));
+        assert_ne!(jitter(9, 6.0, 1.0, 3), jitter(9, 6.0, 1.0, 4));
     }
 
     #[test]

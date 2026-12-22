@@ -10,7 +10,7 @@ use super::colors::Colors;
 use super::effects::Joints;
 use super::fighters::Fighter;
 use super::wear;
-use glam::{Mat4, Vec3};
+use glam::{Mat4, Vec2, Vec3};
 use std::collections::{BTreeSet, HashMap};
 use std::path::Path;
 use std::sync::{Arc, Mutex};
@@ -26,8 +26,20 @@ use svr_render3d_gl::{Frame as GlFrame, StageRenderer, Style};
 pub fn kinds(game: &GameFrames) -> Vec<u16> {
     let set: BTreeSet<u16> = (game.first..=game.last)
         .flat_map(|f| game.items(f).iter().map(|i| i.kind))
+        // (a blaster's lasers may all have hit as they were fired: see [`Places::unseen`])
+        .flat_map(|k| [Some(k), laser_of(k)])
+        .flatten()
         .collect();
     set.into_iter().collect()
+}
+
+/// The laser that blaster `kind` fires.
+fn laser_of(kind: u16) -> Option<u16> {
+    match kind {
+        0x4a => Some(0x36),
+        0x4b => Some(0x37),
+        _ => None,
+    }
 }
 
 /// Read the models of `kinds` from the disc at `iso` (runs on the loader thread). What can't be
@@ -75,6 +87,13 @@ fn place(it: &ItemState) -> Mat4 {
     Mat4::from_translation(Vec3::new(it.x, it.y, 0.0))
 }
 
+/// The common part the blaster is held by (`FtPart_RThumbNb`), and where in its space the blaster
+/// ends (y, z; `ftFx_SpecialN_FtGetHoldJoint`).
+const BLASTER_PART: u8 = 49;
+const BARREL: (f32, f32) = (1.2325, 4.2636);
+/// Marks the spawn ids given to items the replay doesn't have.
+const UNSEEN: u32 = 0x8000_0000;
+
 /// Where items are: the ones in a fighter's hand move with it ([`held`]), the others are where
 /// the replay says.
 pub(super) struct Places<'a> {
@@ -105,6 +124,66 @@ impl<'a> Places<'a> {
     /// The model of items of type `kind`.
     pub fn model(&self, kind: u16) -> Option<&'a ItemModel> {
         self.lib.models.get(&kind)
+    }
+
+    /// The lasers fired on `frame` that hit before the frame was over: the replay knows nothing
+    /// of them. As they leave the blaster, and how fast.
+    pub fn unseen(&self, frame: Frame) -> Vec<ItemState> {
+        let Ok(i) = usize::try_from(frame - self.game.first) else {
+            return Vec::new();
+        };
+        let fired = self.holders.iter().filter(|(_, j)| j.fighter.cues.fires(i));
+        fired
+            .filter(|(_, j)| j.is_shown(&self.models, frame))
+            .filter_map(|(port, j)| self.unseen_of(*port, j, frame))
+            .collect()
+    }
+
+    fn unseen_of(&self, port: u8, j: &Joints, frame: Frame) -> Option<ItemState> {
+        let a = &j.fighter.assets;
+        let kind = if a.code == "Fx" { 0x36 } else { 0x37 };
+        let s = j.state(frame)?;
+        let there = |f: Frame| {
+            let on = (self.game.first..=self.game.last).contains(&f);
+            on && self
+                .game
+                .items(f)
+                .iter()
+                .any(|l| l.kind == kind && l.owner == Some(port) && l.state_age == 0)
+        };
+        if there(frame) || there(frame + 1) {
+            return None;
+        }
+        let hand = j.joint(frame, a.script_bone(BLASTER_PART, true))?;
+        let at = |z: f32| hand.transform_point3(Vec3::new(0.0, BARREL.0, z));
+        let (muzzle, grip) = (at(BARREL.1), at(0.0136));
+        let (angle, speed) = (
+            *a.special_attributes.get(0x10 / 4)?,
+            *a.special_attributes.get(0x14 / 4)?,
+        );
+        // (a laser leaves from where the blaster was before its holder moved)
+        let before = j.state(frame - 1).unwrap_or(s);
+        let moved = Vec2::new(s.x - before.x, s.y - before.y);
+        let thrown = s.state < 341;
+        let way = if thrown {
+            Vec2::new(muzzle.x - grip.x, muzzle.y - grip.y).normalize_or_zero()
+        } else {
+            Vec2::new(angle.cos() * s.facing.signum(), angle.sin())
+        };
+        Some(ItemState {
+            kind,
+            x: muzzle.x - moved.x,
+            y: muzzle.y - moved.y,
+            owner: Some(port),
+            state: u8::from(thrown),
+            state_age: 0,
+            facing: if way.x < 0.0 { -1.0 } else { 1.0 },
+            vel: (way * speed).to_array(),
+            spawn_id: UNSEEN | (frame.unsigned_abs() << 3) | u32::from(port & 7),
+            timer: 1.0,
+            damage: 0,
+            misc: None,
+        })
     }
 
     /// Which of the fighters holds `it` on `frame` (if any does).
@@ -186,7 +265,7 @@ impl<'a> Places<'a> {
             owner_size: owner.map(|(_, j)| j.fighter.assets.scale),
             ..Around::default()
         };
-        if look::is_prop(it.kind)
+        if look::stops_with_holder(it.kind)
             && let Some((_, j)) = owner
         {
             let still = |n: &Frame| match (j.state(*n), j.state(n - 1)) {
@@ -207,6 +286,10 @@ impl<'a> Places<'a> {
                             matches!(look::original(l.kind), 0x36 | 0x37)
                                 && l.owner == it.owner
                                 && then(game, l, frame - n - 1).is_none()
+                        })
+                        || owner.is_some_and(|(port, j)| {
+                            j.fighter.cues.fires(index(frame - n))
+                                && self.unseen_of(*port, j, frame - n).is_some()
                         })
                 });
                 out.fired = fired.map(|n: i32| n as u32);
