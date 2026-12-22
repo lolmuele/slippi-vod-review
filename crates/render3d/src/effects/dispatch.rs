@@ -49,6 +49,35 @@ pub enum Facing {
     Reversed,
     /// As [`Facing::Facing`], kept up to date every frame.
     Follow,
+    /// A half turn when the fighter faces right as it starts, none when left.
+    HalfRight,
+}
+
+impl Facing {
+    /// The turn about the vertical axis (radians) of an effect whose fighter faces `way`
+    /// (below 0: left).
+    pub fn turn(self, way: f32) -> f32 {
+        use std::f32::consts::{FRAC_PI_2, PI};
+        let quarter = if way < 0.0 { -FRAC_PI_2 } else { FRAC_PI_2 };
+        match self {
+            Facing::None => 0.0,
+            Facing::Facing | Facing::Follow => quarter,
+            Facing::Reversed => -quarter,
+            Facing::HalfRight => {
+                if way < 0.0 {
+                    0.0
+                } else {
+                    -PI
+                }
+            }
+        }
+    }
+
+    /// Whether the game mirrors the textures of a generator turned so
+    /// (`efLib_CreateGenerator_Translate_FacingDir`: those turned to the left).
+    pub fn mirrors(self, way: f32) -> bool {
+        matches!(self, Facing::Facing | Facing::Reversed) && self.turn(way) < 0.0
+    }
 }
 
 /// How an effect is sized.
@@ -148,7 +177,7 @@ pub fn spawns(id: u32) -> Vec<Spawn> {
         0x3EC => p(model(8)).random_z(),
         0x3ED => {
             // a burst at the point and a second generator turned against the fighter
-            return vec![p(particle(0x50)), p(particle(0x54)).facing(Facing::Reversed)];
+            return vec![p(particle(0x50)), p(particle(0x54)).facing(Facing::HalfRight)];
         }
         0x3EE => p(model(0x27)).random_z(),
         0x3EF => p(particle(0x42)).facing(Facing::Reversed),
@@ -213,6 +242,8 @@ pub fn spawns(id: u32) -> Vec<Spawn> {
         0x4C2 => pikachu(0x1B5A),
         0x4C4 => pikachu(0x1B5B),
         0x4C5 => pikachu(0x1B5C),
+        // the star where Kirby touches something
+        0x49E => p(particle(0x206)),
         0x4D1 => Spawn::of(particle(0x64), Joint),
         0x4D9 => p(model(0x2EE0)).facing(Facing::Facing).size(Size::Fighter),
         0x4E1 => Spawn::of(model(0x32C9), JointAbove),
@@ -265,6 +296,19 @@ const FILES: &[(usize, &str)] = &[
     (17, "EfZdData.dat"),
     (18, "EfLgData.dat"),
     (19, "EfGnData.dat"),
+    (20, "EfKbMs.dat"),
+    (21, "EfKbZd.dat"),
+    (32, "EfKbMr.dat"),
+    (33, "EfKbFx.dat"),
+    (34, "EfKbSs.dat"),
+    (36, "EfKbPk.dat"),
+    (37, "EfKbLg.dat"),
+    (38, "EfKbCa.dat"),
+    (39, "EfKbDk.dat"),
+    (41, "EfKbKp.dat"),
+    (46, "EfKbIc.dat"),
+    (47, "EfKbGn.dat"),
+    (48, "EfKbFe.dat"),
     (49, "EfFeData.dat"),
 ];
 
@@ -323,8 +367,13 @@ mod tests {
         assert_eq!(spawns(0x407)[0].thing, Thing::Generator(60));
         // on the joint, following it
         assert_eq!(spawns(0x422)[0].anchor, Anchor::Joint);
-        // two at once
-        assert_eq!(spawns(0x3ED).len(), 2);
+        // two at once, the second turned round when the fighter faces right
+        let ice = spawns(0x3ED);
+        assert_eq!(ice.len(), 2);
+        assert_eq!(ice[1].facing.turn(-1.0), 0.0);
+        assert!((ice[1].facing.turn(1.0).abs() - std::f32::consts::PI).abs() < 1e-6);
+        assert!(!ice[1].facing.mirrors(1.0));
+        assert!(Facing::Reversed.mirrors(1.0) && Facing::Facing.mirrors(-1.0));
     }
 
     #[test]

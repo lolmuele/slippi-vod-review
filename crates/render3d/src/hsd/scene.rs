@@ -18,8 +18,11 @@ pub mod jflag {
     pub const CLASSICAL_SCALE: u32 = 1 << 3;
     pub const HIDDEN: u32 = 1 << 4;
     pub const PTCL: u32 = 1 << 5;
-    pub const BILLBOARD_MASK: u32 = 0xf << 9;
+    /// How the joint's own meshes face the camera (see [`crate::billboard`]): 3 bits.
+    pub const BILLBOARD_MASK: u32 = 0x7 << 9;
     pub const INSTANCE: u32 = 1 << 12;
+    /// A billboard faces the camera's place, not its plane.
+    pub const PBILLBOARD: u32 = 1 << 13;
     pub const SPLINE: u32 = 1 << 14;
     pub const USE_QUATERNION: u32 = 1 << 17;
 }
@@ -51,6 +54,26 @@ pub struct JObj {
     pub instance: Option<Instance>,
 }
 
+impl Default for JObj {
+    /// A joint that does nothing.
+    fn default() -> Self {
+        JObj {
+            offset: 0,
+            index: 0,
+            parent: None,
+            flags: 0,
+            rot: [0.0; 3],
+            scale: [1.0; 3],
+            trans: [0.0; 3],
+            inv_bind: None,
+            children: Vec::new(),
+            dobjs: Vec::new(),
+            spline: None,
+            instance: None,
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Instance {
     pub joint: usize,
@@ -59,7 +82,7 @@ pub struct Instance {
 }
 
 /// An HSD spline (a joint's curve that a PATH track moves another joint along).
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct Spline {
     /// 0 straight segments, 1 Bezier, 2 B-spline, 3 cardinal.
     pub kind: u8,
@@ -164,6 +187,8 @@ pub struct PeDesc {
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct MObj {
+    /// Its offset (how a stage file names it).
+    pub offset: u32,
     pub render_mode: u32,
     pub tobjs: Vec<TObj>,
     pub ambient: [f32; 4],
@@ -226,7 +251,7 @@ impl JointTree {
     }
 }
 
-fn load_spline(a: &Archive, o: u32) -> Result<Spline> {
+pub(super) fn load_spline(a: &Archive, o: u32) -> Result<Spline> {
     a.bytes(o, SPLINE_SIZE)?;
     let kind = a.u8(o)?;
     let n = a.i16(o + 2)?;
@@ -562,6 +587,7 @@ pub fn load_mobj(a: &Archive, o: u32) -> Result<MObj> {
         None => None,
     };
     Ok(MObj {
+        offset: o,
         render_mode: a.u32(o + 0x04)?,
         tobjs,
         ambient: mat

@@ -19,11 +19,12 @@
 use crate::LoadError;
 use crate::actions::{ROOT_MOTION, Source, StateAnimation};
 use crate::anim::{Animation, Srt, Track, rest_pose, track};
-use crate::fighter::{FighterAssets, Posed};
+use crate::fighter::FighterAssets;
 use crate::hsd::archive::{Archive, Result};
 use crate::iso::GameFiles;
 use crate::motion::{COMMON_STATES, MotionTables};
 use crate::pose::pose;
+use crate::puppet::Puppet;
 use glam::Mat4;
 
 /// The common data file holding the part tables.
@@ -34,6 +35,8 @@ pub const PARTS: usize = 0x36;
 
 /// Named part 1, `TransN` (the joint root motion takes its place from).
 pub const TRANS_N: usize = 1;
+/// Named part 2, `XRotN` (what a held fighter hangs by).
+const X_ROT_N: usize = 2;
 
 /// File codes by internal character id (the Slippi spec's internal id list: Mario 0, Fox 1, ...,
 /// Roy 26), which is the order of `PlCo.dat`'s tables.
@@ -178,7 +181,7 @@ impl Throws {
 }
 
 /// Lay one node's tracks at `frame` over `srt`.
-fn apply(srt: &mut Srt, tracks: &[Track], frame: f32) {
+pub(crate) fn apply(srt: &mut Srt, tracks: &[Track], frame: f32) {
     for t in tracks {
         let v = t.sample(frame);
         if !v.is_finite() {
@@ -224,10 +227,10 @@ pub fn victim_pose(
 }
 
 impl FighterAssets {
-    /// This fighter as the victim of `thrower`'s throw: action state `state`, `frame` frames into
-    /// it (the state age, held at the animation's last frame), placed by `place`. `None` when
-    /// the thrower has no animation for that state or either fighter has no part table.
-    pub fn pose_thrown(&self, state: u16, frame: f32, place: Mat4, thrower: &FighterAssets) -> Option<Posed> {
+    /// This fighter's joints as the victim of `thrower`'s throw: action state `state`, `frame`
+    /// frames into it (the state age, held at the animation's last frame). `None` when the
+    /// thrower has no animation for that state or either fighter has no part table.
+    pub fn held_by(&self, state: u16, frame: f32, thrower: &FighterAssets) -> Option<Puppet> {
         let s = (*thrower.throws.victim.get(usize::from(state))?)?;
         let a = thrower.anims.animations.get(s.animation)?;
         let parts = self.throws.parts.as_ref()?;
@@ -235,10 +238,28 @@ impl FighterAssets {
         let len = a.tree.frame_count;
         let f = if frame.is_finite() { frame.max(0.0) } else { 0.0 };
         let f = if len > 0.0 { f.min(len) } else { f };
-        let srt = victim_pose(rest_pose(&self.model.tree), parts, a, s.flags, f);
-        let place = place * Mat4::from_scale(glam::Vec3::splat(self.scale));
-        let joints = pose(&self.model.tree, &srt, place);
-        Some(self.posed(joints, Some((a.name.clone(), f)), true))
+        Some(Puppet {
+            joints: victim_pose(rest_pose(&self.model.tree), parts, a, s.flags, f),
+            animation: Some((a.name.clone(), f)),
+            matched: true,
+            hangs: true,
+        })
+    }
+
+    /// Hang a victim's `joints` (the fighter at `place`, its size in it) where the game does: its
+    /// `XRotN` is on the thrower's hand and its position is worked back from there with their
+    /// places in the model at rest (`ftCo_800DE508`).
+    pub(crate) fn hang(&self, joints: &mut [Mat4], place: Mat4) {
+        let Some(parts) = &self.throws.parts else { return };
+        if let (Some(t), Some(x)) = (parts.joint(TRANS_N), parts.joint(X_ROT_N)) {
+            let rest = pose(&self.model.tree, &rest_pose(&self.model.tree), Mat4::IDENTITY);
+            let at = |list: &[Mat4], j: usize| list.get(j).map(|m| m.w_axis.truncate());
+            if let (Some(t), Some(r), Some(now)) = (at(&rest, t), at(&rest, x), at(joints, x)) {
+                let hangs = place.transform_point3(glam::Vec3::new(0.0, r.y - t.y, r.z - t.z));
+                let by = Mat4::from_translation(hangs - now);
+                joints.iter_mut().for_each(|j| *j = by * *j);
+            }
+        }
     }
 }
 
@@ -351,6 +372,7 @@ mod tests {
             keys: vec![key(0.0, v), key(10.0, v * 2.0)],
         };
         let animation = Animation {
+            more: Vec::new(),
             name: "TFoxThrowF".into(),
             tree: FigaTree {
                 frame_count: 10.0,

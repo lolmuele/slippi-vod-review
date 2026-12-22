@@ -23,9 +23,10 @@ use svr_render3d::actions::action_name;
 use svr_render3d::camera::{Bounds, Camera, follow};
 use svr_render3d::fighter::{FighterAssets, NANA, character_code};
 use svr_render3d::iso::GameFiles;
+use svr_render3d::material::Lighting;
 use svr_render3d::model::WorldMesh;
 use svr_render3d::stage::{StageFile, stage_file};
-use svr_render3d_gl::{Frame, StageRenderer};
+use svr_render3d_gl::{Frame, StageRenderer, Style};
 use svr_replay::peppi::frame::immutable::Data;
 
 /// One character on one frame.
@@ -246,40 +247,37 @@ impl eframe::App for App {
                 camera.pitch += self.pitch;
                 camera.zoom(self.zoom);
                 camera.fit_planes(&self.scene);
-                let view_proj = camera.view_projection(aspect);
-                let light = Vec3::new(0.3, 0.7, 0.6);
+                let (view_proj, view) = (camera.view_projection(aspect), camera.view());
                 let (stage, fighters, pending) =
                     (self.stage.clone(), self.fighters.clone(), self.pending.clone());
                 let cb = egui_glow::CallbackFn::new(move |_info, painter| {
                     let gl = painter.gl();
-                    let mut frame = Frame {
+                    let frame = Frame {
                         view_proj,
-                        light,
-                        clear: Some([0.08, 0.09, 0.12, 1.0]),
-                        clear_depth: true,
+                        view,
+                        height: 480.0,
                     };
+                    let lighting = Lighting::default();
+                    let style = Style::lit(&lighting);
+                    svr_render3d_gl::clear(gl, [0.08, 0.09, 0.12]);
                     if let Ok(s) = stage.lock()
                         && let Some(s) = s.as_ref()
                     {
-                        s.paint(gl, &frame);
-                        frame.clear = None;
-                        frame.clear_depth = false;
+                        s.paint_all(gl, &frame, &style);
                     }
-                    let Ok(fs) = fighters.lock() else { return };
+                    let Ok(mut fs) = fighters.lock() else { return };
                     let mut new = pending
                         .lock()
                         .map(|mut p| std::mem::take(&mut *p))
                         .unwrap_or_default();
-                    for (i, r) in fs.iter().enumerate() {
+                    for (i, r) in fs.iter_mut().enumerate() {
                         match new.get_mut(i).and_then(Option::take) {
                             // not in the game on this frame
                             Some(m) if m.is_empty() => continue,
                             Some(m) => r.update_vertices(gl, &m),
                             None => {}
                         }
-                        r.paint(gl, &frame);
-                        frame.clear = None;
-                        frame.clear_depth = false;
+                        r.paint_all(gl, &frame, &style);
                     }
                 });
                 ui.painter().add(egui::PaintCallback {
@@ -431,8 +429,10 @@ fn run() -> Result<(), String> {
                 ..State::default()
             };
             for t in &tracks {
-                let m = t.assets.pose(14, 0.0, false, place(&rest)).meshes;
-                renderers.push(StageRenderer::new(gl, &m, &t.assets.textures.images)?);
+                let p = t.assets.pose(14, 0.0, false, place(&rest));
+                let mut r = StageRenderer::new(gl, &p.meshes, &t.assets.textures.images)?;
+                r.set_visible(&p.visible);
+                renderers.push(r);
             }
             Ok(Box::new(App {
                 stage: Arc::new(Mutex::new(Some(stage_r))),

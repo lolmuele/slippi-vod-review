@@ -9,7 +9,7 @@
 //! hides the others; every low-detail mesh is hidden). melee-3d-viewer's handling is not used.
 
 use crate::LoadError;
-use crate::actions::{ActionMap, ActionTable, ROOT_MOTION, Source};
+use crate::actions::{ActionMap, ActionTable, Source};
 use crate::anim::{AnimationFile, Srt};
 use crate::hsd::archive::{Archive, HsdError, Result};
 use crate::hsd::scene::{JointTree, load_joint};
@@ -110,6 +110,20 @@ impl Visibility {
     /// DObj named by more than one option ends up as the last one set it).
     pub fn hidden(&self) -> HashSet<usize> {
         self.hidden_from(&[])
+    }
+
+    /// The DObjs no option of a high-detail group shows: the low-detail and metal models'.
+    pub fn never_shown(&self) -> HashSet<usize> {
+        let set = |groups: &[Vec<Vec<u8>>]| -> HashSet<usize> {
+            groups
+                .iter()
+                .flatten()
+                .flatten()
+                .map(|&d| usize::from(d))
+                .collect()
+        };
+        let other = &set(&self.low) | &set(&self.metal);
+        other.difference(&set(&self.high)).copied().collect()
     }
 
     /// The DObjs hidden when high-detail group `g` shows option `start[g]` (none when `-1`; the
@@ -264,6 +278,35 @@ impl FighterData {
         .checked()
     }
 
+    /// How far around the fighter its shadow's picture reaches: 1.2 times the camera box's sixth
+    /// float.
+    pub fn shadow_reach(&self) -> Option<f32> {
+        let a = &self.archive;
+        let p = a.ptr(self.root.checked_add(0x3c)?).ok()??;
+        let v = a.f32(p.checked_add(5 * 4)?).ok()?;
+        (v.is_finite() && v > 0.0 && v < 1000.0).then_some(1.2 * v)
+    }
+
+    /// The shield pose's joint tree (`ftData` +0x20 → its first pointer), each joint's values.
+    pub fn shield_pose(&self) -> Option<Vec<Srt>> {
+        let a = &self.archive;
+        let p = a.ptr(self.root.checked_add(0x20)?).ok()??;
+        let tree = load_joint(a, a.ptr(p).ok()??).ok()?;
+        Some(crate::anim::rest_pose(&tree))
+    }
+
+    /// The poses Sheik holds her chain out in, on the ground and in the air (the fifth and sixth
+    /// of `ftData` +0x48).
+    fn chain_poses(&self) -> Option<[Vec<Srt>; 2]> {
+        let a = &self.archive;
+        let list = a.ptr(self.root.checked_add(0x48)?).ok()??;
+        let one = |i: u32| {
+            let tree = load_joint(a, a.ptr(list.checked_add(4 * i)?).ok()??).ok()?;
+            Some(crate::anim::rest_pose(&tree))
+        };
+        Some([one(4)?, one(5)?])
+    }
+
     /// The joint the shield sits on (`SBM_PlayerModelLookupTables` +0x11, HSDLib's `ShieldBone`);
     /// `None` when the file has no tables. It is a part number: the joint's index in the model's
     /// preorder list once the parts the model leaves out are taken out
@@ -273,6 +316,18 @@ impl FighterData {
         let tables = a.ptr(self.root + 0x08).ok()??;
         a.bytes(tables, 0x18).ok()?;
         a.u8(tables + 0x11).ok().map(usize::from)
+    }
+
+    /// The part numbers held items are pinned to (`ftData` +8: +0x10 and +0x11, the latter also
+    /// the shield's); `None` when the file has no tables.
+    pub fn grips(&self) -> Option<crate::held::Grips> {
+        let a = &self.archive;
+        let tables = a.ptr(self.root + 0x08).ok()??;
+        a.bytes(tables, 0x18).ok()?;
+        Some(crate::held::Grips {
+            hand: a.u8(tables + 0x10).ok()?,
+            heavy: a.u8(tables + 0x11).ok()?,
+        })
     }
 
     /// The mesh visibility tables of costume `costume` (0 is the `Nr` model), `None` when the
@@ -304,7 +359,12 @@ impl FighterData {
 
     /// Costume `costume`'s tables from the group count and costume list at `tables`; the metal
     /// meshes' table is the one at `metal` in a costume's entry.
-    fn visibility_at(&self, tables: u32, costume: usize, metal: u32) -> Result<Option<Visibility>> {
+    pub(crate) fn visibility_at(
+        &self,
+        tables: u32,
+        costume: usize,
+        metal: u32,
+    ) -> Result<Option<Visibility>> {
         let a = &self.archive;
         let groups = a.i32(tables)?;
         let Ok(groups) = usize::try_from(groups) else {
@@ -349,7 +409,7 @@ impl FighterData {
 
     /// An array of `SBM_LookupTable`s: `count` of them, or (no count stored) as many as fit before
     /// the next structure and look like tables.
-    fn groups(&self, at: u32, count: Option<usize>) -> Result<Vec<Vec<Vec<u8>>>> {
+    pub(crate) fn groups(&self, at: u32, count: Option<usize>) -> Result<Vec<Vec<Vec<u8>>>> {
         let a = &self.archive;
         let fits = a.extent(at) / TABLE_SIZE as usize;
         let n = count.unwrap_or(fits).min(MAX_TABLES);
@@ -417,6 +477,8 @@ pub struct FighterAssets {
     pub textures: Textures,
     /// What the costume wears on top ([`crate::accessory`]).
     pub accessory: Option<crate::accessory::Accessory>,
+    /// What Kirby can copy here ([`FighterAssets::add_copies`]).
+    pub copies: Vec<crate::copies::Copy>,
     pub anims: AnimationFile,
     /// Which animation each action state plays (empty without the executable: matched by name).
     pub actions: ActionMap,
@@ -429,6 +491,8 @@ pub struct FighterAssets {
     pub shield_size: f32,
     /// [`FighterData::shield_joint`], `None` when it isn't one of the model's joints.
     pub shield_joint: Option<usize>,
+    /// [`FighterData::grips`].
+    pub grips: crate::held::Grips,
     /// Throwing and being thrown ([`crate::thrown`]); empty without `PlCo.dat` or the tables.
     pub throws: crate::thrown::Throws,
     /// Each action-table entry's script ([`crate::script`]).
@@ -440,6 +504,8 @@ pub struct FighterAssets {
     /// The fighter's camera box ([`FighterData::camera_box`]; the common box when the file
     /// doesn't have one).
     pub camera_box: crate::gamecam::SubjectBox,
+    /// [`FighterData::shadow_reach`].
+    pub shadow_reach: f32,
     /// [`FighterData::common_attributes`].
     pub attributes: Vec<f32>,
     /// [`FighterData::special_attributes`].
@@ -447,13 +513,41 @@ pub struct FighterAssets {
     /// Where the fighter can be hit ([`crate::effects::hits::Hurtbox`]; empty when the file
     /// has none).
     pub hurtboxes: Vec<crate::effects::hits::Hurtbox>,
+    /// The frames each action-table entry's animation takes to take over
+    /// ([`crate::puppet::entry_bytes`]).
+    pub blends: Vec<u8>,
+    /// The joints of the shield pose (`ftData` +0x20).
+    pub shield_pose: Option<Vec<Srt>>,
+    /// Sheik's poses with her chain held out, on the ground and in the air.
+    pub chain_poses: Option<[Vec<Srt>; 2]>,
+    /// The joints its footsteps splash at (`ftData` +8: +0x13, +0x14).
+    pub soles: [u8; 2],
+    /// The parts effects that burn, shock or freeze the whole body start at.
+    pub spread: Spread,
+    /// Its legs, for standing on floors that lean.
+    pub legs: Option<crate::stand::Legs>,
+    /// The frames the shield takes to go up.
+    pub shield_raise: f32,
+    /// How the common data says bodies are posed.
+    pub posing: crate::puppet::Posing,
+    /// What its model shows, and what scripts change of it.
+    pub wardrobe: crate::wardrobe::Wardrobe,
+    /// Its hair, cape, skirt or tail.
+    pub chains: crate::sway::Chains,
+    /// Mr. Game & Watch's colour and his outline's, which his props have too.
+    pub paint: Option<([f32; 4], [f32; 4])>,
+    /// How thick a fighter is that is thinner than its model.
+    pub thickness: Option<f32>,
 }
 
 /// The size of the common attribute block (the game's `ftCo_DatAttrs`).
 const COMMON_ATTRIBUTES_SIZE: u32 = 0x184;
 
 /// How much of a fighter's own attribute block is read (more than any fighter's).
-pub const SPECIAL_ATTRIBUTES_SIZE: u32 = 0x200;
+pub const SPECIAL_ATTRIBUTES_SIZE: u32 = 0x480;
+
+/// The shadow's reach when a data file has none (our own number: it holds any fighter).
+const DEFAULT_SHADOW_REACH: f32 = 30.0;
 
 /// The shield size used when a data file has none (about the cast's middle; our own number).
 pub const DEFAULT_SHIELD_SIZE: f32 = 14.0;
@@ -471,6 +565,8 @@ pub struct Posed {
     pub meshes: Vec<WorldMesh>,
     /// How many of `meshes` are the body's.
     pub body: usize,
+    /// Whether each of `meshes` is shown ([`crate::wardrobe`]).
+    pub visible: Vec<bool>,
     /// The animation used and the frame of it, `None` for the bind pose.
     pub animation: Option<(String, f32)>,
     /// False when the action state had no animation and a fallback was used.
@@ -529,17 +625,23 @@ impl FighterAssets {
             Some(v) => Some(v),
             None => data.visibility(0).map_err(damaged(&data_name))?,
         };
-        let mut hidden = visibility
-            .map(|v| v.hidden_from(starting_parts(code, costume)))
-            .unwrap_or_default();
-        if code == GAME_WATCH {
-            hidden.extend(data.outline_meshes().map_err(damaged(&data_name))?);
-        }
+        let mut visibility = visibility.unwrap_or_default();
+        let shells = if code == GAME_WATCH {
+            data.outline_meshes().map_err(damaged(&data_name))?
+        } else {
+            Vec::new()
+        };
+        visibility.add_outline(&shells);
+        // (what any option shows is kept: the wardrobe picks among it)
+        let hidden = visibility.never_shown();
         let scale = data.model_scale().unwrap_or(1.0);
         let shield_size = data.shield_size().unwrap_or(DEFAULT_SHIELD_SIZE);
         let aj = files.read(&aj_name).map_err(|e| LoadError::read(&aj_name, e))?;
         let mut anims = AnimationFile::parse(&aj);
         let own = anims.animations.len();
+        // Nana's animations and what goes with them are Popo's
+        let mut blends = crate::puppet::entry_bytes(&data.archive, data.root(), 4096, 0);
+        let mut shield_pose = data.shield_pose();
         let mut tables = vec![ActionTable::parse(&data.archive, data.root()).unwrap_or_default()];
         if code == NANA {
             // Nana's own file has only her special moves; the rest are Popo's
@@ -550,6 +652,8 @@ impl FighterAssets {
             anims.damaged += more.damaged;
             if let Ok(pp) = FighterData::load(files, "PlPp.dat") {
                 tables.push(ActionTable::parse(&pp.archive, pp.root()).unwrap_or_default());
+                blends = crate::puppet::entry_bytes(&pp.archive, pp.root(), 4096, 0);
+                shield_pose = shield_pose.or_else(|| pp.shield_pose());
             }
         }
         let sources: Vec<Source> = tables
@@ -565,12 +669,16 @@ impl FighterAssets {
             ActionMap::build(code, m, &anims.animations, &sources)
         });
         let parts = crate::thrown::PartMap::load(files, code).ok().flatten();
+        if let (crate::copies::KIRBY, Some(parts), Some(table)) = (code, &parts, tables.first()) {
+            crate::copies::set_apart(&mut anims.animations, table, parts);
+        }
         // the data file gives the shield's part number: our joint leaves out the parts the
         // model leaves out
         let shield_joint = data
             .shield_joint()
             .and_then(|p| parts.as_ref().map_or(Some(p), |m| m.joint_of_part(p)))
             .filter(|j| *j < model.tree.joints.len());
+        let grips = data.grips().unwrap_or_default();
         let throws = match motion {
             Some(m) => crate::thrown::Throws::build(code, parts, m, &anims.animations, &sources),
             None => crate::thrown::Throws {
@@ -587,6 +695,7 @@ impl FighterAssets {
         let scripts = crate::script::action_scripts(&data.archive, data.root());
         let trail = crate::trail::TrailDesc::read(&data.archive, data.root(), code);
         let camera_box = data.camera_box().unwrap_or_default();
+        let shadow_reach = data.shadow_reach().unwrap_or(DEFAULT_SHADOW_REACH);
         let attributes = data.common_attributes();
         let special_attributes = data.special_attributes();
         // their bones are part numbers (`fp->parts[bone_idx]`)
@@ -611,34 +720,147 @@ impl FighterAssets {
         let accessory = crate::accessory::Accessory::load(&model, &data, code, costume, &mut textures)
             .ok()
             .flatten();
-        if code == GAME_WATCH
-            && let Some(colour) = data.flat_colour(costume)
-        {
+        let mut paint = None;
+        let mut thickness = None;
+        if code == GAME_WATCH {
+            let shells: HashSet<usize> = shells.iter().flatten().flatten().map(|&d| d.into()).collect();
+            prepared.outline(&|m| shells.contains(&m.dobj));
+            paint = data.flat_colour(costume).zip(data.outline_colour());
+            thickness = data.thickness();
+        }
+        if let Some(paint) = paint {
             for m in &mut prepared.meshes {
-                m.material.diffuse = colour;
+                m.material.paint(paint);
             }
         }
-        Ok(FighterAssets {
+        let wardrobe = crate::wardrobe::Wardrobe::read(
+            &data.archive,
+            data.root(),
+            &model,
+            costume,
+            visibility,
+            starting_parts(code, costume),
+            throws.parts.as_ref(),
+            &mut textures,
+        );
+        let chains = crate::sway::Chains::read(
+            &data.archive,
+            data.root(),
+            code,
+            &model.tree,
+            &|p| throws.parts.as_ref().map_or(Some(p), |m| m.joint_of_part(p)),
+            crate::puppet::entry_bytes(&data.archive, data.root(), 4096, 1),
+        );
+        // (another count of joints than the model's: not this fighter's pose)
+        let shield_pose = shield_pose.filter(|p| p.len() == model.tree.joints.len());
+        let chain_poses = (code == "Sk").then(|| data.chain_poses()).flatten();
+        let whole = |p: &[Vec<Srt>; 2]| p.iter().all(|p| p.len() == model.tree.joints.len());
+        let chain_poses = chain_poses.filter(whole);
+        blends.truncate(tables.iter().map(|t| t.entries.len()).max().unwrap_or(0));
+        let posing = files
+            .read(crate::thrown::COMMON_FILE)
+            .ok()
+            .and_then(|f| crate::puppet::Posing::parse(&Archive::parse(&f).ok()?))
+            .unwrap_or_default();
+        let mut assets = FighterAssets {
             code: code.to_owned(),
             model,
             prepared,
             textures,
             accessory,
+            copies: Vec::new(),
             anims,
             actions,
             scale,
             costume,
             shield_size,
             shield_joint,
+            grips,
             throws,
             scripts,
             state_entries,
             trail,
             camera_box,
+            shadow_reach,
             attributes,
             special_attributes,
             hurtboxes,
-        })
+            blends,
+            shield_pose,
+            chain_poses,
+            soles: soles(&data.archive, data.root()).unwrap_or_default(),
+            spread: Spread::read(&data.archive, data.root()).unwrap_or_default(),
+            legs: crate::stand::Legs::parse(&data.archive, data.root()),
+            shield_raise: 0.0,
+            posing,
+            wardrobe,
+            chains,
+            paint,
+            thickness,
+        };
+        assets.shield_raise = assets.raise_frames();
+        Ok(assets)
+    }
+
+    /// Every mesh that can show, in the order of [`Posed::meshes`], for a renderer to set up.
+    pub fn every_mesh(&self) -> Vec<WorldMesh> {
+        let (joints, animation, matched) = self.pose_joints(14, 0.0, false, Mat4::IDENTITY);
+        let plain = self.wardrobe.plain();
+        let mut meshes = self
+            .posed(joints.clone(), animation, matched, &plain, None)
+            .meshes;
+        let all = crate::copies::Seen {
+            faces: &[],
+            animation: None,
+            sway: None,
+            look: true,
+            tool: true,
+        };
+        let copies: Vec<_> = self.copies.iter().flat_map(|c| c.pose(&joints, all)).collect();
+        meshes.truncate(meshes.len().saturating_sub(copies.len()));
+        meshes.extend(copies);
+        meshes
+    }
+
+    /// The animation of the name `playing` has, with its frame.
+    fn playing<'a>(&'a self, (name, frame): &(String, f32)) -> Option<(&'a crate::anim::Animation, f32)> {
+        let a = self.anims.animations.iter().find(|a| a.name == *name)?;
+        Some((a, *frame))
+    }
+
+    /// What it wears with parts that swing ([`crate::sway`]), its joints at `joints` and
+    /// `animation` playing: Jigglypuff's costume or the copy `copy` of Kirby's.
+    pub fn swinging(
+        &self,
+        copy: Option<u8>,
+        joints: &[Mat4],
+        animation: Option<&(String, f32)>,
+    ) -> Option<crate::accessory::Worn<'_>> {
+        let worn = match copy.and_then(|c| self.copies.get(usize::from(c))) {
+            Some(c) => c.worn(joints, animation.and_then(|a| self.playing(a)))?,
+            None => self.accessory.as_ref()?.worn(joints)?,
+        };
+        (!worn.chains.is_empty()).then_some(worn)
+    }
+
+    /// For Kirby: load what he wears having swallowed each of the fighters `codes`; the failures.
+    pub fn add_copies<'c>(
+        &mut self,
+        files: &mut GameFiles,
+        codes: impl IntoIterator<Item = &'c str>,
+    ) -> Vec<LoadError> {
+        let mut failed = Vec::new();
+        for code in codes {
+            if self.code != crate::copies::KIRBY || self.copies.iter().any(|c| c.code == code) {
+                continue;
+            }
+            let parts = self.throws.parts.as_ref();
+            match crate::copies::Copy::load(files, code, self.costume, parts, &mut self.textures) {
+                Ok(c) => self.copies.push(c),
+                Err(e) => failed.push(e),
+            }
+        }
+        failed
     }
 
     /// The common attribute at byte `offset` (`None` past the file's block or when not a
@@ -659,11 +881,42 @@ impl FighterAssets {
             .filter(|v| v.is_finite())
     }
 
+    /// As [`FighterAssets::special_attribute`], read as a whole number.
+    pub fn special_attribute_int(&self, offset: u16) -> Option<i32> {
+        self.special_attributes
+            .get(usize::from(offset) / 4)
+            .map(|v| v.to_bits() as i32)
+    }
+
+    /// How far state `state`'s animation has moved the fighter from its place `frame` frames
+    /// into it, sized as the fighter (the game's `x68C_transNPos`: z is the way it faces); `None`
+    /// for a state without an animation.
+    pub fn trans_offset(&self, state: u16, frame: f32) -> Option<glam::Vec3> {
+        let (a, _) = self.actions.animation(&self.anims, state)?;
+        let f = if frame.is_finite() { frame.max(0.0) } else { 0.0 };
+        let srt = a.tree.pose(&self.model.tree, f.min(a.tree.frame_count.max(0.0)));
+        let t = glam::Vec3::from(srt.get(self.trans_n())?.trans) * self.scale;
+        t.is_finite().then_some(t)
+    }
+
     /// The common attribute at byte `offset` read as a whole number (`None` past the block).
     pub fn attribute_int(&self, offset: u16) -> Option<i32> {
         self.attributes
             .get(usize::from(offset) / 4)
             .map(|v| v.to_bits() as i32)
+    }
+
+    /// Where the camera sees the fighter with its joints at `joints`: a point (common
+    /// attribute +0x170) on one of its parts (+0x16C).
+    pub fn camera_point(&self, joints: &[Mat4]) -> Option<glam::Vec3> {
+        let part = usize::try_from(self.attribute_int(0x16c)?).ok()?;
+        let joint = match &self.throws.parts {
+            Some(p) => p.joint_of_part(part)?,
+            None => part,
+        };
+        let at = |k: u16| self.attribute(0x170 + 4 * k).unwrap_or(0.0);
+        let p = glam::Vec3::new(at(0), at(1), at(2));
+        Some(joints.get(joint)?.transform_point3(p))
     }
 
     /// The `TransN` joint (see [`trans_n`]).
@@ -699,19 +952,70 @@ impl FighterAssets {
         turn: Option<(usize, f32)>,
     ) -> Posed {
         let (joints, animation, matched) = self.pose_joints_turned(state, frame, airborne, place, turn);
-        self.posed(joints, animation, matched)
+        self.posed(joints, animation, matched, &self.wardrobe.plain(), None)
     }
 
-    /// The fighter's meshes (its accessory's too) with its joints at `joints`.
-    pub(crate) fn posed(&self, joints: Vec<Mat4>, animation: Option<(String, f32)>, matched: bool) -> Posed {
-        let mut meshes = self.prepared.pose(&self.model.tree, &joints);
+    /// The `joints` as they are drawn, and as what hangs from them is: a fighter that is thinner
+    /// than its model is squashed (its first joint's depth scaled down). What it hits with, and is
+    /// hit on, is where the joints were.
+    pub fn flattened(&self, joints: Vec<Mat4>) -> Vec<Mat4> {
+        match self.thickness {
+            Some(thickness) => squashed(joints, thickness / self.scale),
+            None => joints,
+        }
+    }
+
+    /// The fighter's meshes (its accessory's too) with its joints at `joints`, showing what it
+    /// has `worn`.
+    pub fn posed(
+        &self,
+        joints: Vec<Mat4>,
+        animation: Option<(String, f32)>,
+        matched: bool,
+        worn: &crate::wardrobe::Worn,
+        sway: Option<&crate::sway::Sway>,
+    ) -> Posed {
+        let mut meshes = self
+            .prepared
+            .pose(&self.model.tree, &self.flattened(joints.clone()));
         let body = meshes.len();
+        for m in &mut meshes {
+            m.material = self.wardrobe.material(m.dobj, m.material, worn);
+        }
+        let copy = worn.copy.map(usize::from);
+        let shows = |c: &usize| {
+            let c = self.copies.get(*c);
+            c.is_some_and(|c| c.shows(worn.groups.first().copied(), worn.bare))
+        };
+        let copy = copy.filter(shows);
+        let instead = copy.and_then(|c| self.copies.get(c)).is_some_and(|c| c.is_body());
+        let mut visible = if instead {
+            self.wardrobe.shown_always(&self.prepared)
+        } else {
+            self.wardrobe.shown(&self.prepared, worn)
+        };
         if let Some(a) = &self.accessory {
-            meshes.extend(a.pose(&joints));
+            meshes.extend(a.pose(&joints, sway));
+        }
+        visible.resize(meshes.len(), true);
+        let playing = animation.as_ref().filter(|_| copy.is_some());
+        let playing = playing.and_then(|p| self.playing(p));
+        for (i, c) in self.copies.iter().enumerate() {
+            let has = worn.copy.map(usize::from) == Some(i);
+            let seen = crate::copies::Seen {
+                faces: &worn.faces,
+                animation: playing,
+                sway,
+                look: copy == Some(i),
+                tool: has && worn.tool,
+            };
+            meshes.extend(c.pose(&joints, seen));
+            visible.resize(meshes.len(), seen.look || seen.tool);
         }
         Posed {
             meshes,
             body,
+            visible,
             animation,
             matched,
             joints,
@@ -740,43 +1044,23 @@ impl FighterAssets {
         place: Mat4,
         turn: Option<(usize, f32)>,
     ) -> (Vec<Mat4>, Option<(String, f32)>, bool) {
-        let matched = self.actions.animation(&self.anims, state);
-        let anim = matched.or_else(|| {
-            let held = crate::actions::stand_in(state).and_then(|s| self.actions.animation(&self.anims, s));
-            if held.is_some() {
-                return held;
-            }
-            let air = airborne
-                .then(|| self.actions.animation(&self.anims, 29))
-                .flatten();
-            air.or_else(|| self.actions.animation(&self.anims, 14))
-        });
-        let place = place * Mat4::from_scale(glam::Vec3::splat(self.scale));
-        match anim {
-            Some((a, flags)) => {
-                let len = a.tree.frame_count;
-                let f = if frame.is_finite() { frame.max(0.0) } else { 0.0 };
-                let f = if len > 0.0 && f > len {
-                    // a stand-in keeps looping; the state's own animation holds its last frame
-                    if matched.is_some() { len } else { f % len }
-                } else {
-                    f
-                };
-                let mut srt = a.tree.pose(&self.model.tree, f);
-                if flags & ROOT_MOTION != 0
-                    && let Some(j) = srt.get_mut(trans_n(&self.code))
-                {
-                    j.trans = [0.0; 3];
-                }
-                if let Some((j, x)) = turn
-                    && let Some(j) = srt.get_mut(j)
-                {
-                    j.rot[0] = x;
-                }
-                let joints = pose(&self.model.tree, &srt, place);
-                (joints, Some((a.name.clone(), f)), matched.is_some())
-            }
-            None => (bind_pose(&self.model.tree, place), None, false),
+        let mut p = self.animated(state, frame, airborne, None);
+        if let Some((j, x)) = turn
+            && let Some(j) = p.joints.get_mut(j)
+        {
+            j.rot[0] = x;
+        }
+        (self.placed(&p, place), p.animation, p.matched)
+    }
+
+    /// The joint a held item is pinned to ([`crate::held`]).
+    pub fn grip_joint(&self, grip: crate::held::Grip) -> usize {
+        use crate::held::Grip;
+        match grip {
+            Grip::Part(p) => self.script_bone(p, false),
+            Grip::Common(p) => self.script_bone(p, true),
+            Grip::Hand => self.script_bone(self.grips.hand, false),
+            Grip::Heavy => self.script_bone(self.grips.heavy, false),
         }
     }
 
@@ -790,10 +1074,78 @@ impl FighterAssets {
         if common && let Some(Some(j)) = parts.joints.get(usize::from(bone)) {
             return usize::from(*j);
         }
-        // a part number (`fp->parts[n]`): the parts the model leaves out (some of Kirby's and
-        // Link's) have no joint, so later joints are that many earlier
-        let part = usize::from(bone);
-        parts.joint_of_part(part).unwrap_or(part)
+        self.script_joint(usize::from(bone))
+    }
+
+    /// The joint of part number `part` (the game's `fp->parts[n]`): the parts the model leaves
+    /// out (some of Kirby's and Link's) have no joint, so later joints are that many earlier.
+    pub fn script_joint(&self, part: usize) -> usize {
+        let parts = self.throws.parts.as_ref();
+        parts.and_then(|p| p.joint_of_part(part)).unwrap_or(part)
+    }
+}
+
+/// `joints` with everything as thick as `thin` of it, along the first joint's own depth.
+fn squashed(mut joints: Vec<Mat4>, thin: f32) -> Vec<Mat4> {
+    if let Some(&root) = joints.first() {
+        let flat = root * Mat4::from_scale(glam::Vec3::new(thin, 1.0, 1.0)) * root.inverse();
+        if flat.is_finite() {
+            for j in &mut joints {
+                *j = flat * *j;
+            }
+        }
+    }
+    joints
+}
+
+/// The joints a fighter's footsteps start effects at (`ftData` +8: +0x13, and +0x14 for the
+/// other foot).
+fn soles(a: &Archive, root: u32) -> Option<[u8; 2]> {
+    let at = a.ptr(root.checked_add(8)?).ok()??;
+    Some([a.u8(at + 0x13).ok()?, a.u8(at + 0x14).ok()?])
+}
+
+/// The parts of the body that scripts' effects take when they name none of their own
+/// (`ftCo_8009F834`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Spread {
+    /// Five all over the body, taken one after the other (`ftData` +0x54).
+    pub turns: [u8; 5],
+    /// The hand that holds items (`ftData` +8: +0x10).
+    pub hand: u8,
+}
+
+impl Spread {
+    /// The bones a script names for them.
+    pub const TURNS: u8 = 0x8D;
+    pub const HAND: u8 = 0x8E;
+
+    fn read(a: &Archive, root: u32) -> Option<Spread> {
+        let part = |at: u32| u8::try_from(a.u32(at).ok()?).ok();
+        let list = a.ptr(root.checked_add(0x54)?).ok()??;
+        let mut turns = [0; 5];
+        for (i, t) in (0u32..).zip(&mut turns) {
+            *t = part(list.checked_add(4 * i)?)?;
+        }
+        let at = a.ptr(root.checked_add(8)?).ok()??;
+        Some(Spread {
+            turns,
+            hand: a.u8(at.checked_add(0x10)?).ok()?,
+        })
+    }
+
+    /// The part a script's `bone` is, when it is one of these: `turn` counts how many of the five
+    /// were taken.
+    pub fn part(&self, bone: u8, turn: &mut u32) -> Option<u8> {
+        match bone {
+            Spread::TURNS => {
+                let part = self.turns[*turn as usize % self.turns.len()];
+                *turn = turn.wrapping_add(1);
+                Some(part)
+            }
+            Spread::HAND => Some(self.hand),
+            _ => None,
+        }
     }
 }
 
@@ -801,6 +1153,22 @@ impl FighterAssets {
 mod tests {
     use super::*;
     use crate::hsd::archive::tests::{Builder, fuzz};
+
+    #[test]
+    fn effects_spread_over_the_body_in_turn() {
+        let s = Spread {
+            turns: [4, 9, 13, 20, 27],
+            hand: 6,
+        };
+        let mut turn = 3;
+        let parts: Vec<_> = (0..4).map(|_| s.part(Spread::TURNS, &mut turn)).collect();
+        assert_eq!(parts, [Some(20), Some(27), Some(4), Some(9)]);
+        assert_eq!(
+            (s.part(Spread::HAND, &mut turn), s.part(12, &mut turn)),
+            (Some(6), None)
+        );
+        assert_eq!(turn, 7);
+    }
 
     #[test]
     fn finds_the_model_root() {
@@ -1028,5 +1396,19 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn a_flat_fighter_is_flat_across_its_own_plane() {
+        use glam::Vec3;
+        // facing right, its x axis points into the screen
+        let root = Mat4::from_translation(Vec3::new(10.0, 2.0, 0.0))
+            * Mat4::from_rotation_y(std::f32::consts::FRAC_PI_2);
+        let hand = root * Mat4::from_translation(Vec3::new(4.0, 5.0, 3.0));
+        let out = squashed(vec![root, hand], 0.0);
+        let was = hand.transform_point3(Vec3::ZERO);
+        let is = out[1].transform_point3(Vec3::ZERO);
+        assert!((is - Vec3::new(was.x, was.y, 0.0)).length() < 1e-4);
+        assert!(squashed(Vec::new(), 0.5).is_empty());
     }
 }

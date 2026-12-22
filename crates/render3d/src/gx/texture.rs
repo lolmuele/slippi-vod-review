@@ -5,7 +5,7 @@
 //! the publicly documented ones (tiles of 32 bytes, CMPR as 2x2 DXT1 sub-blocks). Every read is
 //! bounds-checked: an image whose data doesn't fit the archive is an error.
 
-use crate::hsd::archive::{Archive, HsdError, Result, malformed};
+use crate::hsd::archive::{Archive, Result, malformed};
 use crate::hsd::scene::{Image, Tlut};
 
 /// GameCube textures are at most 1024 pixels a side.
@@ -17,6 +17,8 @@ pub struct Rgba {
     pub width: u32,
     pub height: u32,
     pub pixels: Vec<u8>,
+    /// The smaller levels the image comes with (each half the size of the one before), if any.
+    pub mips: Vec<Vec<u8>>,
 }
 
 /// Block width, height and bytes per block of each format (`None`: not a GX texture format).
@@ -71,17 +73,18 @@ pub fn data_size(width: u16, height: u16, format: u32) -> Option<usize> {
     Some(usize::from(width).div_ceil(bw) * usize::from(height).div_ceil(bh) * bytes)
 }
 
-/// Decode an image (with its palette, for the colour-indexed formats). A palette index past the
-/// palette's end reads as transparent black.
+/// Decode an image (with its palette, for the colour-indexed formats) and the smaller levels it
+/// comes with. A palette index past the palette's end reads as transparent black.
 pub fn decode_image(a: &Archive, img: &Image, tlut: Option<&Tlut>) -> Result<Rgba> {
     let (w, h) = (img.width, img.height);
     if w == 0 || h == 0 || w > MAX_SIDE || h > MAX_SIDE {
         return malformed(format!("a {w}x{h} texture"));
     }
-    let (bw, bh, block_bytes) =
-        block(img.format).ok_or_else(|| HsdError::Malformed(format!("texture format {}", img.format)))?;
-    let size = data_size(w, h, img.format).unwrap_or(0);
-    let data = a.bytes(img.data_off, size)?;
+    if block(img.format).is_none() {
+        return malformed(format!("texture format {}", img.format));
+    }
+    let size = |w: u16, h: u16| data_size(w, h, img.format).unwrap_or(0);
+    let data = a.bytes(img.data_off, size(w, h))?;
     let palette: Vec<[u8; 4]> = match tlut {
         Some(t) if matches!(img.format, 8..=10) => {
             let raw = a.bytes(t.data_off, usize::from(t.count) * 2)?;
@@ -101,6 +104,37 @@ pub fn decode_image(a: &Archive, img: &Image, tlut: Option<&Tlut>) -> Result<Rgb
         }
         _ => Vec::new(),
     };
+    let mut out = Rgba {
+        width: u32::from(w),
+        height: u32::from(h),
+        pixels: decode_level(data, w, h, img.format, &palette),
+        mips: Vec::new(),
+    };
+    if img.mipmap && img.max_lod.is_finite() {
+        // the levels follow each other; one that doesn't fit in the file ends them
+        let (mut at, mut lw, mut lh) = (img.data_off, w, h);
+        for _ in 0..img.max_lod.ceil().clamp(0.0, 10.0) as u32 {
+            if (lw, lh) == (1, 1) {
+                break;
+            }
+            let Some(next) = at.checked_add(size(lw, lh) as u32) else {
+                break;
+            };
+            (at, lw, lh) = (next, (lw / 2).max(1), (lh / 2).max(1));
+            let Ok(data) = a.bytes(at, size(lw, lh)) else {
+                break;
+            };
+            out.mips.push(decode_level(data, lw, lh, img.format, &palette));
+        }
+    }
+    Ok(out)
+}
+
+/// The pixels of one level; `data` is its [`data_size`] bytes.
+fn decode_level(data: &[u8], w: u16, h: u16, format: u32, palette: &[[u8; 4]]) -> Vec<u8> {
+    let Some((bw, bh, block_bytes)) = block(format) else {
+        return Vec::new();
+    };
     let pal = |i: usize| palette.get(i).copied().unwrap_or([0; 4]);
     let (w, h) = (usize::from(w), usize::from(h));
     let mut out = vec![0u8; w * h * 4];
@@ -115,7 +149,7 @@ pub fn decode_image(a: &Archive, img: &Image, tlut: Option<&Tlut>) -> Result<Rgb
     for by in (0..h).step_by(bh) {
         for bx in (0..w).step_by(bw) {
             let blk = &data[o..o + block_bytes];
-            match img.format {
+            match format {
                 14 => {
                     // CMPR: four DXT1 sub-blocks, 2x2
                     for s in 0..4 {
@@ -128,14 +162,17 @@ pub fn decode_image(a: &Archive, img: &Image, tlut: Option<&Tlut>) -> Result<Rgb
                         let mut cs = [p0, p1, [0; 4], [0; 4]];
                         if c0 > c1 {
                             for k in 0..3 {
-                                cs[2][k] = mix(p0[k], p1[k], 2, 1);
-                                cs[3][k] = mix(p0[k], p1[k], 1, 2);
+                                // (the GameCube mixes by eighths, not thirds)
+                                cs[2][k] = mix(p0[k], p1[k], 5, 3);
+                                cs[3][k] = mix(p0[k], p1[k], 3, 5);
                             }
                             cs[2][3] = 255;
                             cs[3][3] = 255;
                         } else {
                             for k in 0..3 {
                                 cs[2][k] = mix(p0[k], p1[k], 1, 1);
+                                // (the see-through one keeps the colour)
+                                cs[3][k] = cs[2][k];
                             }
                             cs[2][3] = 255;
                         }
@@ -192,11 +229,7 @@ pub fn decode_image(a: &Archive, img: &Image, tlut: Option<&Tlut>) -> Result<Rgb
             o += block_bytes;
         }
     }
-    Ok(Rgba {
-        width: w as u32,
-        height: h as u32,
-        pixels: out,
-    })
+    out
 }
 
 #[cfg(test)]
@@ -312,8 +345,25 @@ mod tests {
         let r = decode_image(&a, &image(at, 8, 8, 14), None).unwrap();
         assert_eq!(px(&r, 0, 0), [255, 0, 0, 255]);
         assert_eq!(px(&r, 1, 0), [0, 0, 255, 255]);
-        assert_eq!(px(&r, 2, 0), [170, 0, 85, 255]);
-        assert_eq!(px(&r, 4, 0), [0; 4]);
+        assert_eq!(px(&r, 2, 0), [159, 0, 95, 255]);
+        // see-through, but still with a colour (the average)
+        assert_eq!(px(&r, 4, 0), [127, 127, 127, 0]);
+    }
+
+    #[test]
+    fn smaller_levels() {
+        // I8: 8x4 at 0, then 4x2 in a block of its own
+        let mut t = vec![10u8; 32];
+        t.extend([20u8; 32]);
+        let (a, at) = archive_with(&t);
+        let mut img = image(at, 8, 4, 1);
+        assert!(decode_image(&a, &img, None).unwrap().mips.is_empty());
+        img.mipmap = true;
+        img.max_lod = 1.0;
+        let r = decode_image(&a, &img, None).unwrap();
+        assert_eq!(r.mips.len(), 1);
+        assert_eq!(r.mips[0].len(), 4 * 2 * 4);
+        assert_eq!(r.mips[0][0], 20);
     }
 
     #[test]

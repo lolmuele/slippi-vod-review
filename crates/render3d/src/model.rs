@@ -7,6 +7,8 @@
 //! (`RenderJObj.SetupMObj`, `LiveTObj.MakeMatrix`; MIT): up to four textures, each with its
 //! lightmap pass, colour and alpha operation, texture coordinate transform and own TEV stage.
 
+use crate::anim::Srt;
+use crate::billboard::Billboard;
 use crate::gx::dlist::{Mesh, decode_pobj};
 use crate::gx::texture::{Rgba, decode_image};
 use crate::hsd::archive::{Archive, Result};
@@ -23,18 +25,53 @@ pub mod rmode {
     pub const SPECULAR: u32 = 1 << 3;
     /// TEX0; TEX1..TEX3 follow.
     pub const TEX0: u32 = 1 << 4;
-    pub const DF_ALL: u32 = 1 << 28;
+    /// Shadows fall on it.
+    pub const SHADOW: u32 = 1 << 26;
+    /// The depth test always passes.
+    pub const Z_ALWAYS: u32 = 1 << 27;
     pub const NO_ZUPDATE: u32 = 1 << 29;
     pub const XLU: u32 = 1 << 30;
 }
 
-/// HSD render-mode bit: the material is drawn see-through (after the opaque ones).
-pub const RENDER_XLU: u32 = rmode::XLU;
+/// When a mesh is drawn: HSD draws everything in three passes, these.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Pass {
+    Opaque,
+    /// See-through, writing depth.
+    Edge,
+    /// See-through, not writing depth.
+    Clear,
+}
 
-/// Joint flags a material looks at.
-pub mod jlight {
-    pub const LIGHTING: u32 = 1 << 7;
-    pub const SPECULAR: u32 = 1 << 16;
+impl Pass {
+    /// In the order they are drawn.
+    pub const ALL: [Pass; 3] = [Pass::Opaque, Pass::Edge, Pass::Clear];
+
+    /// The pass a DObj is drawn in, from its render mode as loaded.
+    fn of(render_mode: u32) -> Pass {
+        match (
+            render_mode & rmode::XLU != 0,
+            render_mode & rmode::NO_ZUPDATE != 0,
+        ) {
+            (false, _) => Pass::Opaque,
+            (true, false) => Pass::Edge,
+            (true, true) => Pass::Clear,
+        }
+    }
+}
+
+/// What part a mesh has in the look of what is outlined (Mr. Game & Watch and his props): slightly
+/// larger shells are drawn under the body in the outline's colour, and once more after it into the
+/// depth buffer only, so that nothing cuts into the outline.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Layer {
+    #[default]
+    Body,
+    /// The shells in their colour ([`Material::tint`], whatever else colours the body), not
+    /// writing depth.
+    Outline,
+    /// The shells' depth.
+    OutlineDepth,
 }
 
 /// Textures a material can use at once.
@@ -50,7 +87,20 @@ pub struct Material {
     pub alpha: f32,
     pub shininess: f32,
     pub render_mode: u32,
-    pub joint_flags: u32,
+    /// When it is drawn (changing `render_mode` later doesn't change it, as in the game).
+    pub pass: Pass,
+    /// Drawn without the scene's fog.
+    pub no_fog: bool,
+    /// A flat colour over it: `[r, g, b, amount]`.
+    pub tint: [f32; 4],
+    /// The scene's mirror image is laid over it (Fountain of Dreams' water), after so much of it
+    /// is mixed in.
+    pub mirror: Option<f32>,
+    /// Only shadows of what is higher than its joint (less this) fall on it (`None`: all).
+    pub shadow_above: Option<f32>,
+    /// Pokémon Stadium's big screen, whose picture is made while drawing (black without one).
+    pub screen: bool,
+    pub layer: Layer,
     pub pe: Option<PeDesc>,
     /// The PE alpha test references, 0..1 (animated).
     pub alpha_ref: [f32; 2],
@@ -59,7 +109,7 @@ pub struct Material {
 }
 
 impl Material {
-    fn of(m: Option<&MObj>, joint_flags: u32, textures: [Option<TexUse>; MAX_TEX]) -> Material {
+    fn of(m: Option<&MObj>, textures: [Option<TexUse>; MAX_TEX]) -> Material {
         match m {
             Some(m) => Material {
                 diffuse: m.diffuse,
@@ -68,7 +118,13 @@ impl Material {
                 alpha: m.alpha,
                 shininess: m.shininess,
                 render_mode: m.render_mode,
-                joint_flags,
+                pass: Pass::of(m.render_mode),
+                no_fog: false,
+                tint: [0.0; 4],
+                mirror: None,
+                shadow_above: None,
+                screen: false,
+                layer: Layer::Body,
                 pe: m.pe,
                 alpha_ref: m.pe.map_or([0.0; 2], |p| {
                     [f32::from(p.ref0) / 255.0, f32::from(p.ref1) / 255.0]
@@ -76,6 +132,15 @@ impl Material {
                 textures,
             },
             None => Material::plain(),
+        }
+    }
+
+    /// Colour it as Mr. Game & Watch and his props are: `body` as its own, `outline` over the
+    /// shells.
+    pub fn paint(&mut self, (body, outline): ([f32; 4], [f32; 4])) {
+        self.diffuse = body;
+        if self.layer == Layer::Outline {
+            self.tint = outline;
         }
     }
 
@@ -88,21 +153,24 @@ impl Material {
             alpha: 1.0,
             shininess: 1.0,
             render_mode: rmode::DIFFUSE,
-            joint_flags: jlight::LIGHTING,
+            pass: Pass::Opaque,
+            no_fog: false,
+            tint: [0.0; 4],
+            mirror: None,
+            shadow_above: None,
+            screen: false,
+            layer: Layer::Body,
             pe: None,
             alpha_ref: [0.0; 2],
             textures: [None; MAX_TEX],
         }
     }
 
-    /// Drawn after the opaque meshes, blended, without depth writes.
-    pub fn translucent(&self) -> bool {
-        self.render_mode & rmode::XLU != 0 || self.alpha < 1.0
-    }
-
-    /// Whether texture `i` takes part (HSDLib: its render-mode TEX bit, or DF_ALL).
-    pub fn texture_enabled(&self, i: usize) -> bool {
-        i < MAX_TEX && self.render_mode & (rmode::DF_ALL | (rmode::TEX0 << i)) != 0
+    /// The same, drawn see-through without depth writes.
+    pub fn see_through(mut self) -> Material {
+        self.render_mode |= rmode::XLU | rmode::NO_ZUPDATE;
+        self.pass = Pass::Clear;
+        self
     }
 }
 
@@ -122,12 +190,14 @@ pub struct TexUse {
     pub wrap: [u32; 2],
     /// Linear magnification (else nearest).
     pub linear: bool,
+    /// GX's minification filter (0 nearest, 1 linear, 2.. with the image's smaller levels).
+    pub min_filter: u8,
     /// The blending factor (for the blend maps).
     pub blending: f32,
     pub repeat: [u8; 2],
-    pub scale: [f32; 2],
+    pub scale: [f32; 3],
     pub rotate: [f32; 3],
-    pub translate: [f32; 2],
+    pub translate: [f32; 3],
     pub tev: Option<TevDesc>,
 }
 
@@ -140,11 +210,13 @@ impl TexUse {
             src: t.src,
             wrap: [t.wrap_s, t.wrap_t],
             linear: t.mag_filt == 1,
+            // (HSD's default is both, with the levels blended)
+            min_filter: t.lod.map_or(5, |(f, _)| f.min(5) as u8),
             blending: t.blending,
             repeat: [t.repeat_s, t.repeat_t],
-            scale: [t.scale[0], t.scale[1]],
+            scale: t.scale,
             rotate: t.rotate,
-            translate: [t.translate[0], t.translate[1]],
+            translate: t.translate,
             tev: t.tev,
         }
     }
@@ -157,11 +229,9 @@ impl TexUse {
         tflag::alpha_map(self.flags)
     }
 
-    /// The texture coordinate transform, as HSDLib's `LiveTObj.MakeMatrix` (MIT) builds it:
-    /// minus the translation (and, for a mirrored T, one more repeat), turned by minus the Z
-    /// rotation, then times repeat / scale. (X and Y rotations turn the plane out of itself;
-    /// they are left out.)
-    pub fn matrix(&self) -> Mat3 {
+    /// The texture coordinate transform: minus the translation (and, for a mirrored T, one more
+    /// repeat), turned (X, then Y, then minus the Z rotation), then times repeat / scale.
+    fn matrix4(&self) -> Mat4 {
         let k = |rep: u8, s: f32| {
             if s.abs() < f32::EPSILON {
                 0.0
@@ -175,11 +245,31 @@ impl TexUse {
         } else {
             0.0
         };
-        let t = Mat3::from_translation(Vec2::new(-self.translate[0], -(self.translate[1] + mirror)));
-        let r = Mat3::from_angle(-self.rotate[2]);
-        let s = Mat3::from_scale(Vec2::new(ks, kt));
+        let [tx, ty, tz] = self.translate;
+        let [rx, ry, rz] = self.rotate;
+        let t = Mat4::from_translation(Vec3::new(-tx, -(ty + mirror), tz));
+        let r = Mat4::from_rotation_z(-rz) * Mat4::from_rotation_y(ry) * Mat4::from_rotation_x(rx);
+        let s = Mat4::from_scale(Vec3::new(ks, kt, self.scale[2]));
         let m = s * r * t;
-        if m.is_finite() { m } else { Mat3::IDENTITY }
+        if m.is_finite() { m } else { Mat4::IDENTITY }
+    }
+
+    /// [`TexUse::matrix4`] for plane coordinates `(s, t, 1)`: GX hands the matrix `(s, t, 1, 1)`,
+    /// so its Z column adds to the translation.
+    pub fn matrix(&self) -> Mat3 {
+        let m = self.matrix4();
+        let (x, y, z) = (m.x_axis, m.y_axis, m.z_axis + m.w_axis);
+        Mat3::from_cols(
+            Vec3::new(x.x, x.y, 0.0),
+            Vec3::new(y.x, y.y, 0.0),
+            Vec3::new(z.x, z.y, 1.0),
+        )
+    }
+
+    /// The scale and translation a highlight's coordinates take (HSD uses only these two).
+    pub fn highlight(&self) -> [[f32; 2]; 2] {
+        let m = self.matrix4();
+        [[m.x_axis.x, m.w_axis.x], [m.x_axis.y, m.w_axis.y]]
     }
 
     /// `uv` through [`TexUse::matrix`].
@@ -193,6 +283,10 @@ pub mod tflag {
     pub const COORD_MASK: u32 = 0xf;
     pub const COORD_UV: u32 = 0;
     pub const COORD_REFLECTION: u32 = 1;
+    pub const COORD_HIGHLIGHT: u32 = 2;
+    /// Bump and toon textures (not drawn).
+    pub const COORD_TOON: u32 = 4;
+    pub const BUMP: u32 = 1 << 24;
     pub const LIGHTMAP_DIFFUSE: u32 = 1 << 4;
     pub const LIGHTMAP_SPECULAR: u32 = 1 << 5;
     pub const LIGHTMAP_AMBIENT: u32 = 1 << 6;
@@ -209,13 +303,15 @@ pub mod tflag {
 #[derive(Clone, Debug, Default)]
 pub struct Textures {
     pub images: Vec<Rgba>,
-    by_key: HashMap<(u32, Option<u32>), usize>,
+    /// By the archive it is in (where its bytes are in memory: they all stay loaded while one of
+    /// these is filled) and the offsets of the picture and its palette there.
+    by_key: HashMap<(usize, u32, Option<u32>), usize>,
 }
 
 impl Textures {
     /// The index of `img` (with its palette) in [`Textures::images`], decoding it the first time.
     pub fn image(&mut self, a: &Archive, img: &Image, tlut: Option<&Tlut>) -> Result<usize> {
-        let key = (img.offset, tlut.map(|p| p.offset));
+        let key = (a.data().as_ptr().addr(), img.offset, tlut.map(|p| p.offset));
         if let Some(&i) = self.by_key.get(&key) {
             return Ok(i);
         }
@@ -249,6 +345,8 @@ pub struct WorldMesh {
     /// The DObj it belongs to and the joint that DObj hangs off.
     pub dobj: usize,
     pub joint: usize,
+    /// Where the joint is (GX works a specular light out once per joint, from there).
+    pub origin: [f32; 3],
     /// 3 per vertex, world space.
     pub pos: Vec<f32>,
     /// 3 per vertex, world space, unit length (`0, 0, 1` where the mesh has none).
@@ -265,6 +363,29 @@ pub struct WorldMesh {
     /// Which faces GX culls: [`Cull`] from the PObj's flags. GX's front faces wind clockwise.
     pub cull: Cull,
     pub material: Material,
+    /// It turns to the camera when drawn.
+    pub billboard: Option<Billboard>,
+}
+
+impl WorldMesh {
+    /// `m` without its vertices: not drawn this time.
+    pub fn empty(m: &PreparedMesh) -> WorldMesh {
+        WorldMesh {
+            dobj: m.dobj,
+            joint: m.joint,
+            origin: [0.0; 3],
+            pos: Vec::new(),
+            nrm: Vec::new(),
+            clr: Vec::new(),
+            uv: Vec::new(),
+            uv1: Vec::new(),
+            indices: Vec::new(),
+            points: m.mesh.points,
+            cull: m.cull,
+            material: m.material,
+            billboard: None,
+        }
+    }
 }
 
 /// Face culling from a PObj's flags (bits 14 and 15).
@@ -323,6 +444,22 @@ pub struct PreparedModel {
 }
 
 impl PreparedModel {
+    /// Make the meshes `shell` picks an outline (see [`Layer`]): before the others in the
+    /// outline's colour, and after them for depth.
+    pub fn outline(&mut self, shell: &dyn Fn(&PreparedMesh) -> bool) {
+        let (shells, body): (Vec<_>, Vec<_>) = std::mem::take(&mut self.meshes).into_iter().partition(shell);
+        let layered = |layer: Layer| {
+            shells.iter().cloned().map(move |mut m| {
+                m.material.layer = layer;
+                m
+            })
+        };
+        self.meshes = layered(Layer::Outline)
+            .chain(body)
+            .chain(layered(Layer::OutlineDepth))
+            .collect();
+    }
+
     /// Decode every visible mesh of `tree` (see [`world_meshes`] for which are left out).
     pub fn new(
         a: &Archive,
@@ -361,7 +498,7 @@ impl PreparedModel {
                 continue;
             }
             let tex = tex_uses(a, d.mobj.as_ref(), textures);
-            let material = Material::of(d.mobj.as_ref(), j.flags, tex);
+            let material = Material::of(d.mobj.as_ref(), tex);
             for (pi, p) in d.pobjs.iter().enumerate() {
                 if p.kind == PObjKind::Shape {
                     continue;
@@ -380,10 +517,42 @@ impl PreparedModel {
                 });
             }
         }
+        // what is drawn again through an instance joint, on the copies' joints: when the tree's
+        // walk comes by the instance
+        let mut copies = false;
+        for copy in tree.joints.iter().filter(|j| !j.dobjs.is_empty()) {
+            let Some(inst) = copy.instance else { continue };
+            copies = true;
+            let again: Vec<PreparedMesh> = out
+                .iter()
+                .filter(|m| m.joint == inst.source && copy.dobjs.contains(&m.dobj))
+                .cloned()
+                .collect();
+            out.extend(again.into_iter().map(|m| PreparedMesh {
+                joint: copy.index,
+                ..m
+            }));
+        }
+        if copies {
+            let at = |j: usize| tree.joints.get(j).and_then(|j| j.instance);
+            out.sort_by_key(|m| at(m.joint).map_or((m.joint, 0), |i| (i.joint, m.joint)));
+        }
         Ok(PreparedModel {
             meshes: out,
             by_offset: tree.index_by_offset(),
         })
+    }
+
+    /// [`PreparedModel::pose`] with the joints' values `srt` that made `world`: camera-facing
+    /// meshes turn with their joint's animated rotation.
+    pub fn pose_with(&self, tree: &JointTree, srt: &[Srt], world: &[Mat4]) -> Vec<WorldMesh> {
+        let mut out = self.pose(tree, world);
+        for m in &mut out {
+            if let (Some(b), Some(s)) = (&mut m.billboard, srt.get(m.joint)) {
+                b.turn = s.rot[2];
+            }
+        }
+        out
     }
 
     /// Every mesh in world space for the joint matrices `world` (of the same `tree`).
@@ -395,6 +564,14 @@ impl PreparedModel {
                 let mats = slot_matrices(tree, world, &self.by_offset, m.joint, p);
                 let mut w = transform(&m.mesh, &mats, m.dobj, m.joint, m.material);
                 w.cull = m.cull;
+                if let Some(at) = world.get(m.joint) {
+                    w.origin = at.w_axis.truncate().to_array();
+                }
+                if let (PObjKind::Rigid, Some(j), Some(at)) =
+                    (&p.kind, tree.joints.get(m.joint), world.get(m.joint))
+                {
+                    w.billboard = Billboard::of(j, *at);
+                }
                 Some(w)
             })
             .collect()
@@ -528,6 +705,7 @@ fn transform(mesh: &Mesh, mats: &[Mat4], dobj: usize, joint: usize, material: Ma
     WorldMesh {
         dobj,
         joint,
+        origin: [0.0; 3],
         pos,
         nrm,
         clr: mesh.clr.clone(),
@@ -537,6 +715,7 @@ fn transform(mesh: &Mesh, mats: &[Mat4], dobj: usize, joint: usize, material: Ma
         points: mesh.points,
         cull: Cull::None,
         material,
+        billboard: None,
     }
 }
 
@@ -544,6 +723,33 @@ fn transform(mesh: &Mesh, mats: &[Mat4], dobj: usize, joint: usize, material: Ma
 mod tests {
     use super::*;
     use crate::hsd::scene::{DObj, JObj, VtxAttr};
+
+    #[test]
+    fn pictures_at_one_place_in_two_files_are_two() {
+        let file = |v: u8| {
+            let mut b = crate::hsd::archive::tests::Builder::default();
+            let at = b.alloc(32);
+            b.put_bytes(at, &[v; 32]);
+            (Archive::parse(&b.build()).unwrap(), at)
+        };
+        let ((a, at), (b, same)) = (file(10), file(200));
+        assert_eq!(at, same);
+        let img = Image {
+            offset: 0,
+            data_off: at,
+            width: 8,
+            height: 4,
+            format: 1,
+            mipmap: false,
+            min_lod: 0.0,
+            max_lod: 0.0,
+        };
+        let mut t = Textures::default();
+        assert_eq!(t.image(&a, &img, None).unwrap(), 0);
+        assert_eq!(t.image(&b, &img, None).unwrap(), 1);
+        assert_eq!(t.image(&a, &img, None).unwrap(), 0);
+        assert_eq!(t.images[1].pixels[0], 200);
+    }
 
     fn joint(index: usize, parent: Option<usize>, flags: u32) -> JObj {
         JObj {
@@ -679,5 +885,32 @@ mod tests {
         assert_eq!(Cull::of_pobj_flags(0x4000), Cull::Front);
         assert_eq!(Cull::of_pobj_flags(0x8001), Cull::Back);
         assert_eq!(Cull::of_pobj_flags(0xc000), Cull::Both);
+    }
+
+    #[test]
+    fn an_outline_is_drawn_round_the_body() {
+        let mesh = |dobj| PreparedMesh {
+            dobj,
+            pobj: 0,
+            joint: 0,
+            mesh: Mesh::default(),
+            cull: Cull::None,
+            material: Material::plain(),
+        };
+        let mut m = PreparedModel {
+            meshes: vec![mesh(0), mesh(1), mesh(2)],
+            ..Default::default()
+        };
+        m.outline(&|m| m.dobj == 1);
+        let order: Vec<_> = m.meshes.iter().map(|m| (m.dobj, m.material.layer)).collect();
+        assert_eq!(
+            order,
+            [
+                (1, Layer::Outline),
+                (0, Layer::Body),
+                (2, Layer::Body),
+                (1, Layer::OutlineDepth)
+            ]
+        );
     }
 }

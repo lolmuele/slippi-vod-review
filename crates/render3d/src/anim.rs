@@ -384,6 +384,8 @@ pub struct Animation {
     /// Where its archive starts in the animation file (what the fighter's action table names it
     /// by: [`crate::actions::ActionEntry::offset`]).
     pub offset: u32,
+    /// The tracks of parts the fighter's own model hasn't got ([`crate::copies`]).
+    pub more: Vec<Vec<Track>>,
 }
 
 /// Every animation in a fighter's animation file (`PlFxAJ.dat`): HSD archives one after the
@@ -428,6 +430,7 @@ impl AnimationFile {
         let short = name.strip_suffix("_figatree")?;
         let short = short.rsplit_once("_ACTION_").map_or(short, |(_, s)| s);
         Some(Animation {
+            more: Vec::new(),
             name: short.to_owned(),
             tree: FigaTree::parse(&a, *root).ok()?,
             offset: 0,

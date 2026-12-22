@@ -1,6 +1,13 @@
 Third-party notices for crates/render3d (svr-render3d, svr-render3d-gl)
 =========================================================================
 
+The Melee decompilation (https://github.com/doldecomp/melee), since 2026-12-11 for the camera
+and since 2026-12-17 for the whole 3D view: how the game times, places and draws fighters,
+effects, items, stages, colours and the HUD was read there and written anew in Rust. No code
+of it is copied, and nothing read from the game's files is shipped: the values come from the
+user's own disc at run time. Where a paragraph below says that something was found by watching
+the game or is possibly decompilation-informed, this has replaced or confirmed it since.
+
 The code in this directory is a Rust port of parts of melee-3d-viewer's 3D renderer
 (https://github.com/briandle00/melee-3d-viewer, commit d58321c, src/render3d/). Parts of
 that code are themselves adapted from noclip.website (https://github.com/magcius/noclip.website).

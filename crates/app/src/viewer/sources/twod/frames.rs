@@ -45,6 +45,15 @@ pub struct PlayerState {
     pub misc: f32,
     /// The knockback velocity (x, y; Slippi ≥ 3.5, else zero).
     pub knockback: [f32; 2],
+    /// The velocity of its own movement (x in the air, y; Slippi ≥ 3.5, else zero).
+    pub velocity: [f32; 2],
+    /// The stick as the game read it on this frame (−1 to 1 each way).
+    pub stick: [f32; 2],
+    /// How far a trigger is pressed (0 to 1), as the game read it.
+    pub trigger: f32,
+    /// The animation it plays, as its number in the fighter's action table (Slippi ≥ 3.11):
+    /// `Some(None)` when it plays none.
+    pub animation: Option<Option<u16>>,
     /// External character id; changes when Zelda/Sheik transform.
     pub character: u8,
     /// The five state bit-flag bytes (Slippi ≥ 2.0).
@@ -71,9 +80,29 @@ pub struct PlayerTrack {
 }
 
 impl PlayerTrack {
+    /// A track with just these states.
+    #[cfg(test)]
+    pub fn for_tests(states: Vec<PlayerState>) -> PlayerTrack {
+        PlayerTrack {
+            port: 0,
+            follower: false,
+            cpu: false,
+            name: None,
+            costume: 0,
+            shade: 0,
+            team: None,
+            states,
+        }
+    }
+
     /// The state on frame index `i` (frame − first frame).
     pub fn at(&self, i: usize) -> Option<&PlayerState> {
         self.states.get(i).filter(|s| s.present)
+    }
+
+    /// How many frames it has (present or not).
+    pub fn len(&self) -> usize {
+        self.states.len()
     }
 
     /// The first frame this character is in the game (its starting character, port colour).
@@ -99,15 +128,21 @@ pub struct ItemState {
     pub facing: f32,
     pub vel: [f32; 2],
     pub spawn_id: u32,
+    /// Frames it has left before it goes by itself.
+    pub timer: f32,
+    /// How much it was hit for so far.
+    pub damage: u16,
     /// The spec's four misc bytes (Slippi ≥ 3.2): missile type, turnip face, charge shot launched,
     /// charge power.
     pub misc: Option<[u8; 4]>,
 }
 
 /// The whole replay as the 2D renderer reads it.
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct GameFrames {
     pub stage: u16,
+    /// The match's time limit in seconds, when its clock counts down.
+    pub time_limit: Option<u32>,
     pub first: Frame,
     pub last: Frame,
     pub players: Vec<PlayerTrack>,
@@ -169,6 +204,17 @@ fn read_state(data: &Data, row: usize) -> PlayerState {
             .as_ref()
             .and_then(|v| Some([at!(v.knockback_x, row)?, at!(v.knockback_y, row)?]))
             .unwrap_or_default(),
+        velocity: post
+            .velocities
+            .as_ref()
+            .and_then(|v| Some([at!(v.self_x_air, row)?, at!(v.self_y, row)?]))
+            .unwrap_or_default(),
+        stick: [
+            at!(data.pre.joystick.x, row).unwrap_or_default(),
+            at!(data.pre.joystick.y, row).unwrap_or_default(),
+        ],
+        trigger: at!(data.pre.triggers, row).unwrap_or_default(),
+        animation: opt_at!(post.animation_index, row).map(|i| u16::try_from(i).ok()),
         character: melee::external_character(internal).unwrap_or(u8::MAX),
         flags: post.state_flags.as_ref().and_then(|f| {
             Some([
@@ -211,6 +257,8 @@ fn read_items(cols: &Columns, row: usize, prev: &[ItemState], out: &mut Vec<Item
             facing: it.facing,
             vel: it.velocity,
             spawn_id: it.spawn_id,
+            timer: it.timer,
+            damage: it.damage,
             misc: it.misc,
         }
     }));
@@ -317,6 +365,8 @@ impl GameFrames {
 
         Ok(Self {
             stage: start.stage,
+            // (the clock's kind is in the lowest bits: 2 counts down)
+            time_limit: (start.bitfield[0] & 3 == 2).then_some(start.timer),
             first,
             last,
             players: tracks.into_iter().map(|(_, _, t)| t).collect(),

@@ -61,6 +61,9 @@ impl Model {
     }
 }
 
+/// The actions a shield is up in: raised, held, pushed back by a hit, reflecting.
+pub const GUARDS: [u16; 4] = [GUARD_ON, GUARD, GUARD_SET_OFF, GUARD_REFLECT];
+
 /// One frame of a fighter for [`model`]: its action state and whether it entered it on that
 /// frame (a new action, or the same one again).
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -112,6 +115,8 @@ pub struct Look {
     pub pressure_size: [f32; 2],
     /// The alpha at no trigger pressure (0 to 255).
     pub light_alpha: f32,
+    /// The part of a trigger's way that counts as not pressed.
+    pub dead_zone: f32,
     /// The colours by [`color_index`] (RGB).
     pub colors: Vec<[u8; 3]>,
     /// The second colours of a KO's blast, by [`color_index`] (RGB).
@@ -129,6 +134,7 @@ const FULL_HEALTH_AT: u32 = 0x260;
 const SMALLEST_AT: u32 = 0x264;
 const PRESSURE_SIZE_AT: u32 = 0x2D4;
 const LIGHT_ALPHA_AT: u32 = 0x2F4;
+const DEAD_ZONE_AT: u32 = 0x10;
 /// How many colours there are (`fn_80160840` keeps indices below this).
 const COLORS: usize = 5;
 /// The computer players' colour; their shield's constant colour is grey, not white.
@@ -154,6 +160,7 @@ impl Look {
                 smallest: f(SMALLEST_AT)?,
                 pressure_size: [f(PRESSURE_SIZE_AT)?, f(PRESSURE_SIZE_AT + 4)?],
                 light_alpha: f(LIGHT_ALPHA_AT)?,
+                dead_zone: f(DEAD_ZONE_AT).filter(|d| (0.0..1.0).contains(d))?,
                 colors: Vec::new(),
                 ko_colors: Vec::new(),
                 ko_size: f(KO_SIZE_AT).filter(|s| *s > 0.0)?,
@@ -177,6 +184,14 @@ impl Look {
         ((1.0 - self.smallest) * left + self.smallest) * size
     }
 
+    /// How hard a shield is held (0 to 1), its trigger having been at `triggers` since it was
+    /// raised, the latest first (`ftCo_80092450`, `ftCo_800925A4`: one let go of keeps the last).
+    pub fn pressure(&self, triggers: impl IntoIterator<Item = f32>) -> f32 {
+        let held = |t: f32| (t - self.dead_zone) / (1.0 - self.dead_zone);
+        let mut held = triggers.into_iter().map(held);
+        held.find(|p| *p >= 0.0).unwrap_or(0.0).min(1.0)
+    }
+
     /// The tinted meshes' constant alpha (0 to 1) at trigger pressure `pressure`.
     pub fn alpha(&self, pressure: f32) -> f32 {
         let a = self.light_alpha + (pressure * (255.0 - self.light_alpha)).trunc();
@@ -194,7 +209,7 @@ impl Look {
     /// (`ftCo_800D3680` and the other `Dead` entries).
     pub fn ko_tint(&self, index: u8) -> Option<([f32; 3], [f32; 3])> {
         let i = usize::from(index);
-        Some((self.colors.get(i)?.map(unit), self.ko_colors.get(i)?.map(unit)))
+        Some((self.ko_colors.get(i)?.map(unit), self.colors.get(i)?.map(unit)))
     }
 }
 
@@ -297,6 +312,25 @@ mod tests {
                 powershield: false,
             })
         }
+    }
+
+    #[test]
+    fn a_trigger_let_go_of_keeps_its_last_pressure() {
+        let look = Look {
+            full_health: 60.0,
+            smallest: 0.15,
+            pressure_size: [1.0, 1.0],
+            light_alpha: 128.0,
+            dead_zone: 0.25,
+            colors: Vec::new(),
+            ko_colors: Vec::new(),
+            ko_size: 1.0,
+        };
+        assert_eq!(look.pressure([1.0]), 1.0);
+        assert_eq!(look.pressure([0.625, 1.0]), 0.5);
+        assert_eq!(look.pressure([0.0, 0.1, 0.625, 1.0]), 0.5);
+        assert_eq!(look.pressure([0.0, 0.0]), 0.0);
+        assert_eq!(look.pressure([]), 0.0);
     }
 
     #[test]
@@ -407,7 +441,7 @@ mod tests {
         );
         assert_eq!(look.tint(5), None);
         assert_eq!(look.ko_size, 1.25);
-        assert_eq!(look.ko_tint(1), Some(([0.0, 0.0, 1.0], [4, 5, 6].map(unit))));
+        assert_eq!(look.ko_tint(1), Some(([4, 5, 6].map(unit), [0.0, 0.0, 1.0])));
     }
 
     #[test]

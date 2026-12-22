@@ -1,12 +1,15 @@
 //! A stage at a frame: its parts posed by their joint animations, their materials by their
-//! material animations, and the lights each part is lit with.
+//! material animations, and the scene's lights and fog.
 //!
-//! The file says how its parts move (AnimJoint / MatAnim sets, HSDLib's layouts); which sets a
-//! match plays and what the stage's own code adds is game logic and not ported. The choices here
-//! come from the file's data and from watching the result (see plan.md's decision log, 6.6
-//! stages): every part plays its first animation set, looped from the start of the match; and
-//! what a replay records about the stage (Fountain of Dreams' platform heights) is applied on
-//! top (see [`StageEvents`]).
+//! The file says how its parts move (AnimJoint / MatAnim sets, HSDLib's layouts); which sets
+//! play when is the stage's own code (see [`crate::stage_play`]), and what a replay records about
+//! the stage (Fountain of Dreams' platform heights) is applied on top (see [`StageEvents`]).
+//!
+//! Fountain of Dreams' water mirrors the scene: the game draws it once more from under the
+//! water, with a simpler model of the stage (part 2, in no other picture), and lays that picture
+//! over the water ([`MIRROR_LAYER`], [`Material::mirror`]).
+//!
+//! [`Material::mirror`]: crate::model::Material::mirror
 //!
 //! Joint animation tracks: rotation, translation and scale replace the joint's values; `PATH`
 //! puts the joint a share of the way along another joint's spline (the spline evaluated with the
@@ -16,16 +19,24 @@
 //! `skeleton.ts` (MIT).
 
 use crate::anim::{Srt, rest_pose, track};
-use crate::hsd::aobj::{AObj, jtrack};
+use crate::big_screen::Shows;
+use crate::hsd::aobj::jtrack;
 use crate::hsd::archive::Result;
-use crate::hsd::scene::{JointTree, Spline, jflag};
-use crate::material::{Lighting, TexTable, animate, tex_table, visibility};
+use crate::hsd::light::{AnimatedLight, Fog, LightKind, lflag};
+use crate::hsd::scene::{JointTree, Spline};
+use crate::material::{Lighting, TexTable, animate_with, hidden_joints, tex_table, visibility};
+use crate::model::rmode;
 use crate::model::{PreparedModel, Textures, WorldMesh};
 use crate::pose::{pose, srt_matrix};
-use crate::stadium::{Fields, NORMAL, SCREEN_JOINTS, screen_joint};
-use crate::stage::StageFile;
+use crate::stadium::{Field, Fields, NORMAL, SCREEN_JOINTS, screen_joint};
+use crate::stage::{Part, STARS, StageFile};
+use crate::stage_play::{FLIERS, Flier, Playing, Reach, Run, flier, last_background, playing};
 use glam::{Mat4, Vec3};
 use std::collections::HashMap;
+use std::ops::Range;
+
+mod particles;
+pub use particles::Grown;
 
 /// The replay's frame index the stage's clock starts at (the first frame of a match).
 pub const FIRST_FRAME: i32 = -123;
@@ -33,120 +44,194 @@ pub const FIRST_FRAME: i32 = -123;
 /// What a replay records about the stage at a frame (newer replays only; all empty otherwise).
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct StageEvents {
-    /// Fountain of Dreams: each side platform's height, `(platform, height)` (0 left, 1 right
+    /// Fountain of Dreams: each side platform's height, `(platform, height)` (0 right, 1 left
     /// as Slippi numbers them).
     pub platforms: Vec<(u8, f32)>,
-    /// Dream Land: Whispy's latest blowing direction (0 none, 1 left, 2 right) and the frame it
-    /// was recorded at; `None` when the replay doesn't record Whispy (older replays: every part
-    /// plays its first set).
-    pub whispy: Option<(u8, i32)>,
+    /// Dream Land: each time Whispy begins to blow, which way (1 left, 2 right) and the
+    /// frame his wind was recorded from, in order.
+    pub whispy: Vec<(u8, i32)>,
+    /// Battlefield's changes of background (see [`crate::stage_play::Changes`]).
+    pub backgrounds: Vec<(i32, u8)>,
+    /// Dream Land's fliers (see [`crate::stage_play::fliers_for`]).
+    pub fliers: Vec<Flier>,
     /// Pokémon Stadium: the fields shown (see [`crate::stadium`]); `None` is the normal one.
     pub stadium: Option<Fields>,
-    /// Pokémon Stadium: the type whose picture the big screen shows (see
-    /// [`crate::stadium::screen_at`]); `None` leaves the screen dark.
-    pub screen: Option<u16>,
+    /// Pokémon Stadium: what the big screen shows.
+    pub screen: Shows,
+    /// Pokémon Stadium: when a field goes down or comes up (see [`crate::stadium::moves`]).
+    pub stadium_moves: Vec<Range<i32>>,
 }
 
-/// The length (frames) of the animation sets Whispy's parts play while blowing left and right.
-/// Dream Land's file has, on its face and its flowers, sets of exactly these lengths (the face:
-/// six sets of 35, 319, 33, 33, 35 and 321 frames; the flowers: two of 319 and 321). Which is which
-/// we found by looking (the 319-frame set bends the flowers on the right); see plan.md's decision
-/// log, 6.6 stages.
-pub const WHISPY_BLOW_FRAMES: [f32; 2] = [321.0, 319.0];
+/// The normal field in `GrPs.dat`: part 5 (the floor and the platforms). The rim round it and the
+/// stands (part 2) stay.
+fn normal_field(part_index: usize) -> Option<u16> {
+    (part_index == 5).then_some(NORMAL)
+}
 
-/// A part's animation sets for Whispy blowing left and right, if it has them.
+/// The layer of what only shows mirrored in Fountain of Dreams' water.
+pub const MIRROR_LAYER: u8 = 3;
+
+/// The way to the light that casts shadows (`lbShadow_8000F38C`): the one the stage's table marks,
+/// else the last that isn't ambient.
+fn shadow_light(lights: &[AnimatedLight], t: f32) -> Option<Vec3> {
+    let marked = lights.iter().find(|l| l.light.flags & lflag::SHADOW != 0);
+    let any = || lights.iter().rev().find(|l| l.light.kind != LightKind::Ambient);
+    let l = marked.or_else(any)?.at(t);
+    let to = Vec3::from(l.position) - l.interest.map_or(Vec3::ZERO, Vec3::from);
+    to.try_normalize()
+}
+
+/// How the stage's code has a part drawn (the flags its setup functions set).
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
-struct BlowSets {
-    sets: [Option<usize>; 2],
-    /// Its first set is a blowing one: it rests (no animation) while Whispy doesn't blow.
-    rest_when_idle: bool,
+struct PartLook {
+    /// 2 is drawn first, then 1, then 0 (the only one mixed with fighters and items).
+    layer: u8,
+    no_fog: bool,
+    /// Render mode bits added to the materials of a joint and everything under it.
+    adds: Option<(usize, u32)>,
+    /// See `Material::shadow_above`.
+    shadow_above: Option<f32>,
 }
 
-/// How long an animation set runs: its longest AObj.
-fn set_end(set: &[Option<AObj>]) -> f32 {
-    set.iter()
-        .flatten()
-        .map(|a| a.end)
-        .filter(|e| e.is_finite())
-        .fold(0.0, f32::max)
+/// [`PartLook`] of a stage file's part, by its `map_head` index.
+fn part_look(file: &str, part: usize) -> PartLook {
+    use crate::model::rmode::{NO_ZUPDATE, Z_ALWAYS};
+    let layer = |layer| PartLook {
+        layer,
+        ..PartLook::default()
+    };
+    let above = |layer, margin| PartLook {
+        layer,
+        shadow_above: Some(margin),
+        ..PartLook::default()
+    };
+    match (file, part) {
+        ("GrIz.dat", 2) => layer(MIRROR_LAYER),
+        ("GrIz.dat", STARS) => layer(2),
+        ("GrNBa.dat", 1..=5) => layer(2),
+        ("GrNLa.dat", 1 | 3) => layer(1),
+        ("GrNLa.dat", 4..=9) => layer(2),
+        ("GrSt.dat", 1) => PartLook {
+            layer: 2,
+            adds: Some((1, NO_ZUPDATE)),
+            ..PartLook::default()
+        },
+        // the sky: behind everything whatever its depth
+        ("GrOp.dat", 3) => PartLook {
+            layer: 2,
+            no_fog: true,
+            adds: Some((0, NO_ZUPDATE | Z_ALWAYS)),
+            ..PartLook::default()
+        },
+        ("GrOp.dat", 4) => above(0, 0.0),
+        ("GrIz.dat", 3) => above(1, 0.0),
+        ("GrSt.dat", 3) => above(0, 1.0),
+        ("GrPs.dat", 3..=6) | ("GrPs1.dat" | "GrPs2.dat" | "GrPs3.dat" | "GrPs4.dat", _) => above(0, 1.0),
+        ("GrOp.dat", 2) => layer(2),
+        ("GrOp.dat", 5 | 7) | ("GrIz.dat", 1) | ("GrPs.dat", 1 | 2) => layer(1),
+        _ => PartLook::default(),
+    }
 }
 
-fn blow_sets(anims: &[Vec<Option<AObj>>]) -> Option<BlowSets> {
-    let find = |len: f32| anims.iter().position(|s| set_end(s) == len);
-    let sets = WHISPY_BLOW_FRAMES.map(find);
-    sets.iter().any(Option::is_some).then(|| BlowSets {
-        sets,
-        rest_when_idle: sets.contains(&Some(0)),
-    })
-}
-
-/// Which of Pokémon Stadium's fields a part (or some of its joints) belongs to.
-#[derive(Clone, Debug, PartialEq)]
-enum Form {
-    Always,
-    /// The whole part is the field of this type.
-    Whole(u16),
-    /// These joints are the field of this type.
-    Joints(u16, Vec<usize>),
-}
-
-impl Form {
-    /// The field `joint` belongs to, if any.
-    fn of(&self, joint: usize) -> Option<u16> {
-        match self {
-            Form::Always => None,
-            Form::Whole(k) => Some(*k),
-            Form::Joints(k, js) => js.contains(&joint).then_some(*k),
+/// `joint` is `top` or under it.
+fn under(tree: &JointTree, joint: usize, top: usize) -> bool {
+    let mut at = Some(joint);
+    // (parents come before their children, so this ends)
+    while let Some(j) = at {
+        if j == top {
+            return true;
         }
+        at = tree.joints.get(j).and_then(|x| x.parent).filter(|&p| p < j);
     }
+    false
 }
 
-/// The normal field in `GrPs.dat` (found by looking at the parts, see the decision log): part 2's
-/// joint 2 (the block under the floor; joint 1 is the stands, which stay) and all of part 5 (the
-/// floor and the platforms).
-fn stadium_normal_form(part_index: usize) -> Form {
-    match part_index {
-        2 => Form::Joints(NORMAL, vec![2]),
-        5 => Form::Whole(NORMAL),
-        _ => Form::Always,
-    }
-}
-
+#[derive(Clone)]
 struct PartScene {
     /// Index into the source's [`StageFile::parts`].
     part: usize,
     /// 0 for the stage file, `k + 1` for [`StageScene::extras`]`[k]`.
     src: usize,
-    form: Form,
+    layer: u8,
+    form: Option<u16>,
     model: PreparedModel,
-    anim: Option<usize>,
-    mat: Option<usize>,
     /// Per mesh of `model`: its DObj's place in its joint's MatAnim list.
     mesh_mat: Vec<Option<(usize, usize)>>,
     /// Texture tables per `(set, joint, k)` MatAnim, one per TexAnim.
     tables: HashMap<(usize, usize, usize), Vec<TexTable>>,
-    blow: Option<BlowSets>,
     by_offset: HashMap<u32, usize>,
     /// Joints a recorded platform height moves: `(joint, platform)`.
     platforms: Vec<(usize, u8)>,
-    /// Left out of every pose (see [`StageScene::without_parts`]).
-    left_out: bool,
+    /// The water jet under this platform (Fountain of Dreams' part 4, once per platform).
+    jet: Option<u8>,
+    /// Which copy of what flies past it is (Dream Land's part 2).
+    flier: Option<usize>,
     /// Pokémon Stadium's big screen: one of its layers shows at a time.
     screen: bool,
 }
 
-/// Background parts the game shows only in later phases of a match, by stage file (`map_head`
-/// part indices). Which phase plays when is the stage's own code (not ported; the switch
-/// times differ between replays), so we show the phase every match starts in. Seen in the
-/// playback Dolphin: Battlefield starts dark (only its faint swirl, part 5) and later shows a
-/// green warp (part 2), the grid tunnel (part 3) and an orange sunset (part 4), part 1 being the
-/// blue one of the same kind; Final Destination starts with the galaxy, without its dark swirl
-/// tunnel (part 9).
-pub fn later_phase_parts(file: &str) -> &'static [usize] {
-    match file {
-        "GrNBa.dat" => &[1, 2, 3, 4],
-        "GrNLa.dat" => &[9],
-        _ => &[],
+impl PartScene {
+    /// The joints' values, which are hidden, and where they are, in a part put in the world at
+    /// `place` and stretched across and up by `stretch`; `covers`: [`runs_by_joint`].
+    /// Pokémon Stadium's field it is, where it is now (`None`: no field, or not up).
+    fn field(&self, events: &StageEvents) -> Option<Field> {
+        self.form.and_then(|k| events.stadium.unwrap_or_default().get(k))
+    }
+
+    /// The frame it was made on: its animations run from there.
+    fn born(&self, events: &StageEvents) -> i32 {
+        self.field(events).map_or(FIRST_FRAME, |f| f.born)
+    }
+
+    /// What it does (it is part `index` of `file`) at replay frame `frame`.
+    fn playing(&self, file: &StageFile, index: usize, frame: i32, events: &StageEvents) -> Playing {
+        let t = (frame - self.born(events)).max(0);
+        if let Some(n) = self.flier {
+            return flier(file, n, frame, &events.fliers);
+        }
+        let mut play = playing(file, index, frame, t, &events.whispy, &events.backgrounds);
+        play.shown &= self.form.is_none() || self.field(events).is_some();
+        play
+    }
+
+    fn joints(
+        &self,
+        p: &Part,
+        play: &Playing,
+        covers: &[Option<usize>],
+        events: &StageEvents,
+        place: Mat4,
+        stretch: Option<[f32; 2]>,
+    ) -> (Vec<Srt>, Vec<bool>, Vec<Mat4>) {
+        let (mut srt, paths, mut hidden) = joint_values(p, play, covers, &self.by_offset);
+        if let Some((at, only)) = play.alone {
+            if let Some(root) = srt.first_mut() {
+                root.trans = at.to_array();
+            }
+            for (j, h) in hidden.iter_mut().enumerate() {
+                *h = !under(&p.tree, j, only);
+            }
+        }
+        for &(j, platform) in &self.platforms {
+            let height = events.platforms.iter().find(|e| e.0 == platform).map(|e| e.1);
+            if let (Some(s), Some(h)) = (srt.get_mut(j), height) {
+                s.trans[1] = h;
+            }
+        }
+        if let Some(root) = srt.first_mut() {
+            if let Some([x, y]) = stretch {
+                (root.scale[0], root.scale[1]) = (x, y);
+            }
+            root.rot[0] += play.tilt[0];
+            root.rot[1] += play.tilt[1];
+        }
+        if let Some((joint, by)) = play.spin
+            && let Some(s) = srt.get_mut(joint)
+        {
+            s.rot[2] += by;
+        }
+        let world = pose_with_paths(&p.tree, &srt, place, &paths);
+        (srt, hidden, world)
     }
 }
 
@@ -171,8 +256,20 @@ pub struct StageScene {
     pub extras: Vec<(u16, StageFile)>,
     pub textures: Textures,
     parts: Vec<PartScene>,
-    /// Each part's lighting, by position in the posed meshes' groups.
-    pub lighting: Vec<Lighting>,
+}
+
+/// What a frame of the scene is lit with.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct SceneLighting {
+    pub stage: Lighting,
+    /// Fighters, items and effects.
+    pub actors: Lighting,
+    /// On everything but effects.
+    pub fog: Option<Fog>,
+    /// The colour behind everything.
+    pub background: [f32; 3],
+    /// The way to the light that casts the fighters' shadows, and how bright they are.
+    pub shadow: Option<(Vec3, f32)>,
 }
 
 /// A stage's meshes at a frame, always the same meshes in the same order.
@@ -181,8 +278,10 @@ pub struct StagePose {
     pub meshes: Vec<WorldMesh>,
     /// Hidden by a joint visibility track.
     pub visible: Vec<bool>,
-    /// The lighting group (index into [`StageScene::lighting`]) of each mesh.
-    pub group: Vec<usize>,
+    /// The layer each mesh is drawn in: 2 first, then 1, then 0 together with the fighters.
+    pub layer: Vec<u8>,
+    /// The part (its place among its file's drawn parts) each mesh belongs to.
+    pub part: Vec<usize>,
 }
 
 impl StageScene {
@@ -199,7 +298,7 @@ impl StageScene {
             if ps.src == 0
                 && let Some(p) = scene.file.parts.get(ps.part)
             {
-                ps.form = stadium_normal_form(p.index);
+                ps.form = normal_field(p.index);
                 ps.screen = p.index == 1;
             }
         }
@@ -209,13 +308,28 @@ impl StageScene {
     fn with_extras(file: StageFile, extras: Vec<(u16, StageFile)>) -> Result<StageScene> {
         let mut textures = Textures::default();
         let mut parts = Vec::new();
-        let mut lighting = Vec::new();
         let sources = std::iter::once((None, &file)).chain(extras.iter().map(|(k, f)| (Some(*k), f)));
         for (src, (kind, file)) in sources.enumerate() {
+            let mirror = file.archive.public("GrdIzumi_cd_wt_GrdIzumiDummy1_1_image_desc");
             for (pi, p) in file.parts.iter().enumerate() {
-                let model = PreparedModel::with_hidden(&file.archive, &p.tree, &mut textures, &|_| true)?;
-                let anim = (!p.anims.is_empty()).then_some(0);
-                let mat = (!p.mat_anims.is_empty()).then_some(0);
+                let mut model = PreparedModel::with_hidden(&file.archive, &p.tree, &mut textures, &|_| true)?;
+                let look = part_look(&file.name, p.index);
+                for m in &mut model.meshes {
+                    m.material.no_fog = look.no_fog;
+                    m.material.shadow_above = look.shadow_above;
+                    // (its texture there only marks the place)
+                    let tobjs = p.tree.dobjs.get(m.dobj).and_then(|d| d.mobj.as_ref());
+                    let slot = mirror.and_then(|at| tobjs?.tobjs.iter().position(|t| t.image.offset == at));
+                    if let Some(t) = slot.and_then(|s| m.material.textures.get_mut(s)) {
+                        m.material.mirror = Some(t.map_or(0.0, |t| t.blending));
+                        *t = None;
+                    }
+                    if let Some((top, bits)) = look.adds
+                        && under(&p.tree, m.joint, top)
+                    {
+                        m.material.render_mode |= bits;
+                    }
+                }
                 let mesh_mat: Vec<Option<(usize, usize)>> = model
                     .meshes
                     .iter()
@@ -240,22 +354,40 @@ impl StageScene {
                         }
                     }
                 }
-                lighting.push(Lighting::of(&p.lights, p.fog));
-                parts.push(PartScene {
+                let fountain = file.name == "GrIz.dat";
+                let part = PartScene {
                     part: pi,
                     src,
-                    form: kind.map_or(Form::Always, Form::Whole),
+                    layer: look.layer,
+                    form: kind,
                     model,
-                    anim,
-                    mat,
                     mesh_mat,
                     tables,
                     by_offset: p.tree.index_by_offset(),
-                    platforms: platform_joints(&p.tree),
-                    blow: blow_sets(&p.anims),
-                    left_out: false,
+                    platforms: match p.index {
+                        // the mirrored ones: its second and third joints
+                        2 if fountain => vec![(2, 0), (3, 1)],
+                        _ => platform_joints(&p.tree),
+                    },
+                    jet: None,
+                    flier: None,
                     screen: false,
-                });
+                };
+                if fountain && p.index == 4 {
+                    for platform in 0..2 {
+                        parts.push(PartScene {
+                            jet: Some(platform),
+                            ..part.clone()
+                        });
+                    }
+                } else if file.name == "GrOp.dat" && p.index == 2 {
+                    parts.extend((0..FLIERS).map(|n| PartScene {
+                        flier: Some(n),
+                        ..part.clone()
+                    }));
+                } else {
+                    parts.push(part);
+                }
             }
         }
         Ok(StageScene {
@@ -263,83 +395,160 @@ impl StageScene {
             extras,
             textures,
             parts,
-            lighting,
         })
     }
 
-    /// Leave the stage file's parts with these `map_head` indices out (see
-    /// [`later_phase_parts`]).
-    pub fn without_parts(mut self, parts: &[usize]) -> StageScene {
-        for ps in &mut self.parts {
-            if ps.src == 0
-                && self
-                    .file
-                    .parts
-                    .get(ps.part)
-                    .is_some_and(|p| parts.contains(&p.index))
-            {
-                ps.left_out = true;
+    /// The lights and fog at replay frame `frame`.
+    pub fn lighting(&self, frame: i32) -> SceneLighting {
+        let t = (frame - FIRST_FRAME).max(0) as f32;
+        let at = |list: &[AnimatedLight]| {
+            let lights: Vec<_> = list.iter().map(|l| l.at(t)).collect();
+            Lighting::of(&lights)
+        };
+        let l = &self.file.lights;
+        let mut fog = l.fog;
+        let mut background = fog.map_or([0.0; 3], |f| [f.color[0], f.color[1], f.color[2]]);
+        if self.file.name == "GrNLa.dat" {
+            let (color, foggy) = last_background(&self.file, t as i32);
+            if let Some(c) = color {
+                background = c;
+                fog = fog.map(|f| Fog {
+                    color: [c[0], c[1], c[2], f.color[3]],
+                    ..f
+                });
             }
+            fog = fog.filter(|_| foggy);
         }
-        self
+        SceneLighting {
+            stage: at(&l.stage),
+            actors: at(&l.actors),
+            fog,
+            background,
+            shadow: shadow_light(&l.actors, t).map(|d| (d, l.shade)),
+        }
+    }
+
+    /// Every mesh as at the first frame, the hidden ones too: what to make GL objects of.
+    pub fn start(&self) -> StagePose {
+        self.pose_with(FIRST_FRAME, &StageEvents::default(), true)
     }
 
     /// The meshes at replay frame `frame` (see [`FIRST_FRAME`]), with what the replay recorded.
+    /// Those of parts that don't show are left empty.
     pub fn pose(&self, frame: i32, events: &StageEvents) -> StagePose {
-        let t = (frame - FIRST_FRAME).max(0) as f32;
+        self.pose_with(frame, events, false)
+    }
+
+    /// Where Fountain of Dreams' water jet under platform `n` stands and how it is stretched
+    /// (`grIzumi_801CC358`), and whether it shows.
+    fn jet(&self, n: u8, tree: &JointTree, events: &StageEvents) -> (Mat4, [f32; 2], bool) {
+        let hidden = (Mat4::IDENTITY, [1.0; 2], false);
+        let Some(&(_, height)) = events.platforms.iter().find(|e| e.0 == n) else {
+            return hidden;
+        };
+        let foot = || {
+            // it stands at a joint of the main part, under the platform
+            let main = self.file.parts.iter().find(|p| p.index == 3)?;
+            let world = pose(&main.tree, &rest_pose(&main.tree), self.file.placement());
+            // (the right one is platform 0)
+            Some(world.get([6, 4][usize::from(n.min(1))])?.w_axis.truncate())
+        };
+        let Some(foot) = foot() else { return hidden };
+        // (its own height, at rest)
+        let own = pose(tree, &rest_pose(tree), Mat4::IDENTITY)
+            .get(2)
+            .map_or(45.0, |m| m.w_axis.y);
+        let k = (height / own.max(1e-3)).max(0.01);
+        let place = Mat4::from_translation(foot) * Mat4::from_scale(Vec3::splat(self.file.scale));
+        (place, [0.5 * k + 0.5, k], height >= 0.0)
+    }
+
+    /// The file a part is from.
+    fn file_of(&self, ps: &PartScene) -> Option<&StageFile> {
+        match ps.src.checked_sub(1) {
+            None => Some(&self.file),
+            Some(k) => self.extras.get(k).map(|(_, f)| f),
+        }
+    }
+
+    fn pose_with(&self, frame: i32, events: &StageEvents, all: bool) -> StagePose {
         let mut out = StagePose::default();
-        let fields = events.stadium.unwrap_or_default();
-        for (g, ps) in self.parts.iter().enumerate() {
-            if ps.left_out {
-                continue;
-            }
-            let file = match ps.src.checked_sub(1) {
-                None => &self.file,
-                Some(k) => match self.extras.get(k) {
-                    Some((_, f)) => f,
-                    None => continue,
-                },
-            };
+        for ps in &self.parts {
+            let Some(file) = self.file_of(ps) else { continue };
             let Some(p) = file.parts.get(ps.part) else {
                 continue;
             };
-            let (set, mat_set, t) = ps.clock(frame, t, events);
-            let anims = set.and_then(|s| p.anims.get(s));
-            let (mut srt, paths, hidden) = joint_values(&p.tree, anims.map(Vec::as_slice), &ps.by_offset, t);
-            for &(j, platform) in &ps.platforms {
-                if let (Some(s), Some(&(_, h))) =
-                    (srt.get_mut(j), events.platforms.iter().find(|e| e.0 == platform))
-                {
-                    s.trans[1] = h;
+            let up = ps.field(events);
+            let mut play = ps.playing(file, p.index, frame, events);
+            let mut place = file.placement();
+            let mut stretch = None;
+            if let Some(n) = ps.jet {
+                let (at, k, shown) = self.jet(n, &p.tree, events);
+                (place, stretch) = (at, Some(k));
+                play.shown &= shown;
+            }
+            if !play.shown && !all {
+                for m in &ps.model.meshes {
+                    out.visible.push(false);
+                    out.layer.push(ps.layer);
+                    out.part.push(ps.part);
+                    out.meshes.push(WorldMesh::empty(m));
+                }
+                continue;
+            }
+            let covers = runs_by_joint(&p.tree, &play.runs);
+            let (srt, mut hidden, world) = ps.joints(p, &play, &covers, events, place, stretch);
+            if ps.layer == MIRROR_LAYER {
+                // what is mirrored doesn't show from under the water
+                for &(j, platform) in &ps.platforms {
+                    let height = events.platforms.iter().find(|e| e.0 == platform).map(|e| e.1);
+                    if height.is_none_or(|h| h < 0.0) {
+                        for (k, h) in hidden.iter_mut().enumerate() {
+                            *h |= under(&p.tree, k, j);
+                        }
+                    }
                 }
             }
-            let world = pose_with_paths(&p.tree, &srt, file.placement(), &paths);
-            let mats = mat_set.and_then(|s| Some((s, p.mat_anims.get(s)?)));
-            for (i, mut m) in ps.model.pose(&p.tree, &world).into_iter().enumerate() {
-                if let (Some((si, set)), Some(Some((j, k)))) = (mats, ps.mesh_mat.get(i))
+            for (i, mut m) in ps.model.pose_with(&p.tree, &srt, &world).into_iter().enumerate() {
+                if let Some(Some((j, k))) = ps.mesh_mat.get(i)
+                    && let Some(run) = covers.get(*j).copied().flatten().and_then(|r| play.runs.get(r))
+                    && let Some(set) = p.mat_anims.get(run.set)
                     && let Some(ma) = set.get(*j).and_then(|l| l.get(*k))
                 {
-                    let tables = ps.tables.get(&(si, *j, *k)).map_or(&[][..], Vec::as_slice);
-                    m.material = animate(&m.material, ma, tables, t, true);
+                    let earlier = play.before.iter().filter(|r| r.reach.joint(&p.tree, *j));
+                    let earlier = earlier.filter_map(|r| {
+                        let ma = p.mat_anims.get(r.set)?.get(*j)?.get(*k)?;
+                        Some((r, ma))
+                    });
+                    for (run, ma) in earlier.chain([(run, ma)]) {
+                        let tables = ps.tables.get(&(run.set, *j, *k));
+                        let tables = tables.map_or(&[][..], Vec::as_slice);
+                        let looped = p.loops.get(run.set).copied().unwrap_or(false);
+                        m.material = animate_with(&m.material, ma, tables, &|a| run.clock(a, looped));
+                    }
                 }
-                let field = ps.form.of(m.joint).map(|k| fields.get(k));
-                if let Some(Some(f)) = field
+                m.material.tint = play.tint;
+                if let Some(f) = up
                     && (f.scale != 1.0 || f.lift != 0.0)
                 {
                     squash(&mut m, f.scale, f.lift);
                 }
                 let screen_layer = ps.screen && SCREEN_JOINTS.contains(&m.joint);
-                let picture = events.screen.and_then(screen_joint);
+                let picture = match events.screen {
+                    Shows::Picture(kind) => screen_joint(kind),
+                    _ => None,
+                };
                 if screen_layer && m.joint == RUN_TIME_LAYER && picture.is_none() {
-                    blacken(&mut m);
+                    screen(&mut m);
                 }
-                let shown = !matches!(field, Some(None))
+                let shown = play.shown
                     && (!screen_layer
                         || picture == Some(m.joint)
                         || (picture.is_none() && m.joint == RUN_TIME_LAYER));
                 out.visible
                     .push(shown && !hidden.get(m.joint).copied().unwrap_or(false));
-                out.group.push(g);
+                out.layer.push(ps.layer);
+                out.part.push(ps.part);
                 out.meshes.push(m);
             }
         }
@@ -350,17 +559,17 @@ impl StageScene {
 /// The big screen's layer the game draws at run time (see [`crate::stadium`]).
 const RUN_TIME_LAYER: usize = 2;
 
-/// Draw a mesh black: the big screen's run-time layer without what the game draws on it (its
-/// text is drawn on black, and its copies of the picture around a fighter can't be timed).
-fn blacken(m: &mut WorldMesh) {
+/// Make a mesh the big screen's run-time layer: black, but for the picture that is put on it
+/// while drawing.
+fn screen(m: &mut WorldMesh) {
     let mat = &mut m.material;
+    mat.screen = true;
+    mat.render_mode &= !(rmode::VERTEX | rmode::DIFFUSE | rmode::SPECULAR);
+    mat.render_mode |= rmode::CONSTANT;
     mat.textures = Default::default();
     mat.diffuse = [0.0, 0.0, 0.0, 1.0];
     mat.ambient = [0.0, 0.0, 0.0, 1.0];
     mat.specular = [0.0, 0.0, 0.0, 1.0];
-    for c in m.clr.as_chunks_mut::<4>().0 {
-        *c = [0.0, 0.0, 0.0, 1.0];
-    }
 }
 
 /// Multiply a mesh's heights by `scale` (> 0) and add `lift`; its normals follow.
@@ -377,28 +586,20 @@ fn squash(m: &mut WorldMesh, scale: f32, lift: f32) {
     }
 }
 
-impl PartScene {
-    /// The joint and material animation sets this part plays at replay frame `frame` (`t` frames
-    /// into the match), and the clock to play them at.
-    fn clock(&self, frame: i32, t: f32, events: &StageEvents) -> (Option<usize>, Option<usize>, f32) {
-        let (Some(b), Some((dir, since))) = (self.blow, events.whispy) else {
-            return (self.anim, self.mat, t);
-        };
-        // a blow plays its set once from the frame it was recorded at, then the part goes back
-        let blowing = dir
-            .checked_sub(1)
-            .and_then(|d| b.sets.get(usize::from(d)).copied().flatten());
-        let into = (frame - since) as f32;
-        if let Some(s) = blowing
-            && into >= 0.0
-            && into < WHISPY_BLOW_FRAMES[usize::from(dir - 1)]
-        {
-            return (Some(s), self.mat.map(|_| s), into);
-        }
-        if b.rest_when_idle {
-            (None, None, 0.0)
-        } else {
-            (self.anim, self.mat, t)
+/// Which of `runs` (its index) moves each joint: the last one that reaches it.
+fn runs_by_joint(tree: &JointTree, runs: &[Run]) -> Vec<Option<usize>> {
+    (0..tree.joints.len())
+        .map(|j| runs.iter().rposition(|r| r.reach.joint(tree, j)))
+        .collect()
+}
+
+impl Reach {
+    /// Whether it takes in joint `j` of `tree`.
+    fn joint(self, tree: &JointTree, j: usize) -> bool {
+        match self {
+            Reach::All => true,
+            Reach::Only(k) => k == j,
+            Reach::Under(k) => under(tree, j, k),
         }
     }
 }
@@ -410,71 +611,58 @@ struct OnPath {
     point: Vec3,
 }
 
-/// The joints' values at `t` (each AObj on its own clock, looped), the joints on paths, and
-/// which joints' meshes are hidden.
+/// The joints' values (each AObj on its run's clock), the joints on paths, and which joints'
+/// meshes are hidden. `covers`: each joint's run ([`runs_by_joint`]).
 fn joint_values(
-    tree: &JointTree,
-    anims: Option<&[Option<AObj>]>,
+    part: &Part,
+    play: &Playing,
+    covers: &[Option<usize>],
     by_offset: &HashMap<u32, usize>,
-    t: f32,
 ) -> (Vec<Srt>, Vec<OnPath>, Vec<bool>) {
+    let tree = &part.tree;
     let mut srt = rest_pose(tree);
     let mut paths = Vec::new();
     let n = tree.joints.len();
     let (mut node, mut branch) = (vec![None; n], vec![None; n]);
-    for (j, a) in anims.unwrap_or(&[]).iter().enumerate().take(n) {
-        let (Some(a), Some(s)) = (a, srt.get_mut(j)) else {
-            continue;
-        };
-        let at = a.clock(t, true);
-        for (kind, v) in a.values(at) {
-            match kind {
-                track::ROT_X..=track::ROT_Z => s.rot[usize::from(kind - track::ROT_X)] = v,
-                track::TRA_X..=track::TRA_Z => s.trans[usize::from(kind - track::TRA_X)] = v,
-                track::SCA_X..=track::SCA_Z => {
-                    s.scale[usize::from(kind - track::SCA_X)] = if v.abs() < 1e-3 { 1e-3 } else { v };
-                }
-                jtrack::PATH => {
-                    let sj = a.object.and_then(|o| by_offset.get(&o).copied());
-                    if let Some(sj) = sj
-                        && let Some(sp) = tree.joints.get(sj).and_then(|x| x.spline.as_ref())
-                        && let Some(p) = spline_point(sp, v)
-                    {
-                        s.trans = p.to_array();
-                        paths.push(OnPath {
-                            joint: j,
-                            spline: sj,
-                            point: p,
-                        });
+    for j in 0..n {
+        let run = covers.get(j).copied().flatten().and_then(|r| play.runs.get(r));
+        let Some(run) = run else { continue };
+        let earlier = play.before.iter().filter(|r| r.reach.joint(tree, j));
+        for run in earlier.chain([run]) {
+            let a = part.anims.get(run.set).and_then(|s| s.get(j)?.as_ref());
+            let (Some(a), Some(s)) = (a, srt.get_mut(j)) else {
+                continue;
+            };
+            let at = run.clock(a, part.loops.get(run.set).copied().unwrap_or(false));
+            for (kind, v) in a.values(at) {
+                match kind {
+                    track::ROT_X..=track::ROT_Z => s.rot[usize::from(kind - track::ROT_X)] = v,
+                    track::TRA_X..=track::TRA_Z => s.trans[usize::from(kind - track::TRA_X)] = v,
+                    track::SCA_X..=track::SCA_Z => {
+                        s.scale[usize::from(kind - track::SCA_X)] = if v.abs() < 1e-3 { 1e-3 } else { v };
                     }
+                    jtrack::PATH => {
+                        let sj = a.object.and_then(|o| by_offset.get(&o).copied());
+                        if let Some(sj) = sj
+                            && let Some(sp) = tree.joints.get(sj).and_then(|x| x.spline.as_ref())
+                            && let Some(p) = spline_point(sp, v)
+                        {
+                            s.trans = p.to_array();
+                            paths.push(OnPath {
+                                joint: j,
+                                spline: sj,
+                                point: p,
+                            });
+                        }
+                    }
+                    _ => {}
                 }
-                _ => {}
             }
+            let (n, b) = visibility(a, at);
+            (node[j], branch[j]) = (n.or(node[j]), b.or(branch[j]));
         }
-        (node[j], branch[j]) = visibility(a, at);
     }
     (srt, paths, hidden_joints(tree, &node, &branch))
-}
-
-/// Which joints' meshes are hidden: a joint's `HIDDEN` flag, changed by the visibility tracks
-/// as HSD plays them (parents before children): `BRANCH` shows or hides the joint and its whole
-/// subtree, `NODE` the joint alone, and a joint's own track wins over its parent's `BRANCH`.
-fn hidden_joints(tree: &JointTree, node: &[Option<bool>], branch: &[Option<bool>]) -> Vec<bool> {
-    let n = tree.joints.len();
-    // the BRANCH value a joint's subtree gets from it or its ancestors
-    let mut down: Vec<Option<bool>> = vec![None; n];
-    let mut hidden = vec![false; n];
-    for (j, joint) in tree.joints.iter().enumerate() {
-        let inherited = joint.parent.and_then(|p| down.get(p).copied().flatten());
-        let own = branch.get(j).copied().flatten();
-        down[j] = own.or(inherited);
-        let shown = node.get(j).copied().flatten().or(down[j]);
-        hidden[j] = match shown {
-            Some(v) => !v,
-            None => joint.flags & jflag::HIDDEN != 0,
-        };
-    }
-    hidden
 }
 
 /// [`pose`], with each joint on a path moved to its point carried through its spline joint's
@@ -506,8 +694,9 @@ fn pose_with_paths(tree: &JointTree, srt: &[Srt], root: Mat4, paths: &[OnPath]) 
     world
 }
 
-/// The point a share `f` (0..1) of the way along a spline: the segment is found by the
-/// segment lengths the file stores, the place in it by its share of that length.
+/// The point a share `f` (0..1) of the way along a spline (`splArcLengthPoint`): the file has the
+/// share of the whole length each segment starts at, and for curved ones the square of the
+/// speed along it as a polynomial.
 pub fn spline_point(s: &Spline, f: f32) -> Option<Vec3> {
     let cv: Vec<Vec3> =
         s.cv.as_chunks::<3>()
@@ -520,7 +709,7 @@ pub fn spline_point(s: &Spline, f: f32) -> Option<Vec3> {
         return None;
     }
     let segments = match s.kind {
-        0 => n.saturating_sub(1),
+        0 => n.min(usize::try_from(s.n).unwrap_or(0)).saturating_sub(1),
         1 => n.saturating_sub(1) / 3,
         2 | 3 => n.saturating_sub(3),
         _ => return None,
@@ -529,28 +718,16 @@ pub fn spline_point(s: &Spline, f: f32) -> Option<Vec3> {
         return Some(cv[0]);
     }
     let f = f.clamp(0.0, 1.0);
-    // the segment and the share of it, by the stored lengths (else evenly)
-    let lens: Vec<f32> = s.seg.iter().take(segments).copied().collect();
-    let total: f32 = lens.iter().sum();
-    let (seg, u) = if lens.len() == segments && total > 0.0 && total.is_finite() {
-        let mut target = f * total;
-        let mut k = 0;
-        while k + 1 < segments && target > lens[k] {
-            target -= lens[k];
-            k += 1;
-        }
-        (
-            k,
-            if lens[k] > 0.0 {
-                (target / lens[k]).clamp(0.0, 1.0)
-            } else {
-                0.0
-            },
-        )
-    } else {
-        let x = f * segments as f32;
-        let k = (x.floor() as usize).min(segments - 1);
-        (k, x - k as f32)
+    let start = |k: usize| s.seg.get(k).copied().filter(|v| v.is_finite());
+    let seg = (0..segments - 1)
+        .find(|&k| start(k + 1).is_none_or(|e| e >= f))
+        .unwrap_or(segments - 1);
+    let from = start(seg).unwrap_or(0.0);
+    let u = match (start(seg + 1), s.poly.get(seg * 5..seg * 5 + 5)) {
+        _ if f >= 1.0 => 1.0,
+        (_, Some(c)) if s.kind != 0 => share_at_length(c, s.total * (f - from)),
+        (Some(to), _) if to > from => ((f - from) / (to - from)).clamp(0.0, 1.0),
+        _ => 0.0,
     };
     let p = |k: usize| cv[k.min(n - 1)];
     Some(match s.kind {
@@ -583,10 +760,31 @@ pub fn spline_point(s: &Spline, f: f32) -> Option<Vec3> {
     })
 }
 
+/// How far through a curved segment (0..1) a point `length` along it is; `c`: the square of the
+/// speed at t, from t⁴ down.
+fn share_at_length(c: &[f32], length: f32) -> f32 {
+    let speed = |t: f32| c.iter().fold(0.0, |v, k| v * t + k).max(0.0).sqrt();
+    // (Simpson's rule, eight steps, as the game's)
+    let to = |t: f32| {
+        let h = t / 8.0;
+        let inner: f32 = (1u8..8)
+            .map(|i| speed(h * f32::from(i)) * if i % 2 == 1 { 4.0 } else { 2.0 })
+            .sum();
+        h * (speed(0.0) + inner + speed(t)) / 3.0
+    };
+    let (mut lo, mut hi) = (0.0f32, 1.0f32);
+    for _ in 0..17 {
+        let mid = (lo + hi) / 2.0;
+        if to(mid) < length { lo = mid } else { hi = mid }
+    }
+    (lo + hi) / 2.0
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::hsd::scene::JObj;
+    use crate::hsd::scene::jflag;
 
     /// A chain root → 1 → 2, plus 3 under the root; `hidden` joints carry the HIDDEN flag.
     fn tree(hidden: &[usize]) -> JointTree {
@@ -646,66 +844,17 @@ mod tests {
         );
     }
 
-    #[test]
-    fn later_phases_by_stage() {
-        assert_eq!(later_phase_parts("GrNBa.dat"), [1, 2, 3, 4]);
-        assert_eq!(later_phase_parts("GrNLa.dat"), [9]);
-        assert!(later_phase_parts("GrIz.dat").is_empty());
-    }
-
-    fn spline(kind: u8, pts: &[[f32; 3]], seg: Vec<f32>) -> Spline {
+    /// `seg`: the share of `total` each segment starts at, and 1.
+    fn spline(kind: u8, pts: &[[f32; 3]], total: f32, seg: Vec<f32>) -> Spline {
         Spline {
             kind,
-            n: pts.len() as i16,
+            n: seg.len() as i16,
             tension: 0.5,
             cv: pts.iter().flatten().copied().collect(),
-            total: seg.iter().sum(),
+            total,
             seg,
             poly: Vec::new(),
         }
-    }
-
-    fn set(ends: &[f32]) -> Vec<Option<AObj>> {
-        ends.iter()
-            .map(|&end| {
-                Some(AObj {
-                    flags: 0,
-                    end,
-                    tracks: Vec::new(),
-                    object: None,
-                })
-            })
-            .chain([None])
-            .collect()
-    }
-
-    #[test]
-    fn whispy_sets_are_found_by_length() {
-        assert_eq!(set_end(&set(&[10.0, 35.0])), 35.0);
-        assert_eq!(set_end(&[]), 0.0);
-        // the face: sets of 35, 319, 33, 33, 35, 321 frames
-        let face: Vec<_> = [35.0, 319.0, 33.0, 33.0, 35.0, 321.0]
-            .iter()
-            .map(|&e| set(&[e]))
-            .collect();
-        assert_eq!(
-            blow_sets(&face),
-            Some(BlowSets {
-                sets: [Some(5), Some(1)],
-                rest_when_idle: false
-            })
-        );
-        // the flowers: 319 and 321, resting between blows
-        let flowers = vec![set(&[319.0]), set(&[100.0, 321.0])];
-        assert_eq!(
-            blow_sets(&flowers),
-            Some(BlowSets {
-                sets: [Some(1), Some(0)],
-                rest_when_idle: true
-            })
-        );
-        assert_eq!(blow_sets(&[set(&[35.0])]), None);
-        assert_eq!(blow_sets(&[]), None);
     }
 
     #[test]
@@ -713,28 +862,37 @@ mod tests {
         let s = spline(
             0,
             &[[0.0; 3], [10.0, 0.0, 0.0], [10.0, 30.0, 0.0]],
-            vec![10.0, 30.0],
+            40.0,
+            vec![0.0, 0.25, 1.0],
         );
         assert_eq!(spline_point(&s, 0.0), Some(Vec3::ZERO));
         // a quarter of 40 is 10: the end of the first segment
         assert_eq!(spline_point(&s, 0.25), Some(Vec3::new(10.0, 0.0, 0.0)));
+        assert_eq!(spline_point(&s, 0.5), Some(Vec3::new(10.0, 10.0, 0.0)));
         assert_eq!(spline_point(&s, 1.0), Some(Vec3::new(10.0, 30.0, 0.0)));
-        let b = spline(
+        // a Bezier on a straight line that starts slowly: halfway is still half the length
+        let mut b = spline(
             1,
-            &[[0.0; 3], [1.0, 2.0, 0.0], [3.0, 2.0, 0.0], [4.0, 0.0, 0.0]],
-            vec![5.0],
+            &[[0.0; 3], [0.0; 3], [2.0, 0.0, 0.0], [4.0, 0.0, 0.0]],
+            4.0,
+            vec![0.0, 1.0],
         );
+        // x = 6t² - 2t³, its speed squared (12t - 6t²)²
+        b.poly = vec![36.0, -144.0, 144.0, 0.0, 0.0];
         assert_eq!(spline_point(&b, 1.0), Some(Vec3::new(4.0, 0.0, 0.0)));
+        let half = spline_point(&b, 0.5).unwrap();
+        assert!((half.x - 2.0).abs() < 1e-2, "{half}");
         let c = spline(
             3,
             &[[-1.0, 0.0, 0.0], [0.0; 3], [1.0, 0.0, 0.0], [2.0, 0.0, 0.0]],
-            vec![1.0],
+            1.0,
+            vec![0.0, 1.0],
         );
         assert_eq!(spline_point(&c, 0.0), Some(Vec3::ZERO));
         assert_eq!(spline_point(&c, 1.0), Some(Vec3::new(1.0, 0.0, 0.0)));
         // nothing to follow
-        assert_eq!(spline_point(&spline(2, &[], vec![]), 0.5), None);
-        assert!(spline_point(&spline(9, &[[0.0; 3]; 4], vec![]), 0.5).is_none());
+        assert_eq!(spline_point(&spline(2, &[], 0.0, vec![]), 0.5), None);
+        assert!(spline_point(&spline(9, &[[0.0; 3]; 4], 1.0, vec![]), 0.5).is_none());
     }
 
     /// Every legal stage poses at a few frames without panicking; skipped without `SVR_MELEE_ISO`.
@@ -752,7 +910,12 @@ mod tests {
             assert!(!a.meshes.is_empty(), "{name}");
             assert_eq!(a.meshes.len(), b.meshes.len(), "{name}");
             assert_eq!(a.visible.len(), a.meshes.len());
-            assert!(a.group.iter().all(|&g| g < scene.lighting.len()));
+            assert_eq!(a.layer.len(), a.meshes.len());
+            let lit = scene.lighting(3000);
+            assert!(
+                !lit.stage.lights.is_empty() && !lit.actors.lights.is_empty(),
+                "{name}"
+            );
         }
     }
 }

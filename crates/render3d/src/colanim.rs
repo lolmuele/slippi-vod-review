@@ -22,6 +22,12 @@ const ENTRY_SIZE: u32 = 8;
 /// `ftCommonData` +0x154: a hit's knockback is scaled by this, then sorted by the three steps
 /// after it (`ftCo_8008D8E8`).
 const LEVELS_AT: u32 = 0x154;
+/// `ftCommonData` +0x178: the knockback over which a hit flashes the background, for a normal
+/// hit, fire, electricity, ice and darkness (`ftCo_8008DB10`).
+const FLASH_LIMITS_AT: u32 = 0x178;
+const FLASH_LIMITS: usize = 5;
+/// The background's own colour animations in `LbBf.dat` (`lbBgFlashColAnimData`): how many.
+const BACKGROUND_COUNT: u32 = 16;
 /// `ftCommonData` +0x6DC: the team shades' colours (`sub_colors`, five RGBA).
 const SHADES_AT: u32 = 0x6DC;
 const SHADES: usize = 5;
@@ -40,8 +46,17 @@ pub mod id {
     pub const BODY_INVINCIBLE: u8 = 3;
     /// A hit without an element of its own.
     pub const HIT: u8 = 4;
-    /// The invincibility pulse (after a respawn, a ledge grab, a wall tech, ...).
+    /// The pulse while a timer makes a fighter invincible or intangible (after a respawn, a
+    /// ledge grab, a wall tech, ...).
     pub const INVINCIBLE: u8 = 9;
+    /// Coming back on the platform.
+    pub const REBIRTH: u8 = 10;
+    /// Coming at the screen.
+    pub const SCREEN_KO: u8 = 43;
+    /// Appearing at the start of a game.
+    pub const ENTRY: u8 = 117;
+    /// A tech's flash.
+    pub const TECH: u8 = 120;
     /// The first of each element's four (by the hit's strength, [`super::HitLevels`]).
     pub const FIRE: u8 = 11;
     pub const ELECTRIC: u8 = 15;
@@ -49,6 +64,8 @@ pub mod id {
     pub const DARK: u8 = 35;
     /// A powershield's flash (`ftColl_80076CBC`).
     pub const POWERSHIELD: u8 = 118;
+    /// A held smash's when it has none.
+    pub const NO_CHARGE: u8 = 0x7b;
 }
 
 /// The body state the fighters' code sets when it enters action state `state`, after the
@@ -57,6 +74,134 @@ pub mod id {
 pub fn body_on_entry(state: u16) -> Option<u8> {
     const SHIELD_BREAK_FLY: u16 = 205;
     (state == SHIELD_BREAK_FLY).then_some(2)
+}
+
+/// Action states that set the intangibility timer when entered, also while one runs: hanging on
+/// the ledge, bouncing off a wall or ceiling, a tech on a wall.
+pub const TIMED: [u16; 7] = [202, 203, 247, 248, 249, 250, 253];
+
+/// Whether a fighter whose action `before` ran out and that shows action `now` on the next
+/// frame stood for a moment in between: the game goes over to standing in its animation phase,
+/// and the player's input starts the next action on that same frame. Two actions started.
+pub fn stood_between(before: u16, now: u16) -> bool {
+    let ends_standing = matches!(before, 42..=74 | 94..=177 | 186..=204 | 341..);
+    let by_input = match now {
+        // walking, turning, dashing, jumping, crouching, attacks, shielding, grabbing, dodging
+        15 | 18 | 20 | 24 | 39 | 44..=64 | 178 | 182 | 212 | 233..=236 => true,
+        341.. => before < 341,
+        _ => false,
+    };
+    ends_standing && by_input
+}
+
+/// The same in the air: whether a fighter whose action `before` ran out and that shows `now` on
+/// the next frame fell for a moment in between.
+pub fn fell_between(before: u16, now: u16) -> bool {
+    matches!(before, 25..=28 | 65..=69 | 341..) && by_input_in_the_air(before, now)
+}
+
+/// Whether a fighter crouching for a jump (`before`) that shows `now` on the next frame left the
+/// ground and began another action on that same frame.
+pub fn jumped_between(before: u16, now: u16) -> bool {
+    before == 24 && by_input_in_the_air(before, now)
+}
+
+/// An aerial jump or attack, an air dodge, a special move.
+fn by_input_in_the_air(before: u16, now: u16) -> bool {
+    match now {
+        27 | 28 | 65..=69 | 236 => true,
+        341.. => before < 341,
+        _ => false,
+    }
+}
+
+/// The actions that start another animation when one ends without starting over themselves
+/// (`ftCo_8008A7A8`): on the respawn platform, standing, crouching.
+pub const IDLE: [u16; 4] = [12, 13, 14, 40];
+
+/// Whether the common actions' code keeps the colours of the first slot *and* the second when it
+/// goes from `before` to `now` (`Ft_MF_SkipColAnim`): waiting on the respawn platform, falling,
+/// lying and getting up after a shield break, falling onto the screen, stuck in the ground,
+/// asleep, appearing. Some moves' code does so too: the Shield Breaker's charge, Yoshi's tongue
+/// and Kirby's cutter and stone between the ground and the air, Bowser's claw.
+pub fn kept_from(code: &str, before: u16, now: u16) -> bool {
+    let from = |r: std::ops::RangeInclusive<u16>| r.contains(&before);
+    let own = match code {
+        "Ms" | "Fe" => matches!((before, now), (341, 342) | (345, 346)),
+        "Kp" => (before, now) == (348, 350),
+        "Ys" => matches!((before, now), (347, 352) | (348, 353) | (352, 347) | (353, 348)),
+        "Kb" => match now {
+            385 | 389 => matches!(before, 385 | 389),
+            388 | 392 => from(386..=392),
+            397 => before == 394,
+            493 | 497 | 531 | 535 => before == now - 1,
+            477 | 478 => before == now + 8,
+            485 | 486 => before == now - 8,
+            _ => false,
+        },
+        _ => false,
+    };
+    own || match now {
+        13 => before == 12,
+        7 | 8 | 10 => matches!(before, 6..=10),
+        206..=210 => (205..=210).contains(&before),
+        294 | 295 | 298 => true,
+        324 => before == 323,
+        _ => false,
+    }
+}
+
+/// Whether an action of fighter `code` that carries the last one on starts the colours over all
+/// the same: Yoshi's egg turning round, Mewtwo's charge being full.
+pub fn reset_carried(code: &str, now: u16) -> bool {
+    match code {
+        "Ys" => now == 358,
+        "Mt" => matches!(now, 343 | 348),
+        "Kb" => matches!(now, 502 | 507),
+        _ => false,
+    }
+}
+
+/// Whether fighter `code` goes from `before` to `now` as Mewtwo's charge gets full: in the
+/// animation phase, though the action carries on.
+pub fn full_charge(code: &str, before: u16, now: u16) -> bool {
+    let first = match code {
+        "Mt" => [342, 347],
+        "Kb" => [501, 506],
+        _ => return false,
+    };
+    first.contains(&before) && now == before + 1
+}
+
+/// Whether what the body's state set (invincible, intangible) is kept as well
+/// (`Ft_MF_KeepColAnimHitStatus`): through a shield break.
+pub fn body_kept_from(before: u16, now: u16) -> bool {
+    (206..=210).contains(&now) && kept_from("Fx", before, now)
+}
+
+/// Action states the collision phase starts at age 0 (others it starts show age 1): the techs,
+/// bouncing off a wall or ceiling. Their first colour step comes with the next frame.
+pub const FROM_COLLISION: [u16; 10] = [199, 200, 201, 202, 203, 204, 247, 248, 249, 250];
+
+/// Whether the animation phase makes `state` out of `before` though it shows age 1: getting up
+/// from a bounce on the floor, which its end does (`ftCo_DownBound_Anim`). It has the frame's
+/// colour step after its first commands.
+pub fn early(before: u16, state: u16) -> bool {
+    matches!(before, 183 | 191) && matches!(state, 186..=190 | 194..=198)
+}
+
+/// The colour animation the common actions' code starts when it enters `state` from `before`:
+/// coming back, appearing, the techs in place, on a wall and on a ceiling (not the rolling
+/// ones, nor the wall jump out of a wall tech).
+pub fn on_entry(state: u16, before: Option<u16>) -> Option<u8> {
+    match state {
+        6 | 9 => Some(id::SCREEN_KO),
+        12 => Some(id::REBIRTH),
+        323 => Some(id::ENTRY),
+        203 if before == Some(202) => None,
+        199 | 202 | 203 | 204 => Some(id::TECH),
+        _ => None,
+    }
 }
 
 /// One table entry.
@@ -96,8 +241,11 @@ pub struct Table {
     archive: Archive,
     entries: Vec<Entry>,
     pub levels: Option<HitLevels>,
+    /// How hits and held smashes shake the fighters (the same file's).
+    pub shakes: Option<crate::shake::Shakes>,
     /// The team shades' colours (RGBA, 0–255), by shade number less one.
     pub shades: Vec<[u8; 4]>,
+    flash_limits: Option<[f32; FLASH_LIMITS]>,
 }
 
 impl Table {
@@ -109,16 +257,7 @@ impl Table {
         let Some(table) = a.ptr(root + TABLE_AT)? else {
             return Ok(None);
         };
-        let mut entries = Vec::with_capacity(COUNT);
-        for i in 0..COUNT as u32 {
-            let at = table + i * ENTRY_SIZE;
-            let b = a.bytes(at + 4, 2)?;
-            entries.push(Entry {
-                script: a.ptr(at)?,
-                priority: b[0],
-                slot: b[1],
-            });
-        }
+        let entries = read_entries(&a, table, COUNT as u32)?;
         let data = a.ptr(root)?;
         let levels = data.and_then(|d| {
             let f = |o: u32| a.f32(d + o).ok().filter(|v| v.is_finite());
@@ -131,18 +270,94 @@ impl Table {
             .and_then(|d| a.bytes(d + SHADES_AT, SHADES * 4).ok())
             .map(|b| b.as_chunks::<4>().0.to_vec())
             .unwrap_or_default();
+        let flash_limits = data.and_then(|d| {
+            let mut limits = [0.0; FLASH_LIMITS];
+            for (i, l) in limits.iter_mut().enumerate() {
+                *l = a
+                    .f32(d + FLASH_LIMITS_AT + 4 * i as u32)
+                    .ok()
+                    .filter(|v| v.is_finite())?;
+            }
+            Some(limits)
+        });
+        let shakes = crate::shake::Shakes::parse(&a, root);
         Ok(Some(Table {
             archive: a,
             entries,
             levels,
+            shakes,
             shades,
+            flash_limits,
         }))
+    }
+
+    /// Read the background's colour animations from `LbBf.dat` (`None`: it has none).
+    pub fn parse_background(a: Archive) -> Result<Option<Table>> {
+        let Some(table) = a.public("lbBgFlashColAnimData") else {
+            return Ok(None);
+        };
+        Ok(Some(Table {
+            entries: read_entries(&a, table, BACKGROUND_COUNT)?,
+            archive: a,
+            levels: None,
+            shakes: None,
+            shades: Vec::new(),
+            flash_limits: None,
+        }))
+    }
+
+    /// The background's colour animation a hit of element `element` and `knockback` starts
+    /// (`ftCo_8008DB10`): only the strongest hits do.
+    pub fn background_for_hit(&self, element: u8, knockback: f32) -> Option<u8> {
+        let (limit, id) = match element {
+            1 => (1, 3),
+            2 => (2, 4),
+            5 => (3, 5),
+            13 => (4, 6),
+            _ => (0, 2),
+        };
+        (knockback > self.flash_limits?[limit]).then_some(id)
     }
 
     /// Entry `id` (an empty one past the table).
     pub fn entry(&self, id: u8) -> Entry {
         self.entries.get(usize::from(id)).copied().unwrap_or_default()
     }
+}
+
+fn read_entries(a: &Archive, table: u32, count: u32) -> Result<Vec<Entry>> {
+    (0..count)
+        .map(|i| {
+            let at = table + i * ENTRY_SIZE;
+            let b = a.bytes(at + 4, 2)?;
+            Ok(Entry {
+                script: a.ptr(at)?,
+                priority: b[0],
+                slot: b[1],
+            })
+        })
+        .collect()
+}
+
+/// The background's colour (RGBA, 0..1) on `frame`, drawn over the whole picture (`lb_0219.c`):
+/// `started` are the animations started and when, in order. One started on a frame first shows on
+/// the next.
+pub fn background(t: &Table, started: &[(i32, u8)], frame: i32) -> Option<[f32; 4]> {
+    let mut overlay = Overlay::default();
+    let mut started = started.iter().filter(|(f, _)| *f < frame).peekable();
+    let mut effects = Vec::new();
+    for f in started.peek()?.0..=frame {
+        for _ in 0..4 {
+            if !overlay.step(t, false, &mut effects) {
+                break;
+            }
+            overlay.reset();
+        }
+        while let Some((_, id)) = started.next_if(|(s, _)| *s <= f) {
+            overlay.start(t, *id, 0);
+        }
+    }
+    overlay.look().color
 }
 
 /// A colour that fades: the game keeps it as floats and shows their whole parts.
@@ -431,6 +646,9 @@ pub struct Fighter {
     /// The first slot (hits, body states, invincibility) and the second (the rest: moves,
     /// helpless fall, ...).
     pub slots: [Overlay; 2],
+    /// The one that plays in the second slot whenever another doesn't: a full charge's
+    /// ([`crate::charged`]).
+    pub full: Option<u8>,
 }
 
 /// What the game restarts when the first slot's animation ends (`ftcolanimlist.c`'s reset).
@@ -454,7 +672,7 @@ impl Fighter {
     /// End colour animation `id`'s slot (`ftCo_800C0200`).
     pub fn end(&mut self, t: &Table, id: u8, lasting: Lasting) {
         if t.entry(id).slot != 0 {
-            self.slots[1].reset();
+            self.reset_second(t);
         } else {
             self.reset_first(t, lasting);
         }
@@ -462,8 +680,15 @@ impl Fighter {
 
     /// The fighter changed action state (`Fighter_ChangeMotionState` without the flag that keeps
     /// it): the second slot stops.
-    pub fn state_changed(&mut self) {
+    pub fn state_changed(&mut self, t: &Table) {
+        self.reset_second(t);
+    }
+
+    fn reset_second(&mut self, t: &Table) {
         self.slots[1].reset();
+        if let Some(id) = self.full {
+            self.start(t, id, 0);
+        }
     }
 
     fn reset_first(&mut self, t: &Table, lasting: Lasting) {
@@ -487,7 +712,7 @@ impl Fighter {
             if !self.slots[1].step(t, spawn, out) {
                 break;
             }
-            self.slots[1].reset();
+            self.reset_second(t);
         }
     }
 
@@ -566,6 +791,9 @@ mod tests {
         b.put_f32(data + LEVELS_AT + 4, 10.0);
         b.put_f32(data + LEVELS_AT + 8, 21.0);
         b.put_f32(data + LEVELS_AT + 12, 32.0);
+        for i in 0..FLASH_LIMITS as u32 {
+            b.put_f32(data + FLASH_LIMITS_AT + 4 * i, 160.0 + i as f32);
+        }
         let t = b.alloc(COUNT * ENTRY_SIZE as usize);
         b.put_ptr(root + TABLE_AT, t);
         for (i, (priority, slot, words)) in scripts.iter().enumerate() {
@@ -592,6 +820,46 @@ mod tests {
 
     fn cmd(code: u32, low: u32) -> u32 {
         code << 26 | low
+    }
+
+    #[test]
+    fn getting_up_from_a_bounce_is_early() {
+        assert!(early(183, 196) && early(191, 187));
+        // out of lying there: by input
+        assert!(!early(184, 196) && !early(183, 184) && !early(183, 75));
+    }
+
+    #[test]
+    fn the_strongest_hits_flash_the_background_by_element() {
+        let t = table(&[]);
+        assert_eq!(t.background_for_hit(0, 160.0), None);
+        assert_eq!(t.background_for_hit(3, 160.5), Some(2));
+        assert_eq!(t.background_for_hit(1, 161.0), None);
+        assert_eq!(t.background_for_hit(1, 162.0), Some(3));
+        assert_eq!(t.background_for_hit(13, 170.0), Some(6));
+        // green at once, faded out over two frames, from the frame after the hit
+        let words = [
+            cmd(0x12, 0),
+            0x00ff_0014,
+            cmd(0x13, 2),
+            0x00ff_0000,
+            cmd(0xB, 2),
+            cmd(0xA, 0),
+        ];
+        let t = table(&[(0, 0, &[]), (60, 0, &words)]);
+        let alpha = |f| background(&t, &[(10, 1)], f).map(|c| (c[3] * 255.0).round() as i32);
+        assert_eq!(
+            [9, 10, 11, 12, 13].map(alpha),
+            [None, None, Some(10), Some(0), None]
+        );
+    }
+
+    #[test]
+    fn a_shadow_ball_gets_full_in_the_animation_phase() {
+        assert!(full_charge("Mt", 342, 343) && full_charge("Mt", 347, 348) && full_charge("Kb", 501, 502));
+        assert!(!full_charge("Mt", 343, 344) && !full_charge("Fx", 342, 343));
+        // its glow starts there, what charging coloured is gone
+        assert!(reset_carried("Mt", 343) && !reset_carried("Mt", 342));
     }
 
     #[test]
@@ -674,12 +942,49 @@ mod tests {
         f.step(&t, Lasting::default(), &mut out);
         assert_eq!(f.slots[1].id, id::NONE, "two frames, then it ends");
         assert!(f.start(&t, 3, 0));
-        f.state_changed();
+        f.state_changed(&t);
         assert_eq!(
             f.slots[1].id,
             id::NONE,
             "a new action state ends the second slot's"
         );
+        f.full = Some(3);
+        f.state_changed(&t);
+        assert_eq!(f.slots[1].id, 3, "a full charge's comes back");
+    }
+
+    #[test]
+    fn some_actions_keep_the_colours() {
+        assert!(kept_from("Fx", 12, 13) && !kept_from("Fx", 13, 13) && !kept_from("Fx", 13, 14));
+        assert!(kept_from("Fx", 205, 206) && body_kept_from(206, 208) && !kept_from("Fx", 210, 211));
+        assert!(!body_kept_from(12, 13));
+        assert!(kept_from("Ms", 341, 342) && !kept_from("Fx", 341, 342));
+        assert!(kept_from("Kb", 477, 485) && kept_from("Kb", 485, 477) && !kept_from("Kb", 477, 478));
+    }
+
+    #[test]
+    fn an_action_that_ran_out_goes_through_standing() {
+        // an item throw, then a crouch; a landing, then a special move
+        assert!(stood_between(108, 39));
+        assert!(stood_between(42, 353));
+        // standing itself; the jump after its crouch; one part of a special move after another
+        assert!(!stood_between(108, 14));
+        assert!(!stood_between(24, 25));
+        assert!(!stood_between(341, 342));
+        assert!(fell_between(25, 66) && fell_between(66, 27) && fell_between(350, 236));
+        assert!(!fell_between(25, 29) && !fell_between(341, 342) && !fell_between(24, 65));
+        assert!(jumped_between(24, 69) && jumped_between(24, 236) && jumped_between(24, 353));
+        assert!(!jumped_between(24, 25) && !jumped_between(25, 65));
+    }
+
+    #[test]
+    fn techs_flash_but_rolling_ones_do_not() {
+        assert_eq!(on_entry(202, Some(90)), Some(id::TECH));
+        assert_eq!(on_entry(203, Some(29)), Some(id::TECH));
+        assert_eq!(on_entry(203, Some(202)), None);
+        assert_eq!(on_entry(199, Some(38)), Some(id::TECH));
+        assert_eq!(on_entry(200, Some(38)), None);
+        assert_eq!(on_entry(14, None), None);
     }
 
     #[test]

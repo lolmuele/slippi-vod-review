@@ -82,7 +82,7 @@ pub struct ParticleRenderer {
 struct State {
     image: Option<usize>,
     blend: Blend,
-    depth: bool,
+    edge: bool,
     nearest: bool,
     mirror: [bool; 2],
     alpha_test: (u8, [u8; 2], [u8; 2]),
@@ -120,7 +120,8 @@ impl ParticleRenderer {
         })
     }
 
-    /// Draw `sprites` in order over what `frame` has drawn so far (no depth writes).
+    /// Draw `sprites` in order over what `frame` has drawn so far, behind what is
+    /// nearer. Only cut-out ones write depth.
     pub fn paint(&self, gl: &glow::Context, frame: &Frame, sprites: &[Sprite]) {
         if sprites.is_empty() {
             return;
@@ -133,7 +134,7 @@ impl ParticleRenderer {
                     .image
                     .filter(|&i| self.textures.get(i).is_some_and(Option::is_some)),
                 blend: s.blend,
-                depth: s.depth_test,
+                edge: s.edge,
                 nearest: s.nearest,
                 mirror: s.mirror,
                 alpha_test: s.alpha_test,
@@ -172,17 +173,13 @@ impl ParticleRenderer {
             let bytes: Vec<u8> = verts.iter().flat_map(|f| f.to_ne_bytes()).collect();
             gl.buffer_data_u8_slice(glow::ARRAY_BUFFER, &bytes, glow::STREAM_DRAW);
             gl.disable(glow::CULL_FACE);
-            gl.depth_mask(false);
+            gl.enable(glow::DEPTH_TEST);
+            gl.depth_func(glow::LEQUAL);
             gl.enable(glow::BLEND);
             gl.active_texture(glow::TEXTURE0);
             gl.bind_sampler(0, None);
             for (st, first, count) in runs {
-                if st.depth {
-                    gl.enable(glow::DEPTH_TEST);
-                    gl.depth_func(glow::LEQUAL);
-                } else {
-                    gl.disable(glow::DEPTH_TEST);
-                }
+                gl.depth_mask(st.edge);
                 match st.blend {
                     Blend::Alpha => {
                         gl.enable(glow::BLEND);
@@ -230,7 +227,6 @@ impl ParticleRenderer {
             }
             gl.bind_vertex_array(None);
             gl.depth_mask(true);
-            gl.enable(glow::DEPTH_TEST);
             gl.disable(glow::BLEND);
         }
     }

@@ -10,23 +10,27 @@
 //! Which effect the game plays on which occasion, where and how it is placed is game logic; what
 //! this module knows of it, and where that knowledge comes from, is in [`dispatch`] (the effects
 //! the fighters' scripts start), [`events`], [`hits`] (where hits land and the sparks they
-//! make), [`launch`] and [`moves`] (the effects the special moves' code starts).
+//! make), [`launch`], [`moves`] (the effects the special moves' code starts) and [`items`] (those
+//! the items' code starts).
 
 pub mod dispatch;
 pub mod events;
 pub mod hits;
+pub mod items;
+pub mod knock;
 pub mod launch;
 pub mod moves;
 
 use crate::LoadError;
 use crate::anim::{Srt, rest_pose, track};
-use crate::hsd::aobj::{AObj, MatAnim, load_anim_joint, load_mat_anim_joint};
+use crate::hsd::aobj::{AObj, MatAnim, jtrack, load_anim_joint, load_mat_anim_joint};
 use crate::hsd::archive::{Archive, HsdError, Result};
-use crate::hsd::scene::{JointTree, PeDesc, jflag, load_joint};
+use crate::hsd::scene::{JObj, JointTree, PeDesc, jflag, load_joint};
 use crate::iso::GameFiles;
-use crate::material::{TexTable, animate, tex_table, visibility};
+use crate::material::{TexTable, animate, hidden_joints, tex_table, visibility};
 use crate::model::{PreparedModel, Textures, WorldMesh};
 use crate::pose::pose;
+use crate::stage_scene::spline_point;
 use glam::Mat4;
 use std::collections::HashMap;
 
@@ -101,10 +105,13 @@ pub struct Emit {
     pub id: u32,
     /// Whether the animation loops every `period` frames, starting it again each time.
     pub period: Option<f32>,
+    /// The joint holds it instead of a mesh: it starts as the joint is first drawn, so it runs
+    /// from the frame after, and stays where the joint was.
+    pub still: bool,
 }
 
 /// The particle track's type.
-const PTCL_TRACK: u8 = 0x28;
+pub(crate) const PTCL_TRACK: u8 = 0x28;
 
 impl EffectModel {
     /// The generators started up to `age` frames after the effect started: each with the frame
@@ -139,6 +146,7 @@ fn emits(anims: &[Option<AObj>]) -> Vec<Emit> {
                     frame: (k.frame - t.start).max(0.0),
                     id: bits >> 6,
                     period,
+                    still: false,
                 });
             }
         }
@@ -192,6 +200,7 @@ fn static_emits(a: &Archive, tree: &JointTree, anims: &[Option<AObj>], frames: f
                 frame,
                 id: (data >> 6) & 0x00FF_FFFF,
                 period: None,
+                still: true,
             });
         }
     }
@@ -262,11 +271,20 @@ fn read_model(a: &Archive, at: u32, index: usize) -> Result<Option<EffectModel>>
         return Ok(None);
     };
     let frames = a.f32(at)?;
-    let tree = load_joint(a, root)?;
-    let anims = match a.ptr(at + 8)? {
+    let mut tree = load_joint(a, root)?;
+    let mut anims = match a.ptr(at + 8)? {
         Some(o) => load_anim_joint(a, o).unwrap_or_default(),
         None => Vec::new(),
     };
+    // The game puts the root where the effect goes in place of the offset it is stored with, and
+    // holds it there against its animation (`efLib_Create_Attach`).
+    if let Some(j) = tree.joints.first_mut() {
+        j.trans = [0.0; 3];
+    }
+    if let Some(Some(a)) = anims.first_mut() {
+        a.tracks
+            .retain(|t| !(track::TRA_X..=track::TRA_Z).contains(&t.kind));
+    }
     let mat_anims = match a.ptr(at + 0x0c)? {
         Some(o) => load_mat_anim_joint(a, o).unwrap_or_default(),
         None => Vec::new(),
@@ -313,7 +331,8 @@ impl PreparedEffect {
             .map(|m| {
                 let j = model.tree.joints.get(m.joint)?;
                 let k = j.dobjs.iter().position(|&d| d == m.dobj)?;
-                Some((m.joint, k))
+                // (a copy has the materials of the joint it copies)
+                Some((j.instance.map_or(m.joint, |i| i.source), k))
             })
             .collect();
         let mut tables = HashMap::new();
@@ -362,13 +381,23 @@ impl PreparedEffect {
     /// The effect `age` frames after it started, placed by `place`. Its animations play once
     /// from the start (their own loop flag decides whether they start over).
     pub fn pose(&self, age: f32, place: Mat4) -> PosedEffect {
+        self.pose_with(age, place, &Changes::default())
+    }
+
+    /// [`PreparedEffect::pose`] with what code changes about its joints.
+    pub fn pose_with(&self, age: f32, place: Mat4, changes: &Changes) -> PosedEffect {
         let t = age.max(0.0);
-        let (srt, hidden) = joint_values(&self.model.tree, &self.model.anims, t);
-        let world = pose(&self.model.tree, &srt, place);
+        let tree = &self.model.tree;
+        let (mut srt, hidden) =
+            joint_values_at(tree, &self.model.anims, &|j| (changes.clocks)(j).unwrap_or(t));
+        for (j, s) in srt.iter_mut().enumerate() {
+            (changes.joints)(j, s);
+        }
+        let world = pose(tree, &srt, place);
         let mut out = PosedEffect::default();
         for (i, mut m) in self
             .prepared
-            .pose(&self.model.tree, &world)
+            .pose_with(tree, &srt, &world)
             .into_iter()
             .enumerate()
         {
@@ -376,6 +405,7 @@ impl PreparedEffect {
                 && let Some(ma) = self.model.mat_anims.get(*j).and_then(|l| l.get(*k))
             {
                 let tables = self.tables.get(&(*j, *k)).map_or(&[][..], Vec::as_slice);
+                let t = (changes.materials)(*j).unwrap_or(t);
                 m.material = animate(&m.material, ma, tables, t, false);
             }
             if self.over_everything() {
@@ -383,10 +413,34 @@ impl PreparedEffect {
             }
             let rm = m.material.render_mode;
             m.material.pe.get_or_insert_with(|| default_pe(rm));
-            out.visible.push(!hidden.get(m.joint).copied().unwrap_or(false));
+            let shown = !hidden.get(m.joint).copied().unwrap_or(false);
+            out.visible.push((changes.shown)(m.joint, shown));
             out.meshes.push(m);
         }
         out
+    }
+}
+
+/// What code changes about a model's joints, by their number, on top of its animations.
+pub struct Changes<'a> {
+    /// Changes a joint's values.
+    pub joints: &'a dyn Fn(usize, &mut Srt),
+    /// Whether a joint's meshes show, given whether they do by the animation.
+    pub shown: &'a dyn Fn(usize, bool) -> bool,
+    /// The frame a joint's materials and textures are at, if not the model's.
+    pub materials: &'a dyn Fn(usize) -> Option<f32>,
+    /// The frame a joint's own animation is at, if not the model's.
+    pub clocks: &'a dyn Fn(usize) -> Option<f32>,
+}
+
+impl Default for Changes<'_> {
+    fn default() -> Self {
+        Changes {
+            joints: &|_, _| {},
+            shown: &|_, shown| shown,
+            materials: &|_| None,
+            clocks: &|_| None,
+        }
     }
 }
 
@@ -395,6 +449,15 @@ impl PreparedEffect {
 /// hides or shows it and everything under it, its node track only it, the tracks applied from
 /// the root down (a joint's own tracks after its parents').
 fn joint_values(tree: &JointTree, anims: &[Option<AObj>], t: f32) -> (Vec<Srt>, Vec<bool>) {
+    joint_values_at(tree, anims, &|_| t)
+}
+
+/// [`joint_values`] with each joint at a frame of its own.
+fn joint_values_at(
+    tree: &JointTree,
+    anims: &[Option<AObj>],
+    t: &dyn Fn(usize) -> f32,
+) -> (Vec<Srt>, Vec<bool>) {
     let mut srt = rest_pose(tree);
     let n = tree.joints.len();
     // each joint's own visibility values at `t` (shown?): node, branch
@@ -404,7 +467,7 @@ fn joint_values(tree: &JointTree, anims: &[Option<AObj>], t: f32) -> (Vec<Srt>, 
         let (Some(a), Some(s)) = (a, srt.get_mut(j)) else {
             continue;
         };
-        let at = a.clock(t, false);
+        let at = a.clock(t(j), false);
         for (kind, v) in a.values(at) {
             match kind {
                 track::ROT_X..=track::ROT_Z => s.rot[usize::from(kind - track::ROT_X)] = v,
@@ -412,23 +475,20 @@ fn joint_values(tree: &JointTree, anims: &[Option<AObj>], t: f32) -> (Vec<Srt>, 
                 track::SCA_X..=track::SCA_Z => {
                     s.scale[usize::from(kind - track::SCA_X)] = if v.abs() < 1e-3 { 1e-3 } else { v };
                 }
+                // (its spline joint is beside it, at its parent's origin)
+                jtrack::PATH => {
+                    let on = |j: &&JObj| Some(j.offset) == a.object;
+                    let spline = tree.joints.iter().find(on).and_then(|j| j.spline.as_ref());
+                    if let Some(p) = spline.and_then(|c| spline_point(c, v)) {
+                        s.trans = p.to_array();
+                    }
+                }
                 _ => {}
             }
         }
         (node[j], branch[j]) = visibility(a, at);
     }
-    // what the nearest branch track at or above each joint says (joints are in preorder)
-    let mut inherited: Vec<Option<bool>> = vec![None; n];
-    let mut hidden = vec![false; n];
-    for (j, jo) in tree.joints.iter().enumerate() {
-        let from_parent = jo.parent.and_then(|p| inherited.get(p).copied().flatten());
-        inherited[j] = branch[j].or(from_parent);
-        hidden[j] = match (node[j], inherited[j]) {
-            (Some(shown), _) => !shown,
-            (None, Some(shown)) => !shown,
-            (None, None) => jo.flags & jflag::HIDDEN != 0,
-        };
-    }
+    let hidden = hidden_joints(tree, &node, &branch);
     (srt, hidden)
 }
 
@@ -445,6 +505,45 @@ mod tests {
         let f = EffectFile::parse(&b.build()).expect("parses");
         assert!(f.models.iter().all(Option::is_none));
         assert_eq!(f.particles, None);
+    }
+
+    #[test]
+    fn a_joint_goes_along_its_path() {
+        let joint = |index, offset| JObj {
+            index,
+            offset,
+            ..JObj::default()
+        };
+        let mut line = joint(1, 0x80);
+        line.spline = Some(crate::hsd::scene::Spline {
+            n: 2,
+            cv: vec![0.0, 0.0, 0.0, 10.0, 20.0, 0.0],
+            total: 1.0,
+            seg: vec![0.0, 1.0],
+            ..Default::default()
+        });
+        let tree = JointTree {
+            joints: vec![joint(0, 0x40), line],
+            dobjs: Vec::new(),
+        };
+        let key = |frame, value| crate::anim::Key {
+            frame,
+            value,
+            tan: 0.0,
+            op: crate::anim::Op::Linear,
+        };
+        let along = AObj {
+            flags: 0,
+            end: 10.0,
+            tracks: vec![crate::anim::Track {
+                kind: jtrack::PATH,
+                start: 0.0,
+                keys: vec![key(0.0, 0.0), key(10.0, 1.0)],
+            }],
+            object: Some(0x80),
+        };
+        let (srt, _) = joint_values(&tree, &[Some(along), None], 5.0);
+        assert!((glam::Vec3::from(srt[0].trans) - glam::Vec3::new(5.0, 10.0, 0.0)).length() < 1e-4);
     }
 
     #[test]

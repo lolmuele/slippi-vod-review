@@ -1,14 +1,18 @@
 //! Particle generators and particles, stepped one game frame at a time: a port of HSDLib's
 //! viewer (`HSDRawViewer/Rendering/Renderers/ParticleGenerator.cs`, `Particle.cs`,
-//! `ParticleSystem.cs`; MIT). What HSDLib leaves unported (joint-following, callbacks, user data,
-//! lighting) is left out here too.
+//! `ParticleSystem.cs`; MIT), corrected and completed from the game's own code as the Melee
+//! decompilation has it (`generator.c`, `particle.c`; owner's decision of 2026-12-17): following
+//! joints, the particles' own spaces ([`super::place`]), the order things run in on a frame, when
+//! generators and particles end, evenly spread rings. Lighting is left out.
 //!
 //! Random numbers come from a seeded generator, so the same spawn always gives the same particles
 //! (the view must show the same picture each time a frame is shown); they are not the game's.
 
 use super::bank::{GeneratorDesc, ParticleBank};
 use super::kind;
-use glam::{Mat3, Vec3};
+use super::place::{Put, Space, scale_of, turn_of};
+use glam::{Mat3, Mat4, Vec3};
+use std::cmp::Reverse;
 use std::f32::consts::{FRAC_PI_2, PI, TAU};
 
 /// Generator shapes (`HSDLib`'s `ParticleType`).
@@ -23,6 +27,17 @@ mod shape {
     pub const CYLINDER: u16 = 7;
     pub const SPHERE: u16 = 8;
 }
+
+/// A generator's flag: its particles end with it.
+const ENDS_PARTICLES: u16 = 0x80;
+
+/// The generator whose particles are drawn after the others (`efLib_CreateGenerator`: a list of
+/// its own).
+const DRAWN_LATE: u32 = 0x121;
+
+/// Common generators whose particles each keep the space they were born in
+/// (`efLib_Cb_PtclAppSRTHook`).
+const KEEPS_BIRTH_SPACE: [u32; 4] = [0x96, 0x97, 0x98, 0x21B];
 
 /// More particles than any effect makes; past it no more are made (a damaged file can't run away).
 const MAX_PARTICLES: usize = 4096;
@@ -67,7 +82,7 @@ pub struct Generator {
     pub gen_life: i16,
     life: i16,
     tex_group: i16,
-    /// Where it is (world space).
+    /// Where it is (in its own space if it has one, else the world).
     pub position: Vec3,
     /// Turns its particles' positions and velocities (the effect's placement).
     pub orient: Mat3,
@@ -85,7 +100,24 @@ pub struct Generator {
     sphere2: [f32; 2],
     rect: [Vec3; 4],
     rect_flags: u8,
+    /// Its particles end with it.
+    ends_particles: bool,
+    /// What it takes from the joint it is on, every frame.
+    follow: Follow,
+    /// The space its particles are in (an index into [`System::spaces`]).
+    space: Option<usize>,
+    /// The space is its own: it keeps it on the joint.
+    owns_space: bool,
     pub dead: bool,
+}
+
+/// What a generator takes from the joint it is on (HSD's generator type bits 0x200 to 0x1000).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct Follow {
+    place: bool,
+    turn: bool,
+    space: bool,
+    scale: bool,
 }
 
 impl Generator {
@@ -116,13 +148,23 @@ impl Generator {
             sphere2: [0.0; 2],
             rect: [Vec3::ZERO; 4],
             rect_flags: 0,
+            ends_particles: d.flags & ENDS_PARTICLES != 0,
+            follow: Follow::default(),
+            space: None,
+            owns_space: false,
             dead: false,
         };
+        // (`hsd_8039F05C`)
         g.to_spawn = if d.kind & kind::IMMRND != 0 {
-            if d.random >= 0.0 { rng.unit() } else { 0.0 }
-        } else if d.random >= 0.0 || d.random + 1.0 > f32::EPSILON {
-            // (HSDLib's 0.99999999 for the first case is 1.0 in f32)
-            1.0
+            if d.random >= 0.0 {
+                0.999_999_9
+            } else if d.random + 1.0 > f32::EPSILON {
+                1.0
+            } else {
+                0.0
+            }
+        } else if d.random >= 0.0 {
+            rng.unit()
         } else {
             0.0
         };
@@ -157,14 +199,14 @@ impl Generator {
                 g.sphere1.x = v.length();
                 let xz = (v.x * v.x + v.z * v.z).sqrt();
                 g.sphere1.y = if xz >= f32::MIN_POSITIVE {
-                    v.y.atan2(xz)
+                    crate::trig::atan2(v.y, xz)
                 } else if v.y < 0.0 {
                     -FRAC_PI_2
                 } else {
                     FRAC_PI_2
                 };
                 g.sphere2[0] = if v.x.abs() >= f32::MIN_POSITIVE {
-                    v.z.atan2(v.x)
+                    crate::trig::atan2(v.z, v.x)
                 } else if v.z < 0.0 {
                     -FRAC_PI_2
                 } else {
@@ -190,10 +232,10 @@ impl Generator {
             return Mat3::IDENTITY;
         }
         let vn = self.velocity / vel_mag;
-        let a = vn.y.atan2(vn.z);
+        let a = crate::trig::atan2(vn.y, vn.z);
         let (s1, c1) = a.sin_cos();
         let f = vn.y * s1 + vn.z * c1;
-        let b = vn.x.atan2(f);
+        let b = crate::trig::atan2(vn.x, f);
         let (s2, c2) = b.sin_cos();
         // HSDLib's rows (it multiplies row vectors) are our columns
         Mat3::from_cols(
@@ -243,6 +285,19 @@ pub struct Particle {
     mark: usize,
     loop_ptr: usize,
     loop_count: u8,
+    /// The space it is in (an index into [`System::spaces`]).
+    space: Option<usize>,
+    /// Frames since it was made (one made by another particle: since that one was). The game
+    /// draws newer particles first.
+    pub age: u32,
+    /// Drawn after the others (the game's third particle list).
+    pub late: bool,
+    /// Where it comes in the game's list among those of its age: the number of the particle
+    /// that made it (its own if a generator did), then its own.
+    serial: [u32; 2],
+    /// Its place and velocity are along the camera's axes from this point of the world
+    /// (particles from [`System::shown`]).
+    pub camera_at: Option<Vec3>,
 }
 
 /// A colour channel between its value and its target: HSDLib's `BlendByte`.
@@ -305,10 +360,20 @@ enum Spawn {
 pub struct System<'a> {
     bank: &'a ParticleBank,
     pub generators: Vec<Generator>,
+    /// The particles, each in its own space ([`System::shown`] gives them in the world).
     pub particles: Vec<Particle>,
+    spaces: Vec<Space>,
     rng: Rng,
     /// How deep particles spawning particles has gone this frame.
     depth: u32,
+    late: bool,
+    /// Particles made so far.
+    made: u32,
+    /// The generators in the order they run (indices into [`System::generators`]): the game puts
+    /// a new one right after the one running, so what one particle starts runs last to first.
+    run: Vec<usize>,
+    /// The place in `run` of the one running.
+    running: Option<usize>,
 }
 
 impl<'a> System<'a> {
@@ -317,8 +382,13 @@ impl<'a> System<'a> {
             bank,
             generators: Vec::new(),
             particles: Vec::new(),
+            spaces: Vec::new(),
             rng: Rng::new(seed),
             depth: 0,
+            late: false,
+            made: 0,
+            run: Vec::new(),
+            running: None,
         }
     }
 
@@ -326,9 +396,73 @@ impl<'a> System<'a> {
         self.bank
     }
 
-    /// Start generator `id` (a particle id of this bank) at `position`, turned by `orient`.
-    /// Returns its index, or `None` when the bank has no such generator.
-    pub fn spawn(&mut self, id: u32, position: Vec3, orient: Mat3) -> Option<usize> {
+    /// Start generator `id` (a particle id of this bank), put in the world as `put`. Returns its
+    /// index, or `None` when the bank has no such generator.
+    pub fn spawn(&mut self, id: u32, put: Put) -> Option<usize> {
+        let camera = self.bank.generator(id)?.kind & kind::BILLBOARD_A != 0;
+        self.late = id == DRAWN_LATE;
+        let point = |m: Mat4| m.w_axis.truncate();
+        let mut follow = Follow::default();
+        let mut space = None;
+        let mut at = Vec3::ZERO;
+        let mut orient = Mat3::IDENTITY;
+        let mut own = |s: Space| {
+            space = Some(Space {
+                camera: s.camera || camera,
+                ..s
+            })
+        };
+        match put {
+            Put::At(p) => {
+                at = p;
+                if camera {
+                    own(Space::at(Vec3::ZERO));
+                }
+            }
+            Put::Joint(m) | Put::Once(m) if camera => {
+                own(Space::at(point(m)));
+                follow.space = matches!(put, Put::Joint(_));
+            }
+            Put::Joint(m) => {
+                at = point(m);
+                orient = turn_of(m);
+                follow.place = true;
+                follow.turn = true;
+            }
+            Put::Once(m) => at = point(m),
+            Put::Space(s) => own(s),
+            Put::JointSpace {
+                joint,
+                space: s,
+                scale,
+            } => {
+                own(Space {
+                    translate: point(joint),
+                    ..s
+                });
+                follow.space = true;
+                follow.scale = scale;
+            }
+        }
+        let gi = self.start(id, at, orient)?;
+        if let Some(s) = space {
+            self.spaces.push(s);
+        }
+        let g = &mut self.generators[gi];
+        g.follow = follow;
+        if space.is_some() {
+            g.space = Some(self.spaces.len() - 1);
+            g.owns_space = true;
+        }
+        if let Put::Once(m) = put {
+            // turned once, its line sized too (`hsd_8039D71C`)
+            g.velocity = turn_of(m) * g.velocity;
+            g.line = Mat3::from_mat4(m) * g.line;
+        }
+        Some(gi)
+    }
+
+    fn start(&mut self, id: u32, position: Vec3, orient: Mat3) -> Option<usize> {
         if self.generators.len() >= MAX_GENERATORS {
             return None;
         }
@@ -336,7 +470,11 @@ impl<'a> System<'a> {
         let d = self.bank.generator(id)?;
         let g = Generator::new(d, index, position, orient, &mut self.rng);
         self.generators.push(g);
-        Some(self.generators.len() - 1)
+        let gi = self.generators.len() - 1;
+        // (after the first one when none is running: `hsd_8039D9C8`)
+        let after = self.running.unwrap_or(0) + 1;
+        self.run.insert(after.min(self.run.len()), gi);
+        Some(gi)
     }
 
     /// Whether nothing is left alive.
@@ -344,25 +482,62 @@ impl<'a> System<'a> {
         self.particles.is_empty() && self.generators.iter().all(|g| g.dead)
     }
 
-    /// Advance one frame.
-    pub fn step(&mut self) {
-        for gi in 0..self.generators.len() {
-            self.update_generator(gi);
+    /// Stop every generator, as the game does when the effect they belong to is ended
+    /// (`hsd_8039D688`): particles in a space of their own end too, others live on.
+    pub fn stop(&mut self) {
+        for g in &mut self.generators {
+            g.dead = true;
         }
-        let mut i = self.particles.len();
-        while i > 0 {
-            i -= 1;
+        self.particles.retain(|p| p.space.is_none());
+    }
+
+    /// Advance one frame; `joint` is where the joint the generators were put on is now. First
+    /// the particles there are, then the generators, whose new particles run once at birth
+    /// (`efLib_particles_proc_main`).
+    pub fn step(&mut self, joint: Option<Mat4>) {
+        for i in (0..self.particles.len()).rev() {
+            self.particles[i].age += 1;
             self.process(i);
-            if self.particles.get(i).is_some_and(|p| p.life < 0) {
-                self.particles.remove(i);
+        }
+        // (those started by a new particle run this frame too: the game's list has them next)
+        let mut at = 0;
+        while let Some(&gi) = self.run.get(at) {
+            self.running = Some(at);
+            if let Some(m) = joint.filter(|m| m.is_finite()) {
+                self.follow_joint(gi, m);
+            }
+            self.update_generator(gi);
+            at += 1;
+        }
+        self.running = None;
+        self.particles.retain(|p| p.life > 0);
+    }
+
+    /// Put generator `gi` where joint `m` is (`hsd_8039D214`); its space also after it ended,
+    /// for its particles.
+    fn follow_joint(&mut self, gi: usize, m: Mat4) {
+        let g = &mut self.generators[gi];
+        let place = m.w_axis.truncate();
+        if g.follow.place {
+            g.position = place;
+        }
+        if g.follow.turn {
+            g.orient = turn_of(m);
+        }
+        if g.owns_space
+            && let Some(s) = g.space.and_then(|s| self.spaces.get_mut(s))
+        {
+            if g.follow.space {
+                s.translate = place;
+            }
+            if g.follow.scale {
+                s.scale = scale_of(m);
             }
         }
     }
 
     fn update_generator(&mut self, gi: usize) {
-        let Some(g) = self.generators.get_mut(gi) else {
-            return;
-        };
+        let g = &mut self.generators[gi];
         if g.dead || g.kind & kind::EXEC_PAUSE != 0 {
             return;
         }
@@ -377,10 +552,40 @@ impl<'a> System<'a> {
         let g = &mut self.generators[gi];
         if g.gen_life != 0 {
             g.gen_life -= 1;
-            if g.gen_life <= 1 {
+            if g.gen_life == 0 {
                 g.dead = true;
+                if g.ends_particles {
+                    self.particles.retain(|p| p.generator != gi);
+                }
             }
         }
+    }
+
+    /// The live particles in the world: those in a space of their own placed, turned and sized
+    /// by it (those facing the camera only know their point: see [`Particle::camera_at`]). In the
+    /// order of the game's list: the newest first, each followed by those it made.
+    pub fn shown(&self) -> Vec<Particle> {
+        let mut list: Vec<&Particle> = self.particles.iter().collect();
+        list.sort_by_key(|p| {
+            let [maker, own] = p.serial;
+            (p.age, Reverse(maker), maker != own, Reverse(own))
+        });
+        list.into_iter()
+            .map(|p| {
+                let mut p = p.clone();
+                if let Some(s) = p.space.take().and_then(|s| self.spaces.get(s)) {
+                    p.size *= s.scale.x;
+                    if s.camera {
+                        p.camera_at = Some(s.translate);
+                    } else {
+                        let m = s.matrix();
+                        p.position = m.transform_point3(p.position);
+                        p.velocity = m.transform_vector3(p.velocity);
+                    }
+                }
+                p
+            })
+            .collect()
     }
 
     /// HSDLib's `generateParticle`: spawn whole particles while there are any to spawn.
@@ -394,8 +599,25 @@ impl<'a> System<'a> {
         let matrix = g.orient * g.velocity_matrix();
         let mut to_spawn = g.to_spawn;
         let mut tornado = g.tornado;
+        // the space its particles are in: some keep the one they were born in
+        let keeps = self.bank.bank == 0 && KEEPS_BIRTH_SPACE.contains(&g.desc);
+        // rings with a negative angle spread their particles evenly from a random start
+        let [from, to] = match g.shape {
+            shape::DISC | shape::DISC_CT | shape::DISC_CD => g.disc,
+            shape::CONE | shape::CYLINDER => [g.cone.x, g.cone.y],
+            _ => [0.0, TAU],
+        };
+        let (mut ring, mut ring_step) = (0.0, 0.0);
+        if g.angle < 0.0 {
+            ring_step = (to - from) / to_spawn.trunc().max(1.0);
+            ring = ring_step * self.rng.unit() + from;
+        }
         while to_spawn >= 1.0 {
             let r = &mut self.rng;
+            if g.angle < 0.0 {
+                ring += ring_step;
+            }
+            let (mut gravity, mut friction) = (g.gravity, g.friction);
             let spawned: Option<(Vec3, Vec3, u32)> = match g.shape {
                 shape::DISC | shape::DISC_CT | shape::DISC_CD | shape::CONE | shape::CYLINDER => {
                     let k = g.shape;
@@ -413,13 +635,12 @@ impl<'a> System<'a> {
                             if g.angle >= 0.0 {
                                 ((FRAC_PI_2 + g.angle), (g.cone.y - g.cone.x) * r.unit() + g.cone.x)
                             } else {
-                                let step = (g.cone.y - g.cone.x) / to_spawn;
-                                (FRAC_PI_2 - g.angle, step * r.unit() + g.cone.x + step)
+                                (FRAC_PI_2 - g.angle, ring)
                             }
                         }
                         shape::CONE => {
                             let tilt = if radius.abs() > 0.0 {
-                                FRAC_PI_2 - g.cone.z.atan2(radius)
+                                FRAC_PI_2 - crate::trig::atan2(g.cone.z, radius)
                             } else if g.cone.z < 0.0 {
                                 PI
                             } else {
@@ -428,16 +649,14 @@ impl<'a> System<'a> {
                             if g.angle >= 0.0 {
                                 (tilt + g.angle, (g.cone.y - g.cone.x) * r.unit() + g.cone.x)
                             } else {
-                                let step = (g.cone.y - g.cone.x) / to_spawn;
-                                (tilt - g.angle, step * r.unit() + g.cone.x + step)
+                                (tilt - g.angle, ring)
                             }
                         }
                         _ => {
                             if g.angle >= 0.0 {
                                 (range * g.angle, (g.disc[1] - g.disc[0]) * r.unit() + g.disc[0])
                             } else {
-                                let step = (g.disc[1] - g.disc[0]) / to_spawn;
-                                (range * -g.angle, step * r.unit() + g.disc[0] + step)
+                                (range * -g.angle, ring)
                             }
                         }
                     };
@@ -463,13 +682,12 @@ impl<'a> System<'a> {
                 }
                 shape::TORNADO => {
                     let y = if g.radius >= 0.0 { r.unit() } else { 1.0 };
-                    let mut a = TAU * r.unit();
-                    if g.angle >= 0.0 {
-                        a = TAU * r.unit();
-                    } else {
-                        a += TAU / to_spawn;
-                    }
+                    let a = if g.angle >= 0.0 { TAU * r.unit() } else { ring };
                     tornado = vel_mag;
+                    // its particles' gravity and friction hold the funnel's two tilts
+                    let z = matrix.z_axis;
+                    gravity = crate::trig::atan2(z.y, z.z);
+                    friction = crate::trig::atan2(z.x, z.z * gravity.cos() + z.y * gravity.sin());
                     Some((Vec3::ZERO, Vec3::new(a, y, 0.0), g.kind | kind::TORNADO))
                 }
                 shape::RECT => {
@@ -538,16 +756,16 @@ impl<'a> System<'a> {
                     if !radius.is_finite() {
                         radius = 0.0;
                     }
-                    let dist = if radius >= 0.0 {
-                        radius * r.unit().sqrt()
+                    let dist = if g.radius >= 0.0 {
+                        g.radius * r.unit().sqrt()
                     } else {
-                        -radius
+                        -g.radius
                     };
                     let a = TAU * r.unit();
                     let dir = Vec3::new(radius.sin() * a.cos(), radius.sin() * a.sin(), radius.cos());
                     let dir = matrix * dir;
                     let mut vel = dir * s1.x;
-                    if radius >= 0.0 && s1.x < 0.0 && g.radius != 0.0 {
+                    if s1.x < 0.0 && g.radius > 0.0 {
                         vel *= dist / g.radius;
                     }
                     Some((dist * dir + g.position, vel, g.kind))
@@ -564,10 +782,17 @@ impl<'a> System<'a> {
                     g.tex_group,
                     g.life,
                     g.size,
-                    g.gravity,
-                    g.friction,
+                    gravity,
+                    friction,
                 )
             {
+                if keeps
+                    && self.spaces.len() < MAX_PARTICLES
+                    && let Some(s) = g.space.and_then(|s| self.spaces.get(s)).copied()
+                {
+                    self.spaces.push(s);
+                    self.particles[i].space = Some(self.spaces.len() - 1);
+                }
                 self.process(i);
             }
             to_spawn -= 1.0;
@@ -594,7 +819,14 @@ impl<'a> System<'a> {
         if self.particles.len() >= MAX_PARTICLES {
             return None;
         }
+        let space = self.generators.get(gi).and_then(|g| g.space);
+        self.made += 1;
         self.particles.push(Particle {
+            space,
+            age: 0,
+            late: self.late,
+            serial: [self.made; 2],
+            camera_at: None,
             kind,
             generator: gi,
             tex_group,
@@ -620,7 +852,7 @@ impl<'a> System<'a> {
             rotate_count: 0,
             rotate_target: 0.0,
             alpha_mode: 0x33,
-            acmp: [0, 255],
+            acmp: [1, 255],
             acmp_target: [0; 2],
             acmp_count: 0,
             acmp_remain: 0,
@@ -639,7 +871,8 @@ impl<'a> System<'a> {
         let Some(p) = self.particles.get(parent) else {
             return;
         };
-        let (gi, pos) = (p.generator, p.position);
+        let (gi, pos, space) = (p.generator, p.position, p.space);
+        let (age, maker) = (p.age, p.serial[0]);
         match what {
             Spawn::Particle { id, vel_from_gen } => {
                 // ids within the bank (the game's `id % 1000`)
@@ -669,16 +902,39 @@ impl<'a> System<'a> {
                     desc.gravity,
                     desc.friction,
                 ) {
+                    let new = &mut self.particles[i];
+                    new.space = space;
+                    new.age = age;
+                    new.serial[0] = maker;
                     self.process(i);
                 }
             }
             Spawn::Generator { id, group_bits } => {
-                let orient = self.generators.get(gi).map_or(Mat3::IDENTITY, |g| g.orient);
+                let (orient, follow) = self
+                    .generators
+                    .get(gi)
+                    .map_or((Mat3::IDENTITY, Follow::default()), |g| (g.orient, g.follow));
                 let id = self.bank.id_start + id % 1000;
-                if let Some(n) = self.spawn(id, pos, orient)
-                    && let Some(bits) = group_bits
-                {
-                    let g = &mut self.generators[n];
+                let Some(n) = self.start(id, pos, orient) else {
+                    return;
+                };
+                let g = &mut self.generators[n];
+                g.follow = follow;
+                if g.kind & kind::BILLBOARD_A != 0 {
+                    // a space of its own, where this one is (or where the particle is)
+                    let at = space.and_then(|s| self.spaces.get(s)).map(|s| s.translate);
+                    self.spaces.push(Space {
+                        camera: true,
+                        ..Space::at(at.unwrap_or(pos))
+                    });
+                    g.space = Some(self.spaces.len() - 1);
+                    g.owns_space = true;
+                    g.position = Vec3::ZERO;
+                    g.follow.place = false;
+                } else {
+                    g.space = space;
+                }
+                if let Some(bits) = group_bits {
                     g.kind = (g.kind & !kind::BIT_GROUP) | bits;
                 }
             }
@@ -687,7 +943,11 @@ impl<'a> System<'a> {
 
     /// HSDLib's `Particle.Process`: counters, commands, life, movement.
     fn process(&mut self, i: usize) {
-        if self.particles.get(i).is_none_or(|p| p.has(kind::EXEC_PAUSE)) {
+        if self
+            .particles
+            .get(i)
+            .is_none_or(|p| p.life <= 0 || p.has(kind::EXEC_PAUSE))
+        {
             return;
         }
         remains(&mut self.particles[i]);
@@ -739,6 +999,7 @@ impl<'a> System<'a> {
     fn run_commands(&mut self, i: usize) -> Vec<Spawn> {
         let mut spawns = Vec::new();
         let rng = &mut self.rng;
+        let spaces = &self.spaces;
         let p = &mut self.particles[i];
         if p.wait == 0 {
             return spawns;
@@ -902,7 +1163,14 @@ impl<'a> System<'a> {
                     p.kind |= kind::MIRROR_S | kind::MIRROR_T;
                     Some(())
                 }
-                0xb2 => Some(()),
+                // out of its space into the world, where it is
+                0xb2 => {
+                    if let Some(s) = p.space.and_then(|s| spaces.get(s)).filter(|s| !s.camera) {
+                        p.position = s.matrix().transform_point3(p.position);
+                        p.space = None;
+                    }
+                    Some(())
+                }
                 0xb3 => (|| {
                     if p.acmp_count != 0 {
                         for k in 0..2 {
@@ -1052,7 +1320,7 @@ impl<'a> System<'a> {
                 })(),
                 0xe1 => c.u8().map(|_| ()),
                 0xe2 => {
-                    p.kind |= kind::NO_SORT;
+                    p.kind |= kind::TEX_EDGE;
                     Some(())
                 }
                 0xe3 => c.u8().map(|_| ()),
@@ -1359,20 +1627,55 @@ mod tests {
     }
 
     #[test]
+    fn newer_particles_are_drawn_first() {
+        let b = bank(desc(shape::DISC, -2.0, &[0x14, 0xff]));
+        let mut s = System::new(&b, 1);
+        s.spawn(0, Put::At(Vec3::ZERO)).expect("spawns");
+        s.step(None);
+        s.step(None);
+        let shown = s.shown();
+        let ages: Vec<u32> = shown.iter().map(|p| p.age).collect();
+        assert_eq!(ages, [0, 0, 1, 1]);
+        // of one frame's, the last one made
+        let made: Vec<u32> = shown.iter().map(|p| p.serial[1]).collect();
+        assert_eq!(made, [4, 3, 2, 1]);
+    }
+
+    #[test]
+    fn what_a_particle_starts_runs_last_to_first() {
+        // a particle that starts generators 1 then 2: 2's particle is made first, so it is
+        // drawn over 1's
+        let mut b = bank(GeneratorDesc {
+            gen_life: 1,
+            ..desc(shape::DISC, -1.0, &[0xa5, 0, 1, 0xa5, 0, 2, 0xff])
+        });
+        for tex_group in [1, 2] {
+            b.generators.push(Some(GeneratorDesc {
+                tex_group,
+                ..desc(shape::DISC, -1.0, &[0x14, 0xff])
+            }));
+        }
+        let mut s = System::new(&b, 1);
+        s.spawn(0, Put::At(Vec3::ZERO)).expect("spawns");
+        s.step(None);
+        let drawn: Vec<i16> = s.shown().iter().map(|p| p.tex_group).filter(|g| *g > 0).collect();
+        assert_eq!(drawn, [1, 2]);
+    }
+
+    #[test]
     fn a_generator_spawns_and_its_particles_move_and_die() {
         // two a frame for the generator's 3 frames; each lives 10 frames; a list that waits 20
         let b = bank(desc(shape::DISC, -2.0, &[0x14, 0xff]));
         let mut s = System::new(&b, 1);
-        s.spawn(0, Vec3::new(5.0, 0.0, 0.0), Mat3::IDENTITY)
-            .expect("spawns");
-        s.step();
+        s.spawn(0, Put::At(Vec3::X * 5.0)).expect("spawns");
+        s.step(None);
         assert_eq!(s.particles.len(), 2);
         let y0 = s.particles[0].position.y;
-        s.step();
+        s.step(None);
         assert!(s.particles[0].position.y > y0, "moves along its velocity");
         assert!((s.particles[0].position.x - 5.0).abs() < 1e-4);
         for _ in 0..30 {
-            s.step();
+            s.step(None);
         }
         assert!(s.is_empty(), "{} left", s.particles.len());
     }
@@ -1382,9 +1685,9 @@ mod tests {
         let b = bank(desc(shape::SPHERE, 3.0, &[0x05, 0xff]));
         let run = |seed| {
             let mut s = System::new(&b, seed);
-            s.spawn(0, Vec3::ZERO, Mat3::IDENTITY);
+            s.spawn(0, Put::At(Vec3::ZERO));
             for _ in 0..3 {
-                s.step();
+                s.step(None);
             }
             s.particles.iter().map(|p| p.position).collect::<Vec<_>>()
         };
@@ -1399,14 +1702,19 @@ mod tests {
         cmds.extend_from_slice(&[0xcf, 0x02, 10, 20, 30, 40, 0x1f, 0xff]);
         let b = bank(desc(shape::DISC, -1.0, &cmds));
         let mut s = System::new(&b, 1);
-        s.spawn(0, Vec3::ZERO, Mat3::IDENTITY);
-        s.step();
+        s.spawn(0, Put::At(Vec3::ZERO));
+        s.step(None);
         let p = &s.particles[0];
         assert_eq!(p.size, 4.0);
-        let c = p.prim();
+        assert_eq!(
+            p.prim(),
+            [255; 4],
+            "its first frame shows the colour it starts from"
+        );
+        s.step(None);
+        let c = s.particles[0].prim();
         assert!(c[0] > 10 && c[0] < 255, "on its way: {c:?}");
-        s.step();
-        s.step();
+        s.step(None);
         assert_eq!(s.particles[0].prim(), [10, 20, 30, 40]);
     }
 
@@ -1415,9 +1723,9 @@ mod tests {
         for cmds in [&[][..], &[0x80 | 7, 1, 2], &[0xfc, 0xfd], &[0xa0], &[0x37]] {
             let b = bank(desc(shape::LINE, -1.0, cmds));
             let mut s = System::new(&b, 3);
-            s.spawn(0, Vec3::ZERO, Mat3::IDENTITY);
+            s.spawn(0, Put::At(Vec3::ZERO));
             for _ in 0..40 {
-                s.step();
+                s.step(None);
             }
             assert!(s.is_empty());
         }
@@ -1431,12 +1739,145 @@ mod tests {
             ..desc(shape::DISC, -50.0, &[0xa5, 0, 0, 0xa4, 0, 0, 0x01, 0xfd])
         });
         let mut s = System::new(&b, 3);
-        s.spawn(0, Vec3::ZERO, Mat3::IDENTITY);
+        s.spawn(0, Put::At(Vec3::ZERO));
         for _ in 0..20 {
-            s.step();
+            s.step(None);
         }
         assert!(s.particles.len() <= MAX_PARTICLES);
         assert!(s.generators.len() <= MAX_GENERATORS);
+    }
+
+    #[test]
+    fn a_particle_runs_once_on_its_first_frame_and_lives_its_life() {
+        let b = bank(GeneratorDesc {
+            gen_life: 1,
+            life: 3,
+            ..desc(shape::DISC, -1.0, &[0x1f, 0xff])
+        });
+        let mut s = System::new(&b, 1);
+        s.spawn(0, Put::At(Vec3::ZERO));
+        let mut ys = Vec::new();
+        for _ in 0..5 {
+            s.step(None);
+            ys.push(s.shown().first().map(|p| p.position.y));
+        }
+        assert_eq!(ys, [Some(1.0), Some(2.0), Some(3.0), None, None]);
+        assert!(s.is_empty());
+    }
+
+    #[test]
+    fn generators_started_by_a_new_particle_run_on_the_same_frame() {
+        // as the hit sparks do: a particle that only starts the generators that show
+        let first = GeneratorDesc {
+            gen_life: 1,
+            life: 1,
+            ..desc(shape::DISC, -1.0, &[0xa5, 0, 1, 0xff])
+        };
+        let mut b = bank(first);
+        b.generators.push(Some(desc(shape::DISC, -2.0, &[0x1f, 0xff])));
+        let mut s = System::new(&b, 1);
+        s.spawn(0, Put::Space(Space::at(Vec3::X).scaled(Vec3::splat(0.5))));
+        s.step(None);
+        let shown = s.shown();
+        assert_eq!(shown.len(), 2);
+        // in the space of the one that started them
+        assert!(shown.iter().all(|p| p.size == 0.5 && p.position.x == 1.0));
+    }
+
+    #[test]
+    fn a_generator_makes_particles_for_each_frame_of_its_life() {
+        let b = bank(desc(shape::DISC, -1.0, &[0x1f, 0xff]));
+        let mut s = System::new(&b, 1);
+        s.spawn(0, Put::At(Vec3::ZERO));
+        for n in [1, 2, 3, 3] {
+            s.step(None);
+            assert_eq!(s.particles.len(), n);
+        }
+    }
+
+    #[test]
+    fn particles_stay_in_the_world_or_go_with_their_space() {
+        let b = bank(GeneratorDesc {
+            gen_life: 1,
+            velocity: Vec3::ZERO,
+            size: 2.0,
+            radius: -4.0,
+            ..desc(shape::DISC, -1.0, &[0x1f, 0xff])
+        });
+        let joint = |x: f32| Mat4::from_translation(Vec3::X * x) * Mat4::from_scale(Vec3::splat(3.0));
+        let run = |put| {
+            let mut s = System::new(&b, 1);
+            s.spawn(0, put);
+            s.step(Some(joint(10.0)));
+            s.step(Some(joint(20.0)));
+            s.shown()[0].clone()
+        };
+        // on the joint: made where it was then, not scaled
+        let p = run(Put::Joint(joint(10.0)));
+        assert!((p.position.distance(Vec3::X * 10.0) - 4.0).abs() < 1e-4);
+        assert_eq!(p.size, 2.0);
+        // in a space of its own on the joint: moves with it, sized by the space
+        let own = Space::at(Vec3::ZERO).scaled(Vec3::splat(0.5));
+        let on = |scale| Put::JointSpace {
+            joint: joint(10.0),
+            space: own,
+            scale,
+        };
+        let p = run(on(false));
+        assert!((p.position.distance(Vec3::X * 20.0) - 2.0).abs() < 1e-4);
+        assert_eq!(p.size, 1.0);
+        // taking the joint's scale too
+        let p = run(on(true));
+        assert!((p.position.distance(Vec3::X * 20.0) - 12.0).abs() < 1e-4);
+        assert_eq!(p.size, 6.0);
+        // put there once: stays
+        let p = run(Put::Once(joint(5.0)));
+        assert!((p.position.distance(Vec3::X * 5.0) - 4.0).abs() < 1e-4);
+    }
+
+    #[test]
+    fn camera_generators_know_only_their_point_and_size() {
+        let b = bank(GeneratorDesc {
+            kind: kind::BILLBOARD_A,
+            ..desc(shape::DISC, -1.0, &[0x1f, 0xff])
+        });
+        let mut s = System::new(&b, 1);
+        s.spawn(0, Put::Joint(Mat4::from_translation(Vec3::Y * 7.0)));
+        s.step(Some(Mat4::from_translation(Vec3::Y * 8.0)));
+        let p = &s.shown()[0];
+        assert_eq!(p.camera_at, Some(Vec3::Y * 8.0));
+        assert!((p.position - Vec3::Y).length() < 1e-5, "along the camera's axes");
+    }
+
+    #[test]
+    fn stopping_ends_the_particles_in_a_space_only() {
+        let b = bank(desc(shape::DISC, -1.0, &[0x1f, 0xff]));
+        for (put, left) in [(Put::At(Vec3::ZERO), 1), (Put::Space(Space::at(Vec3::ZERO)), 0)] {
+            let mut s = System::new(&b, 1);
+            s.spawn(0, put);
+            s.step(None);
+            s.stop();
+            s.step(None);
+            assert_eq!(s.particles.len(), left);
+        }
+    }
+
+    #[test]
+    fn a_ring_with_a_negative_angle_is_evenly_spread() {
+        let b = bank(GeneratorDesc {
+            radius: -1.0,
+            angle: -0.1,
+            ..desc(shape::DISC, -4.0, &[0x1f, 0xff])
+        });
+        let mut s = System::new(&b, 9);
+        s.spawn(0, Put::At(Vec3::ZERO));
+        s.step(None);
+        let p: Vec<Vec3> = s.particles.iter().map(|p| p.position - p.velocity).collect();
+        assert_eq!(p.len(), 4);
+        for k in 0..4 {
+            let d = p[k].distance(p[(k + 1) % 4]);
+            assert!((d - 2f32.sqrt()).abs() < 1e-3, "a quarter apart: {d}");
+        }
     }
 
     #[test]

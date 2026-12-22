@@ -35,6 +35,16 @@ pub fn active(script: &Script, t: f32) -> [Option<Hitbox>; HITBOXES] {
                     *slot = Some(h);
                 }
             }
+            Event::HitboxDamage { id, damage } => {
+                if let Some(Some(h)) = on.get_mut(usize::from(id)) {
+                    h.damage = damage;
+                }
+            }
+            Event::HitboxSize { id, size } => {
+                if let Some(Some(h)) = on.get_mut(usize::from(id)) {
+                    h.size = size;
+                }
+            }
             Event::HitboxOff { id } => {
                 if let Some(slot) = on.get_mut(usize::from(id)) {
                     *slot = None;
@@ -47,6 +57,23 @@ pub fn active(script: &Script, t: f32) -> [Option<Hitbox>; HITBOXES] {
     on
 }
 
+/// The hitboxes without damage that `script` puts on as its time goes from after `from` (`None`: it
+/// starts) up to `to`, and leaves on: a throw's that only make sparks on the one thrown.
+pub fn taps(script: &Script, from: Option<f32>, to: f32) -> impl Iterator<Item = Hitbox> {
+    let new = script.between(from, to);
+    let on = active(script, to).into_iter().flatten();
+    on.filter(move |h| h.damage == 0 && new.contains(&Event::Hitbox(*h)))
+}
+
+/// Whether a hitbox of `damage` can have dealt `dealt` percent in action `state`: a move used
+/// again and again wears down to 55 %, a fresh one deals 5 % more, and a charged smash attack
+/// (`AttackS4Hi` to `AttackLw4`) up to 1.3671 times as much.
+pub fn could_deal(damage: f32, dealt: f32, state: u16) -> bool {
+    let most = if (58..=64).contains(&state) { 1.3671 } else { 1.0 } * 1.05;
+    // (percents are recorded rounded down now and then: a point of leeway)
+    (damage * 0.55 - 1.0..=damage * most + 1.0).contains(&dealt)
+}
+
 /// A hurtbox: a capsule from `a` to `b` (in its joint's space) of radius `radius` (also in the
 /// joint's space: it grows with the joint's scale).
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -56,15 +83,24 @@ pub struct Hurtbox {
     pub a: Vec3,
     pub b: Vec3,
     pub radius: f32,
+    /// How high on the body it counts as (0 low, 1 in the middle, 2 high); items' have none.
+    pub height: u8,
 }
 
 impl Hurtbox {
     /// The hurtboxes in a fighter data file (`ftData` at `root`; +0x30 → a count and a list of
     /// 0x28-byte entries: joint, height, grabbable, two ends, radius). Empty when it has none.
     pub fn read_all(a: &Archive, root: u32) -> Result<Vec<Hurtbox>> {
-        let Some(table) = a.ptr(root + 0x30)? else {
-            return Ok(Vec::new());
-        };
+        match a.ptr(root + 0x30)? {
+            Some(table) => Hurtbox::read_list(a, table, true),
+            None => Ok(Vec::new()),
+        }
+    }
+
+    /// The list at `table`; a `fighter`'s says more of each than an item's (its height and
+    /// whether it can be grabbed).
+    pub fn read_list(a: &Archive, table: u32, fighter: bool) -> Result<Vec<Hurtbox>> {
+        let (size, more) = if fighter { (0x28, 8) } else { (0x20, 0) };
         let count = a.i32(table)?.clamp(0, 32) as u32;
         let Some(list) = a.ptr(table + 4)? else {
             return Ok(Vec::new());
@@ -72,12 +108,13 @@ impl Hurtbox {
         let v = |at: u32| -> Result<Vec3> { Ok(Vec3::new(a.f32(at)?, a.f32(at + 4)?, a.f32(at + 8)?)) };
         (0..count)
             .map(|i| {
-                let at = list + i * 0x28;
+                let at = list + i * size;
                 Ok(Hurtbox {
                     bone: a.u32(at)? as usize,
-                    a: v(at + 0x0c)?,
-                    b: v(at + 0x18)?,
-                    radius: a.f32(at + 0x24)?,
+                    a: v(at + more + 4)?,
+                    b: v(at + more + 0x10)?,
+                    radius: a.f32(at + more + 0x1c)?,
+                    height: if fighter { a.u32(at + 4)?.min(2) as u8 } else { 1 },
                 })
             })
             .collect()
@@ -188,8 +225,11 @@ pub mod element {
     pub const SLASH: u8 = 3;
     pub const COIN: u8 = 4;
     pub const ICE: u8 = 5;
+    pub const NAP: u8 = 6;
+    pub const SLEEP: u8 = 7;
     pub const GROUND: u8 = 9;
     pub const CAPE: u8 = 10;
+    pub const DISABLE: u8 = 12;
     pub const DARK: u8 = 13;
 }
 
@@ -244,14 +284,35 @@ pub fn effect(
         SLASH => (vec![at(model(8)).random_z()], 1.0),
         // Mario's coins: a generator of his own file's bank
         COIN => (vec![at(ptcl(0x3f2))], 1.0),
-        ICE => (vec![at(ptcl(0x50)), at(ptcl(0x54)).facing(Facing::Reversed)], 1.0),
+        ICE => (
+            vec![at(ptcl(0x50)), at(ptcl(0x54)).facing(Facing::HalfRight)],
+            1.0,
+        ),
         DARK => (vec![at(ptcl(0x196))], 1.0),
         _ => (Vec::new(), 1.0),
     }
 }
 
+/// Less than this much stronger than another attack, an attack is stopped by it (`ftCommonData`
+/// +0x3CC, in percent).
+const CLANK_RANGE: i32 = 9;
+
+/// Which of two attacks that meet are stopped, by what they deal: each that is makes a spark
+/// (`ftColl_80077970`).
+pub fn clank(damage: [f32; 2]) -> [bool; 2] {
+    let [a, b] = damage.map(|d| d as i32);
+    [a - CLANK_RANGE < b, b - CLANK_RANGE < a]
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn the_weaker_attack_is_stopped() {
+        assert_eq!(clank([3.0, 12.0]), [true, false]);
+        assert_eq!(clank([10.0, 12.0]), [true, true]);
+        assert_eq!(clank([12.0, 3.0]), [false, true]);
+    }
+
     use super::*;
     use crate::script::Hitbox;
 
@@ -270,7 +331,17 @@ mod tests {
             element,
             severity: 1,
             ignore_scale: false,
+            clanks: true,
         }
+    }
+
+    #[test]
+    fn a_hitbox_deals_about_its_damage() {
+        // Zelda's lightning kick: 20 on the foot, 8 beside it
+        assert!(could_deal(20.0, 20.0, 66) && !could_deal(8.0, 20.0, 66));
+        assert!(could_deal(8.0, 5.0, 66) && !could_deal(20.0, 8.0, 66));
+        // a charged forward smash
+        assert!(could_deal(20.0, 28.0, 60) && !could_deal(20.0, 28.0, 66));
     }
 
     #[test]
@@ -279,18 +350,44 @@ mod tests {
             events: vec![
                 (2.0, Event::Hitbox(hitbox(0, 2))),
                 (2.0, Event::Hitbox(hitbox(1, 0))),
+                (3.0, Event::HitboxDamage { id: 0, damage: 17 }),
+                (3.0, Event::HitboxSize { id: 0, size: 9.0 }),
                 (4.0, Event::HitboxOff { id: 0 }),
                 (6.0, Event::HitboxesOff),
             ],
-            repeat: None,
+            ..Script::default()
         };
         assert_eq!(active(&s, 1.0), [None; 4]);
         let on = active(&s, 3.0);
-        assert_eq!(on[0].map(|h| h.element), Some(2));
+        assert_eq!(on[0].map(|h| (h.element, h.damage, h.size)), Some((2, 17, 9.0)));
         assert!(on[1].is_some());
         let on = active(&s, 5.0);
         assert!(on[0].is_none() && on[1].is_some());
         assert_eq!(active(&s, 6.0), [None; 4]);
+    }
+
+    #[test]
+    fn a_hitbox_without_damage_taps_once() {
+        let tap = Hitbox {
+            damage: 0,
+            ..hitbox(0, 0)
+        };
+        let s = Script {
+            events: vec![
+                (2.0, Event::Hitbox(tap)),
+                (2.0, Event::Hitbox(hitbox(1, 0))),
+                (4.0, Event::HitboxesOff),
+                (5.0, Event::Hitbox(tap)),
+                (6.0, Event::HitboxesOff),
+            ],
+            ..Script::default()
+        };
+        let on = |from, to| taps(&s, from, to).collect::<Vec<_>>();
+        assert_eq!(on(None, 2.0), [tap]);
+        assert_eq!(on(Some(1.5), 2.5), [tap]);
+        assert_eq!(on(Some(2.5), 3.5), []);
+        // on and off again in one frame
+        assert_eq!(on(Some(4.5), 6.0), []);
     }
 
     #[test]

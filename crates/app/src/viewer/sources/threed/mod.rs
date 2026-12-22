@@ -8,27 +8,38 @@
 //! Each character is posed from its position, facing, action state and state age; see
 //! `svr_render3d::actions` for how action states find their animations.
 
+mod chains;
 mod cleanup;
 mod colors;
+mod copying;
 mod effects;
 mod fighters;
 mod follow;
+mod hang;
+mod hud;
+mod item_effects;
 mod items;
+mod puppets;
+mod screen;
+mod shade;
+mod wear;
 
 use super::twod::frames::GameFrames;
 use crossbeam_channel::{Receiver, TryRecvError};
 use eframe::egui::{self, Align2, Color32, FontId, Painter, Rect, Sense, Ui};
 use eframe::egui_glow;
-use glam::Vec3;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use svr_core::Frame;
 use svr_render3d::camera::{Bounds, Camera};
-use svr_render3d::gamecam::{QuakeModel, StageCamera, projection_for, screen_ko_quake_delay};
+use svr_render3d::gamecam::{GameCamera, QuakeModel, StageCamera, projection_for, screen_ko_quake_delay};
+use svr_render3d::ground::Ground;
 use svr_render3d::iso::GameFiles;
+use svr_render3d::model::Pass;
 use svr_render3d::stage::{StageFile, stage_file};
-use svr_render3d::stage_scene::{FIRST_FRAME, StageEvents, StagePose, StageScene, later_phase_parts};
-use svr_render3d_gl::{Frame as GlFrame, StageRenderer};
+use svr_render3d::stage_play::{changes_for, fliers_for};
+use svr_render3d::stage_scene::{MIRROR_LAYER, StageEvents, StagePose, StageScene};
+use svr_render3d_gl::{Frame as GlFrame, StageRenderer, Style};
 
 /// What the background thread loads: the stage's meshes and every character's assets.
 pub struct Scene {
@@ -40,13 +51,50 @@ pub struct Scene {
     /// KO's hit the second shake comes.
     camera: StageCamera,
     quakes: QuakeModel,
+    /// When the stage itself shakes the camera, in frames after the match's start.
+    shakes: Vec<std::ops::Range<i32>>,
     screen_ko_delay: Option<usize>,
     /// Every character model (see [`fighters`]).
     fighters: Vec<fighters::Fighter>,
+    /// What blows through their hair and capes.
+    winds: hang::Winds,
     /// The models of the replay's items and projectiles (see `items`).
     items: svr_render3d::item::ItemLibrary,
     /// The effect models (see `effects`).
     effects: effects::EffectLibrary,
+    /// What Pokémon Stadium's big screen shows.
+    screen: Option<screen::Program>,
+    /// The game's HUD (`None`: the disc has none we can show).
+    hud: Option<hud::Program>,
+}
+
+impl Scene {
+    fn camera(&self) -> follow::CameraSetup<'_> {
+        follow::CameraSetup {
+            stage: &self.camera,
+            quakes: &self.quakes,
+            shakes: &self.shakes,
+            screen_ko_delay: self.screen_ko_delay,
+            fighters: &self.fighters,
+            items: &self.items,
+        }
+    }
+
+    /// Get the game's HUD for the match.
+    fn plan_hud(&mut self, iso: &Path, game: &GameFrames) {
+        let files = GameFiles::open_iso(iso).ok();
+        self.hud =
+            files.and_then(|mut f| hud::Program::load(&mut f, game, &self.stage.file, self.camera.limits));
+    }
+
+    /// Plan the big screen of a match on Pokémon Stadium.
+    fn plan_screen(&mut self, iso: &Path, game: &GameFrames) {
+        let dol = GameFiles::open_iso(iso).and_then(|mut f| f.read_dol());
+        self.screen = dol.ok().and_then(|dol| {
+            let stage = &self.stage.file.archive;
+            screen::Program::new(stage, &dol, game, &self.camera(), &self.bounds)
+        });
+    }
 }
 
 use fighters::Cast;
@@ -66,28 +114,32 @@ pub fn load(iso: &Path, stage: u16, cast: &Cast) -> Result<Scene, String> {
     let stage = if stage == 3 {
         stadium_scene(&mut files, file)?
     } else {
-        StageScene::new(file)
-            .map_err(|e| e.to_string())?
-            .without_parts(later_phase_parts(name))
+        StageScene::new(file).map_err(|e| e.to_string())?
     };
-    let stage_start = stage.pose(FIRST_FRAME, &StageEvents::default());
+    let stage_start = stage.start();
     let all: Vec<f32> = stage_start
         .meshes
         .iter()
         .flat_map(|m| m.pos.iter().copied())
         .collect();
     let bounds = Bounds::of_points(&all).ok_or("the stage has nothing to draw")?;
-    let fighters = fighters::load(&mut files, cast)?;
+    let fighters = fighters::load(&mut files, cast, &Arc::new(Ground::of(&stage.file)))?;
+    // (for matches of up to an hour)
+    let shakes = svr_render3d::stage_play::last_shakes(&stage.file, 60 * 60 * 60);
     Ok(Scene {
         stage,
         stage_start,
         bounds,
         camera,
         quakes,
+        shakes,
         screen_ko_delay,
         fighters,
         items: Default::default(),
         effects: Default::default(),
+        winds: Default::default(),
+        screen: None,
+        hud: None,
     })
 }
 
@@ -117,6 +169,9 @@ struct Gpu {
     items: items::ItemGpu,
     effects: effects::EffectGpu,
     particles: Option<svr_render3d_gl::ParticleRenderer>,
+    shade: shade::ShadeGpu,
+    screen: screen::ScreenGpu,
+    hud: hud::HudGpu,
     failed: Option<String>,
 }
 
@@ -139,11 +194,20 @@ pub struct ThreeDSource {
     effects_shown: Option<Frame>,
     /// The particles of the frame shown (drawn as sprites for the camera of each paint).
     particles: Vec<Vec<svr_render3d::particles::sim::Particle>>,
+    /// Where the ports' camera bones are on the frame shown.
+    bones: Vec<(u8, glam::Vec3)>,
+    /// The models shown on it and where they are.
+    casters: Vec<(usize, shade::Caster)>,
+    /// The colour a strong hit lays over the whole picture on the frame shown (RGBA, 0..1).
+    flash: Option<[f32; 4]>,
     /// The sword trails of the frame shown.
     trails: Vec<svr_render3d::particles::Sprite>,
     /// The side panel's "Items and projectiles" switch, and the frame and switch the items were
     /// last posed for.
     show_items: bool,
+    /// The side panel's "HUD" switch, and the pictures of the players' names.
+    show_hud: bool,
+    names: Vec<Option<egui::TextureHandle>>,
     items_shown: Option<(Frame, bool)>,
     /// The user's turn, tilt and zoom on top of the follow camera.
     yaw: f32,
@@ -166,11 +230,23 @@ impl Drop for ThreeDSource {
             let items = old.items.take_renderers();
             let effects = old.effects.take_renderers();
             cleanup::bury_particles(old.particles.take());
+            cleanup::bury_canvases(old.shade.take());
+            cleanup::bury_pictures(old.screen.take());
+            let (hud, canvas, lenses) = old.hud.take();
+            cleanup::bury_canvases(canvas.into_iter().collect());
+            cleanup::bury_pictures(lenses);
             let fighters = old
                 .fighters
                 .into_iter()
                 .flat_map(fighters::FighterGpu::into_renderers);
-            cleanup::bury(old.stage.into_iter().chain(fighters).chain(items).chain(effects));
+            cleanup::bury(
+                old.stage
+                    .into_iter()
+                    .chain(hud)
+                    .chain(fighters)
+                    .chain(items)
+                    .chain(effects),
+            );
         }
     }
 }
@@ -182,6 +258,10 @@ impl ThreeDSource {
         let cast = fighters::cast(game);
         let stage = game.stage;
         let kinds = items::kinds(game);
+        let frames = wear::Frames::of(game);
+        let stars = copying::stars(game);
+        let air = hang::Air::of(game);
+        let game = game.clone();
         let (tx, rx) = crossbeam_channel::bounded(1);
         let path = iso.clone();
         let spawned = std::thread::Builder::new()
@@ -189,8 +269,20 @@ impl ThreeDSource {
             .spawn(move || {
                 let scene = load(&path, stage, &cast).map(|mut s| {
                     s.items = items::load(&path, &kinds);
+                    wear::fit(&mut s.fighters, &s.items, &frames);
+                    copying::fit(&mut s.fighters, &frames.players, &stars);
+                    s.winds = hang::Winds::new(&s.fighters, &frames.players, air, &s.stage.file);
                     let codes: Vec<&str> = s.fighters.iter().map(|f| f.assets.code.as_str()).collect();
-                    s.effects = effects::load(&path, &codes);
+                    s.effects = effects::load(&path, &codes, &kinds, &s.items);
+                    s.effects.add_particles(&s.stage.file);
+                    let blows = s.effects.blows(&s.fighters, &s.items, &game);
+                    for (f, struck) in s.fighters.iter_mut().zip(blows) {
+                        f.cues.struck = struck;
+                    }
+                    if stage == 3 {
+                        s.plan_screen(&path, &game);
+                    }
+                    s.plan_hud(&path, &game);
                     s
                 });
                 let _ = tx.send(scene);
@@ -210,8 +302,13 @@ impl ThreeDSource {
             effect_pending: Arc::default(),
             effects_shown: None,
             particles: Vec::new(),
+            bones: Vec::new(),
+            casters: Vec::new(),
+            flash: None,
             trails: Vec::new(),
             show_items: true,
+            show_hud: true,
+            names: Vec::new(),
             items_shown: None,
             yaw: 0.0,
             pitch: 0.0,
@@ -227,6 +324,16 @@ impl ThreeDSource {
     /// Follow the side panel's "Items and projectiles" switch.
     pub fn set_show_items(&mut self, on: bool) {
         self.show_items = on;
+    }
+
+    /// Follow the side panel's "HUD" switch.
+    pub fn set_show_hud(&mut self, on: bool) {
+        self.show_hud = on;
+    }
+
+    /// Whether the view shows the game's own HUD when asked to.
+    pub fn has_hud(&self) -> bool {
+        matches!(&self.load, Load::Ready(s) if s.hud.is_some())
     }
 
     pub fn is_loading(&self) -> bool {
@@ -285,20 +392,54 @@ impl ThreeDSource {
 
         let i = usize::try_from(frame - game.first).unwrap_or(0);
         // the fighters' colour animations, for their looks and the effects they start
-        let colors = (self.shown != Some(frame) || self.effects_shown != Some(frame)).then(|| {
-            let table = scene.effects.colors.as_ref();
-            colors::run(table, &scene.fighters, game, frame, frame - effects::LOOKBACK)
-        });
+        let items_old = self.items_shown != Some((frame, self.show_items));
+        let colors =
+            (self.shown != Some(frame) || items_old || self.effects_shown != Some(frame)).then(|| {
+                let table = scene.effects.colors.as_ref();
+                colors::run(
+                    table,
+                    &scene.fighters,
+                    &scene.items,
+                    game,
+                    frame,
+                    frame - effects::LOOKBACK,
+                )
+            });
         let colors = colors.unwrap_or_default();
         if self.shown != Some(frame) {
             self.shown = Some(frame);
             let table = scene.effects.colors.as_ref();
-            let mut posed = fighters::pose(&scene.fighters, game, i, frame, &colors, table);
+            let cam = follow::camera_at(&scene.camera(), game, i);
+            let away = fighters::Away {
+                star: scene.effects.star,
+                screen: scene.effects.screen,
+                before_camera: svr_render3d::camera::look_at(
+                    cam.shown_eye(),
+                    cam.shown_interest(),
+                    glam::Vec3::Y,
+                )
+                .inverse(),
+            };
+            let mut posed = fighters::pose(
+                &scene.fighters,
+                game,
+                i,
+                frame,
+                &colors,
+                table,
+                &away,
+                &scene.winds,
+            );
             // the game's shield models come with the effects; our bubble only without them
             if scene.effects.draws_shields() {
                 posed.iter_mut().for_each(|l| l.shield = None);
             }
-            let stage = scene.stage.pose(frame, &stage_events(game, frame));
+            self.bones = std::iter::zip(&scene.fighters, &posed)
+                .filter_map(|(f, l)| Some((game.players.get(f.track)?.port, l.caster?.at)))
+                .collect();
+            let shown = posed.iter().enumerate();
+            self.casters = shown.filter_map(|(k, l)| Some((k, l.caster?))).collect();
+            let stage = scene.stage.pose(frame, &self.stage_events(&scene, game, frame));
             if let Ok(mut p) = self.pending.lock() {
                 *p = Posed {
                     fighters: Some(posed),
@@ -309,7 +450,7 @@ impl ThreeDSource {
         if self.items_shown != Some((frame, self.show_items)) {
             self.items_shown = Some((frame, self.show_items));
             let posed = if self.show_items {
-                items::pose(&scene.items, game, frame)
+                items::pose(&scene.items, &scene.fighters, game, frame, &colors)
             } else {
                 Vec::new()
             };
@@ -319,104 +460,314 @@ impl ThreeDSource {
         }
         if self.effects_shown != Some(frame) {
             self.effects_shown = Some(frame);
-            let shown = effects::pose(&scene.effects, &scene.fighters, game, frame, &colors);
+            let shown = effects::pose(
+                &scene.effects,
+                &scene.items,
+                &scene.fighters,
+                game,
+                frame,
+                &colors,
+            );
             self.particles = shown.particles;
+            let lib = &scene.effects;
+            let events = self.stage_events(&scene, game, frame);
+            self.particles.resize_with(lib.banks.len(), Vec::new);
+            for g in scene.stage.particles(frame, &events, &|id| lib.bank(id)) {
+                if let Some(k) = lib.banks.iter().position(|b| b.holds(g.id)) {
+                    self.particles[k].extend(g.particles);
+                }
+            }
+            self.flash = colors::background(scene.effects.background.as_ref(), &colors, frame);
             self.trails = shown.trails;
             if let Ok(mut p) = self.effect_pending.lock() {
                 *p = Some(shown.models);
             }
         }
         // the game's camera, its picture shown 4:3 as big as fits
-        let setup = follow::CameraSetup {
-            stage: &scene.camera,
-            quakes: &scene.quakes,
-            screen_ko_delay: scene.screen_ko_delay,
-            fighters: &scene.fighters,
+        let [before, game_cam] = follow::cameras_at(&scene.camera(), game, i);
+        let aim = |cam: &GameCamera| {
+            let (fov_y, aspect) = projection_for(cam.fov, rect.width() / rect.height().max(1.0));
+            let mut camera = Camera::looking(cam.shown_eye(), cam.shown_interest(), fov_y, &scene.bounds);
+            camera.yaw += self.yaw;
+            camera.pitch += self.pitch;
+            camera.zoom(self.zoom);
+            camera.fit_planes(&scene.bounds);
+            (camera, aspect)
         };
-        let game_cam = follow::camera_at(&setup, game, i);
-        let (fov_y, aspect) = projection_for(game_cam.fov, rect.width() / rect.height().max(1.0));
-        let mut camera = Camera::looking(
-            game_cam.shown_eye(),
-            game_cam.shown_interest(),
-            fov_y,
-            &scene.bounds,
-        );
-        camera.yaw += self.yaw;
-        camera.pitch += self.pitch;
-        camera.zoom(self.zoom);
-        camera.fit_planes(&scene.bounds);
+        let (camera, aspect) = aim(&game_cam);
         let view_proj = camera.view_projection(aspect);
-        let lib = &scene.effects;
-        let mut sprites = Vec::new();
-        for (k, particles) in self.particles.iter().enumerate() {
-            let (Some(bank), Some(&base)) = (lib.banks.get(k), lib.image_base.get(k)) else {
-                continue;
+        let mirrored = (game.stage == 2)
+            .then(|| shade::Mirrored::new(camera.eye(), camera.target, camera.projection(aspect)));
+        let big_screen = scene.screen.as_ref().map(|s| {
+            let seen = (view_proj, rect.width() / rect.height().max(1.0));
+            s.view(&scene.stage.file.archive, game, frame, seen, &self.bones)
+        });
+        let aspect_shown = rect.width() / rect.height().max(1.0);
+        let program = scene.hud.as_ref().filter(|_| self.show_hud);
+        let hud = program.map(|h| {
+            let (last, aspect) = aim(&before);
+            let seen = hud::Seen {
+                now: view_proj,
+                last: last.view_projection(aspect),
+                aspect: aspect_shown,
             };
-            let mut s = svr_render3d::particles::sprites(particles, bank, camera.view(), view_proj);
-            for sp in &mut s {
-                sp.image = sp.image.map(|i| i + base);
-            }
-            sprites.extend(s);
-        }
+            let view = h.view(&scene.fighters, game, frame, seen, &self.casters);
+            (
+                view,
+                ThreeDSource::hud_sparks(&scene, h, game, frame, screen::fit(aspect_shown)),
+            )
+        });
+        let lib = &scene.effects;
+        let sprites = sprites(lib, &self.particles, camera.view(), view_proj);
+        // cut-out ones are drawn before the others
+        let (cut, clear): (Vec<_>, Vec<_>) = sprites.into_iter().partition(|s| s.edge);
+        let lit = scene.stage.lighting(frame);
         let trails = self.trails.clone();
 
         let (gpu, pending) = (self.gpu.clone(), self.pending.clone());
         let item_pending = self.item_pending.clone();
         let effect_pending = self.effect_pending.clone();
-        let cb = egui_glow::CallbackFn::new(move |_info, painter| {
+        let shown = scene.clone();
+        let cb = egui_glow::CallbackFn::new(move |info, painter| {
             let gl = painter.gl();
             cleanup::free(gl);
             let Ok(mut g) = gpu.lock() else { return };
             if g.stage.is_none() && g.failed.is_none() {
                 upload(gl, &mut g, &scene);
             }
-            let mut f = GlFrame {
+            let f = GlFrame {
                 view_proj,
-                light: Vec3::new(0.3, 0.7, 0.6),
-                clear: Some([0.08, 0.09, 0.12, 1.0]),
-                clear_depth: true,
+                view: camera.view(),
+                height: info.viewport_in_pixels().height_px as f32,
             };
-            let mut new = pending
+            let new = pending
                 .lock()
                 .map(|mut p| std::mem::take(&mut *p))
                 .unwrap_or_default();
-            if let Some(s) = &mut g.stage {
-                if let Some(p) = new.stage.take() {
-                    s.update_vertices(gl, &p.meshes);
-                    let mats: Vec<_> = p.meshes.iter().map(|m| m.material).collect();
-                    s.update_materials(&mats);
-                    s.set_visible(&p.visible);
-                }
-                s.paint(gl, &f);
-                f.clear = None;
-                f.clear_depth = false;
-            }
-            // particles before the fighters: they don't test depth (except some), and in the game
-            // a fighter covers the spark of a hit on it
-            if let Some(p) = &g.particles {
-                p.paint(gl, &f, &sprites);
+            let g = &mut *g;
+            if let (Some(s), Some(p)) = (&mut g.stage, new.stage) {
+                s.update_vertices(gl, &p.meshes);
+                let mats: Vec<_> = p.meshes.iter().map(|m| m.material).collect();
+                s.update_materials(&mats);
+                s.set_visible(&p.visible);
             }
             if let Some(fg) = &mut g.fighters {
-                fg.paint(gl, &mut f, new.fighters);
+                fg.update(gl, new.fighters);
             }
             let new = item_pending.lock().ok().and_then(|mut p| p.take());
-            let g = &mut *g;
-            g.items.paint(gl, &scene.items, new, &f);
-            if let Some(fg) = &g.fighters {
-                fg.paint_shields(gl, &mut f);
-            }
+            g.items.update(gl, &scene.items, new);
             let new = effect_pending.lock().ok().and_then(|mut p| p.take());
-            g.effects.paint(gl, &scene.effects, new, &f);
-            // sword trails after the fighters: depth-tested, so a swing in front of the body shows
-            if let Some(p) = &g.particles {
-                p.paint(gl, &f, &trails);
+            g.effects.update(gl, &scene.effects, new);
+
+            // the game's order (`fn_800301D0`): the stage's layers 2 and 1, then 0 mixed with
+            // the fighters and items pass by pass, then the effects, without fog
+            let plain = Style::lit(&lit.actors);
+            let shadows = match (&g.fighters, lit.shadow) {
+                (Some(fg), Some((to, shade))) => g.shade.draw_shadows(gl, fg, to, shade, &plain),
+                _ => Vec::new(),
+            };
+            if let Some(view) = &mirrored {
+                g.shade.draw_mirror(gl, view, |f| {
+                    // the simple stage, the fighters and items, then the effects without fog
+                    let style = Style {
+                        fog: lit.fog,
+                        group: Some(MIRROR_LAYER),
+                        ..Style::lit(&lit.stage)
+                    };
+                    for pass in [Pass::Opaque, Pass::Edge] {
+                        if let Some(s) = &g.stage {
+                            s.paint(gl, f, pass, &style);
+                        }
+                    }
+                    let style = Style {
+                        fog: lit.fog,
+                        ..plain
+                    };
+                    for pass in Pass::ALL {
+                        if let Some(fg) = &g.fighters {
+                            fg.paint(gl, f, pass, &style);
+                        }
+                        g.items.paint(gl, f, pass, &style);
+                    }
+                    for pass in Pass::ALL {
+                        g.effects.paint(gl, f, pass, &plain);
+                    }
+                    if let Some(p) = &g.particles {
+                        p.paint(gl, f, &cut);
+                        p.paint(gl, f, &clear);
+                    }
+                });
+            }
+            let shadows = g.shade.shadows(&shadows);
+            let mirror = mirrored.as_ref().and_then(|v| g.shade.mirror(v));
+            let draw = |screen: Option<svr_render3d_gl::Screen>| {
+                svr_render3d_gl::clear(gl, lit.background);
+                let stage = |layer: u8, passes: &[Pass]| {
+                    let style = Style {
+                        fog: lit.fog,
+                        group: Some(layer),
+                        shadows: &shadows,
+                        mirror,
+                        screen,
+                        ..Style::lit(&lit.stage)
+                    };
+                    for &pass in passes {
+                        if let Some(s) = &g.stage {
+                            s.paint(gl, &f, pass, &style);
+                        }
+                    }
+                };
+                let actors = Style {
+                    fog: lit.fog,
+                    ..Style::lit(&lit.actors)
+                };
+                let actors = |pass| {
+                    if let Some(fg) = &g.fighters {
+                        fg.paint(gl, &f, pass, &actors);
+                    }
+                    g.items.paint(gl, &f, pass, &actors);
+                };
+                let sprites = |list: &[svr_render3d::particles::Sprite]| {
+                    if let Some(p) = &g.particles {
+                        p.paint(gl, &f, list);
+                    }
+                };
+                stage(2, &Pass::ALL);
+                stage(1, &Pass::ALL);
+                stage(0, &[Pass::Opaque, Pass::Edge]);
+                actors(Pass::Opaque);
+                actors(Pass::Edge);
+                stage(0, &[Pass::Clear]);
+                actors(Pass::Clear);
+                sprites(&trails);
+                let style = Style::lit(&lit.actors);
+                g.effects.paint(gl, &f, Pass::Opaque, &style);
+                g.effects.paint(gl, &f, Pass::Edge, &style);
+                sprites(&cut);
+                g.effects.paint(gl, &f, Pass::Clear, &style);
+                sprites(&clear);
+            };
+            match &big_screen {
+                None => draw(None),
+                Some(view) => {
+                    let v = info.viewport_in_pixels();
+                    let viewport = [v.left_px, v.from_bottom_px, v.width_px, v.height_px];
+                    g.screen.prepare(gl, view, viewport, draw);
+                    draw(g.screen.screen(view));
+                    g.screen.keep(gl, view, viewport);
+                }
+            }
+            if let (Some(program), Some((view, sparks))) = (&scene.hud, &hud) {
+                let particles = &g.particles;
+                let lit = Style::lit(&lit.actors);
+                g.hud
+                    .draw(gl, program, view, (g.fighters.as_ref(), &lit), f.height, |f| {
+                        if let Some(p) = particles {
+                            p.paint(gl, f, sparks);
+                        }
+                    });
             }
         });
         ui.painter().add(egui::PaintCallback {
             rect,
             callback: Arc::new(cb),
         });
+        if let Some(c) = self.flash {
+            let [r, g, b, a] = c.map(|v| (v * 255.0).round() as u8);
+            let color = egui::Color32::from_rgba_unmultiplied(r, g, b, a);
+            ui.painter().rect_filled(rect, 0.0, color);
+        }
+        if let Some(h) = shown.hud.as_ref().filter(|_| self.show_hud) {
+            h.write_names(&painter, rect, &mut self.names);
+        }
     }
+
+    /// What bursts out of the stock icons lost lately.
+    fn hud_sparks(
+        scene: &Scene,
+        hud: &hud::Program,
+        game: &GameFrames,
+        frame: Frame,
+        fit: [f32; 2],
+    ) -> Vec<svr_render3d::particles::Sprite> {
+        use svr_render3d::hud::{LOST_SPARKS, view};
+        let lib = &scene.effects;
+        let mut particles = Vec::new();
+        for (at, age) in hud.sparks(game, frame) {
+            let run = effects::Run::of(LOST_SPARKS, svr_render3d::particles::Put::At(at));
+            let seed = u64::from((frame - age).unsigned_abs());
+            effects::particles(lib, &run, seed, age, &mut particles);
+        }
+        let (view, view_proj) = view(fit);
+        sprites(lib, &particles, view, view_proj)
+    }
+}
+
+impl ThreeDSource {
+    /// What the replay recorded about the stage at `frame`: Fountain of Dreams' platform heights
+    /// (their heights at the start of a match until the first event), Dream Land's winds (replays
+    /// from before Slippi 3.18 record neither) and Pokémon Stadium's transformations.
+    /// Battlefield's changes of background and what flies past in Dream Land aren't recorded (see
+    /// [`changes_for`], [`fliers_for`]).
+    fn stage_events(&self, scene: &Scene, game: &GameFrames, frame: Frame) -> StageEvents {
+        use super::twod::stages::{FOD_START_LEFT, FOD_START_RIGHT};
+        let e = &game.stage_events;
+        match game.stage {
+            2 => StageEvents {
+                platforms: vec![
+                    (0, e.fod_height(0, frame).unwrap_or(FOD_START_RIGHT)),
+                    (1, e.fod_height(1, frame).unwrap_or(FOD_START_LEFT)),
+                ],
+                ..StageEvents::default()
+            },
+            28 => StageEvents {
+                whispy: e
+                    .whispy
+                    .iter()
+                    .filter(|w| w.direction != 0)
+                    .map(|w| (w.direction, w.frame))
+                    .collect(),
+                fliers: fliers_for(&scene.stage.file, game.last.unsigned_abs(), game.last),
+                ..StageEvents::default()
+            },
+            31 => StageEvents {
+                backgrounds: changes_for(&scene.stage.file, game.last.unsigned_abs(), game.last),
+                ..StageEvents::default()
+            },
+            3 => {
+                let events = screen::events(game);
+                StageEvents {
+                    stadium: (!events.is_empty()).then(|| svr_render3d::stadium::fields_at(&events, frame)),
+                    screen: scene.screen.as_ref().map(|s| s.at(frame)).unwrap_or_default(),
+                    stadium_moves: svr_render3d::stadium::moves(&events, game.last),
+                    ..StageEvents::default()
+                }
+            }
+            _ => StageEvents::default(),
+        }
+    }
+}
+
+/// The particles of each bank of `lib` as `view_proj` sees them, in the order they are drawn.
+fn sprites(
+    lib: &effects::EffectLibrary,
+    particles: &[Vec<svr_render3d::particles::sim::Particle>],
+    view: glam::Mat4,
+    view_proj: glam::Mat4,
+) -> Vec<svr_render3d::particles::Sprite> {
+    let mut sprites = Vec::new();
+    for (k, particles) in particles.iter().enumerate() {
+        let (Some(bank), Some(&base)) = (lib.banks.get(k), lib.image_base.get(k)) else {
+            continue;
+        };
+        let mut s = svr_render3d::particles::sprites(particles, bank, view, view_proj);
+        for sp in &mut s {
+            sp.image = sp.image.map(|i| i + base);
+        }
+        sprites.extend(s);
+    }
+    sprites.sort_by_key(|s| s.order);
+    sprites
 }
 
 /// Make the GL objects for `scene` (on the GL thread).
@@ -425,10 +776,7 @@ fn upload(gl: &eframe::glow::Context, g: &mut Gpu, scene: &Scene) {
         let start = &scene.stage_start;
         let mut stage = StageRenderer::new(gl, &start.meshes, &scene.stage.textures.images)?;
         stage.set_visible(&start.visible);
-        stage.set_groups(&start.group);
-        for (k, l) in scene.stage.lighting.iter().enumerate() {
-            stage.set_lighting(k, l.clone());
-        }
+        stage.set_groups(&start.layer);
         g.stage = Some(stage);
         g.fighters = Some(fighters::FighterGpu::new(gl, &scene.fighters)?);
         {
@@ -442,43 +790,6 @@ fn upload(gl: &eframe::glow::Context, g: &mut Gpu, scene: &Scene) {
     })();
     if let Err(e) = made {
         g.failed = Some(e);
-    }
-}
-
-/// What the replay recorded about the stage at `frame`: Fountain of Dreams' platform heights
-/// (their heights at the start of a match until the first event) and Dream Land's latest Whispy
-/// blow (the stage scene plays it out whole; replays from before Slippi 3.18 record neither).
-fn stage_events(game: &GameFrames, frame: Frame) -> StageEvents {
-    use super::twod::stages::{FOD_START_LEFT, FOD_START_RIGHT};
-    let e = &game.stage_events;
-    match game.stage {
-        2 => StageEvents {
-            platforms: vec![
-                (0, e.fod_height(0, frame).unwrap_or(FOD_START_RIGHT)),
-                (1, e.fod_height(1, frame).unwrap_or(FOD_START_LEFT)),
-            ],
-            ..StageEvents::default()
-        },
-        28 if !e.whispy.is_empty() => StageEvents {
-            whispy: Some(
-                e.whispy
-                    .iter()
-                    .take_while(|w| w.frame <= frame)
-                    .filter(|w| w.direction != 0)
-                    .last()
-                    .map_or((0, 0), |w| (w.direction, w.frame)),
-            ),
-            ..StageEvents::default()
-        },
-        3 if !e.stadium.is_empty() => {
-            let events: Vec<_> = e.stadium.iter().map(|s| (s.frame, s.event, s.kind)).collect();
-            StageEvents {
-                stadium: Some(svr_render3d::stadium::fields_at(&events, frame)),
-                screen: svr_render3d::stadium::screen_at(&events, frame),
-                ..StageEvents::default()
-            }
-        }
-        _ => StageEvents::default(),
     }
 }
 
@@ -553,12 +864,12 @@ mod tests {
         let cast: Cast = fighters::cast(&l.game);
         let mut s = load(Path::new(&iso), l.game.stage, &cast).unwrap();
         let codes: Vec<&str> = s.fighters.iter().map(|f| f.assets.code.as_str()).collect();
-        s.effects = effects::load(Path::new(&iso), &codes);
+        s.effects = effects::load(Path::new(&iso), &codes, &[], &s.items);
         let table = s.effects.colors.as_ref();
         assert!(table.is_some());
         let at = |frame: Frame, track: usize| {
             let k = s.fighters.iter().position(|f| f.track == track).unwrap();
-            colors::run(table, &s.fighters, &l.game, frame, frame)[k].look
+            colors::run(table, &s.fighters, &s.items, &l.game, frame, frame)[k].look
         };
         // Falcon Punch (hit on 4044, strongest level): yellow, orange, none, yellow
         let yellow = |frame| at(frame, 0).color.map(|c| c[1] > 0.6);

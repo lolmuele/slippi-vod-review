@@ -1,12 +1,10 @@
 //! What a fighter's recorded state looks like on top of its animation (plan step 6.6, fighter
-//! extras): the shield bubble, flashes and blinking, hitlag shake and the respawn platform.
+//! extras): the shield bubble and hitlag.
 //!
 //! Only state the replay records is used (Slippi's post-frame update: action state, shield
 //! health, the state bit flags, hurtbox collision state and hitlag frames; see the public
-//! Slippi replay spec). The shield shrinks by our own formula and the shake is a fixed
-//! back-and-forth. The match entry's white was fitted to the game by observation (playback
-//! Dolphin frame dumps, plan step 6.7); every other flash and glow is one of the game's colour
-//! animations (`crate::colanim`).
+//! Slippi replay spec). The shield shrinks by our own formula.
+//! Every flash and glow is one of the game's colour animations (`crate::colanim`).
 
 /// A fighter's recorded state on one frame, as far as these visuals need it.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -23,28 +21,12 @@ pub struct Status {
     pub hurtbox: u8,
     /// Hitlag frames left (Slippi ≥ 3.8; 0 before).
     pub hitlag: f32,
-    /// Frames the fighter has been in `state` before this one (0 on its first frame); see
-    /// [`look_back`].
-    pub in_state: u32,
 }
 
-/// `EntryStart` and `EntryEnd`: the fighter appears in its column of light at the match start
+/// `EntryStart` and `EntryEnd`: the fighter grows in its column of light at the match start
 /// (`Entry`, before them, is hidden).
 pub const ENTRY_START: u16 = 323;
 pub const ENTRY_END: u16 = 324;
-/// How long `EntryEnd` lasts, and how white the fighter is at its start and end (the eyes show
-/// through more and more; the colours come back at once when it ends).
-const ENTRY_END_FRAMES: f32 = 30.0;
-const ENTRY_END_WHITE: (f32, f32) = (0.85, 0.6);
-/// How many frames a fighter has been in its current state (at most 64). `state_at(n)` is its
-/// state `n` frames before this one (`None` before the game or while absent).
-pub fn look_back(state_at: impl Fn(u32) -> Option<u16>) -> u32 {
-    let Some(now) = state_at(0) else {
-        return 0;
-    };
-    (1..=64).find(|&n| state_at(n) != Some(now)).map_or(64, |n| n - 1)
-}
-
 /// The guard states (`GuardOn`, `Guard`, `GuardOff`, `GuardSetOff`, `GuardReflect`), for replays
 /// without state flags.
 pub const GUARD_STATES: std::ops::RangeInclusive<u16> = 178..=182;
@@ -91,37 +73,6 @@ impl Status {
     /// Whether it is in hitlag at all (attacker or defender).
     pub fn in_hitlag(&self) -> bool {
         self.flag(IN_HITLAG).unwrap_or(false) || self.hitlag > 0.0
-    }
-
-    /// On the respawn platform.
-    pub fn on_platform(&self) -> bool {
-        REBIRTH_STATES.contains(&self.state)
-    }
-
-    /// A flat tint over the fighter: `[r, g, b, amount]` (amount 0 = none). White in
-    /// `EntryStart`, a little less over `EntryEnd`. The rest (hits, invincibility, moves) are
-    /// the game's colour animations (`crate::colanim`).
-    pub fn tint(&self) -> [f32; 4] {
-        let white = |amount: f32| [1.0, 1.0, 1.0, amount.clamp(0.0, 1.0)];
-        match self.state {
-            ENTRY_START => white(1.0),
-            ENTRY_END => {
-                let (from, to) = ENTRY_END_WHITE;
-                let k = (self.in_state as f32 / (ENTRY_END_FRAMES - 1.0)).min(1.0);
-                white(from + (to - from) * k)
-            }
-            _ => [0.0; 4],
-        }
-    }
-
-    /// How far to shake the fighter sideways (world units): back and forth every frame while
-    /// frozen by a hit.
-    pub fn shake(&self) -> f32 {
-        if self.hit_frozen() {
-            if self.frame.rem_euclid(2) == 0 { 0.8 } else { -0.8 }
-        } else {
-            0.0
-        }
     }
 }
 
@@ -181,67 +132,24 @@ mod tests {
     }
 
     #[test]
-    fn tints_and_shake() {
+    fn tints_and_hitlag() {
         let mut s = Status::default();
-        assert_eq!(s.tint(), [0.0; 4]);
-        assert_eq!(s.shake(), 0.0);
         // invulnerable or intangible: the colour animations show it, not this
         for hurtbox in [1, 2] {
             s.hurtbox = hurtbox;
-            assert_eq!(s.tint(), [0.0; 4]);
         }
         s.hurtbox = 0;
         // being hit: shaking, no flash
         s.flags = flags(1, 0x30);
-        assert_eq!(s.tint(), [0.0; 4]);
         assert!(s.hit_frozen() && s.in_hitlag());
-        assert_eq!(s.shake(), 0.8);
         s.frame = 1;
-        assert_eq!(s.shake(), -0.8);
         // the attacker is in hitlag but isn't frozen by a hit
         s.flags = flags(1, 0x20);
         assert!(s.in_hitlag() && !s.hit_frozen());
-        assert_eq!(s.shake(), 0.0);
     }
 
     #[test]
-    fn entry_is_white_then_fades() {
-        let mut s = Status {
-            state: ENTRY_START,
-            ..Status::default()
-        };
-        assert_eq!(s.tint(), [1.0; 4]);
-        s.state = ENTRY_END;
-        let fade: Vec<f32> = [0, 29, 40]
-            .iter()
-            .map(|&n| {
-                s.in_state = n;
-                s.tint()[3]
-            })
-            .collect();
-        assert_eq!(fade, [0.85, 0.6, 0.6]);
-    }
-
-    #[test]
-    fn looking_back() {
-        // frames: platform (13) up to 5 frames ago, then falling (29)
-        let states = |n: u32| Some(if n >= 5 { 13 } else { 29 });
-        assert_eq!(look_back(states), 4);
-        // the game starts 3 frames ago
-        let start = |n: u32| (n < 3).then_some(29);
-        assert_eq!(look_back(start), 2);
-        assert_eq!(look_back(|_| Some(13)), 64);
-        assert_eq!(look_back(|_| None), 0);
-    }
-
-    #[test]
-    fn respawn_platform_states() {
-        let s = |state| Status {
-            state,
-            ..Status::default()
-        };
-        assert!(s(12).on_platform() && s(13).on_platform());
-        assert!(!s(14).on_platform() && !s(11).on_platform());
+    fn ports_past_the_fourth_are_grey() {
         assert_eq!(port_rgb(9), port_rgb(200));
     }
 }

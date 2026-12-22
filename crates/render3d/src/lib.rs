@@ -11,34 +11,55 @@
 pub mod accessory;
 pub mod actions;
 pub mod anim;
+pub mod big_screen;
+pub mod billboard;
 pub mod camera;
+pub mod chain;
+pub mod charged;
 pub mod colanim;
+pub mod copies;
 pub mod costume;
 pub mod iso;
 pub mod material;
 pub mod motion;
 
+pub mod facing;
 pub mod fighter;
 pub mod gamecam;
 pub mod gx;
 pub mod hsd;
+pub mod hud;
 pub mod model;
 pub mod pose;
+pub mod shake;
 pub mod shapes;
 pub mod shield;
+pub mod sis;
 pub mod stadium;
 pub mod stage;
+pub mod stage_play;
 pub mod stage_scene;
+pub mod stand;
 pub mod status;
 
 pub mod animjoint;
 pub mod effects;
+pub mod ground;
+pub mod gusts;
+pub mod held;
 pub mod item;
+pub mod look;
 pub mod particles;
+pub mod props;
+pub mod puppet;
+pub mod rollout;
 pub mod script;
 pub mod still;
+pub mod sway;
 pub mod thrown;
 pub mod trail;
+pub mod trig;
+pub mod wardrobe;
 
 use std::fmt;
 

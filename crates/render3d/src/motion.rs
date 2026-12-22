@@ -63,19 +63,19 @@ pub struct MotionTables {
 
 /// One loadable section of a DOL: file offset, load address, size.
 #[derive(Clone, Copy, Debug)]
-struct Section {
+pub(crate) struct Section {
     off: u32,
     addr: u32,
     size: u32,
 }
 
-fn be32(b: &[u8], at: usize) -> Option<u32> {
+pub(crate) fn be32(b: &[u8], at: usize) -> Option<u32> {
     let s = b.get(at..at.checked_add(4)?)?;
     Some(u32::from_be_bytes([s[0], s[1], s[2], s[3]]))
 }
 
 /// The DOL's sections (7 text, 11 data): offsets at 0x00, addresses at 0x48, sizes at 0x90.
-fn sections(dol: &[u8]) -> Result<Vec<Section>, HsdError> {
+pub(crate) fn sections(dol: &[u8]) -> Result<Vec<Section>, HsdError> {
     if dol.len() < 0x100 {
         return Err(HsdError::Malformed("no executable to read".into()));
     }
@@ -94,7 +94,7 @@ fn sections(dol: &[u8]) -> Result<Vec<Section>, HsdError> {
 }
 
 /// `n` bytes at load address `va`, `None` when no section holds them all.
-fn read<'a>(dol: &'a [u8], secs: &[Section], va: u32, n: u32) -> Option<&'a [u8]> {
+pub(crate) fn read<'a>(dol: &'a [u8], secs: &[Section], va: u32, n: u32) -> Option<&'a [u8]> {
     secs.iter().find_map(|s| {
         let end = va.checked_add(n)?;
         if s.addr <= va && end <= s.addr.checked_add(s.size)? {

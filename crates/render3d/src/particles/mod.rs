@@ -9,10 +9,12 @@
 
 pub mod bank;
 pub mod draw;
+pub mod place;
 pub mod sim;
 
 pub use bank::{GeneratorDesc, ParticleBank, TexGroup};
-pub use draw::{Sprite, sprites};
+pub use draw::{Order, Sprite, sprites};
+pub use place::{Put, Space};
 pub use sim::{Rng, System};
 
 /// A particle's kind bits (HSDLib's `ParticleKind`).
@@ -20,7 +22,8 @@ pub mod kind {
     pub const GRAVITY: u32 = 0x0000_0001;
     pub const FRICTION: u32 = 0x0000_0002;
     pub const TORNADO: u32 = 0x0000_0004;
-    pub const NO_SORT: u32 = 0x0000_0008;
+    /// Cut out by the alpha test: drawn before the others, and writes depth.
+    pub const TEX_EDGE: u32 = 0x0000_0008;
     pub const COM_TLUT: u32 = 0x0000_0010;
     pub const MIRROR_S: u32 = 0x0000_0020;
     pub const MIRROR_T: u32 = 0x0000_0040;

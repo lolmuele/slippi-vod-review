@@ -13,6 +13,7 @@
 //! Screen shakes ("quakes") play the stage's `quake_model_set` ([`QuakeModel`]). Left out: the
 //! pause and 1P-mode cameras, items with a camera box.
 
+use crate::script::Event;
 use crate::stage::Rect2;
 use glam::{Vec2, Vec3};
 
@@ -85,6 +86,31 @@ pub enum Quake {
     Medium,
     Large,
     Loop,
+}
+
+impl Quake {
+    /// The shake a script's command `e` asks for: three effects are no effects but these.
+    pub fn asked(e: &Event) -> Option<Quake> {
+        match e {
+            Event::Gfx { id: 0x513, .. } => Some(Quake::Small),
+            Event::Gfx { id: 0x514, .. } => Some(Quake::Medium),
+            Event::Gfx { id: 0x515, .. } => Some(Quake::Large),
+            _ => None,
+        }
+    }
+
+    /// The shake of an explosion grown to `share` of its full size: PK Flash's and Din's Fire's
+    /// (`din`), by how long they were held.
+    pub fn of_blast(share: f32, din: bool) -> Option<Quake> {
+        let (small, medium) = if din { (0.625, 0.8125) } else { (0.65, 0.85) };
+        if share > medium || din && share == medium {
+            Some(Quake::Medium)
+        } else if share > small || din && share == small {
+            Some(Quake::Small)
+        } else {
+            None
+        }
+    }
 }
 
 /// A stage's quake model (`quake_model_set`): per [`Quake`], the shake's offset on each frame
@@ -332,6 +358,54 @@ struct SubjectState {
     target: Extents,
 }
 
+/// An item the camera frames on a frame.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ItemSubject {
+    /// The same for one item on all its frames.
+    pub id: u32,
+    pub pos: Vec2,
+    /// Framed only near the middle of the camera's limits ([`crate::item::Framed::Inside`]).
+    pub inside: bool,
+}
+
+/// How long an item that left the middle stays out of the picture (frames; the game counts
+/// 600 down three times a frame).
+const ITEM_LOCKOUT: u32 = 200;
+/// The middle of the camera's limits where such an item is framed, as shares of their size.
+const ITEM_INSIDE: std::ops::RangeInclusive<f32> = 0.35..=0.65;
+
+/// An item's subject.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct ItemState {
+    id: u32,
+    state: SubjectState,
+    /// Frames until it may be framed again.
+    lockout: u32,
+}
+
+impl ItemState {
+    /// The item is at `it`'s place this frame (`Camera_8002928C`).
+    fn follow(&mut self, it: &ItemSubject, l: &Rect2) {
+        self.state.point = it.pos;
+        if !it.inside {
+            self.state.framed = true;
+            return;
+        }
+        self.lockout = self.lockout.saturating_sub(1);
+        if self.lockout > 0 {
+            self.state.framed = false;
+            return;
+        }
+        let x = (it.pos.x - l.left) / (l.right - l.left);
+        let y = (it.pos.y - l.bottom) / (l.top - l.bottom);
+        let inside = ITEM_INSIDE.contains(&x) && ITEM_INSIDE.contains(&y);
+        if self.state.framed && !inside {
+            self.lockout = ITEM_LOCKOUT;
+        }
+        self.state.framed = inside;
+    }
+}
+
 impl Default for SubjectState {
     /// A new subject: its box one unit each way (`Camera_80028F5C`).
     fn default() -> Self {
@@ -370,6 +444,7 @@ impl Framed {
 pub struct GameCamera {
     pub stage: StageCamera,
     subjects: Vec<SubjectState>,
+    items: Vec<ItemState>,
     /// Where the camera looks at and from, and where it is heading.
     pub interest: Vec3,
     pub eye: Vec3,
@@ -393,6 +468,7 @@ impl GameCamera {
         GameCamera {
             stage: stage.sane(),
             subjects: vec![SubjectState::default(); subjects],
+            items: Vec::new(),
             interest,
             eye,
             target_interest: interest,
@@ -411,6 +487,33 @@ impl GameCamera {
         self
     }
 
+    /// The items the camera frames on the next [`GameCamera::step`], `size` around each.
+    pub fn frame_items(&mut self, items: &[ItemSubject], size: &SubjectBox) {
+        self.items.retain(|s| items.iter().any(|i| i.id == s.id));
+        for it in items {
+            let at = self.items.iter().position(|s| s.id == it.id).unwrap_or_else(|| {
+                // (sides, not front and back: an item's subject faces nowhere)
+                let state = SubjectState {
+                    target: Extents::of(size, 1.0, 1.0),
+                    ..SubjectState::default()
+                };
+                self.items.push(ItemState {
+                    id: it.id,
+                    state,
+                    lockout: 0,
+                });
+                self.items.len() - 1
+            });
+            self.items[at].follow(it, &self.stage.limits);
+        }
+    }
+
+    /// The subjects in the picture: the fighters', the stage's and the items'.
+    fn shown(&self) -> impl Iterator<Item = &SubjectState> {
+        let items = self.items.iter().map(|i| &i.state);
+        self.subjects.iter().chain(items).filter(|s| s.framed)
+    }
+
     /// Where the eye is, shaken.
     pub fn shown_eye(&self) -> Vec3 {
         self.eye + self.shake.extend(0.0)
@@ -419,6 +522,13 @@ impl GameCamera {
     /// What the camera looks at, shaken.
     pub fn shown_interest(&self) -> Vec3 {
         self.interest + self.shake.extend(0.0)
+    }
+
+    /// A quake asked for in the game's animation phase: it plays from this very frame, so before
+    /// its [`GameCamera::step`]. (The game runs the quakes in the same phase, after the fighters
+    /// and items; one asked for later in a frame starts with the next.)
+    pub fn shake_now(&mut self, q: Quake) {
+        self.quakes.push((q, 0));
     }
 
     /// One frame: the playing quakes move on, each subject's fighter moves it (`subjects[i]` with
@@ -493,7 +603,8 @@ impl GameCamera {
                 }
             }
         }
-        for s in self.subjects.iter_mut().filter(|s| s.framed) {
+        let items = self.items.iter_mut().map(|i| &mut i.state);
+        for s in self.subjects.iter_mut().chain(items).filter(|s| s.framed) {
             let t = s.target;
             s.ext.ease(&t);
         }
@@ -569,7 +680,8 @@ impl GameCamera {
         self.interest = self.target_interest;
         self.eye = self.target_eye;
         self.fov = self.stage.fov;
-        for s in &mut self.subjects {
+        let items = self.items.iter_mut().map(|i| &mut i.state);
+        for s in self.subjects.iter_mut().chain(items) {
             s.ext = s.target;
         }
     }
@@ -578,7 +690,7 @@ impl GameCamera {
     fn framed(&self) -> Framed {
         let st = &self.stage;
         let l = &st.limits;
-        let n = self.subjects.iter().filter(|s| s.framed).count();
+        let n = self.shown().count();
         let (mut min, mut max) = (Vec2::splat(f32::MAX), Vec2::splat(-f32::MAX));
         if n == 0 {
             min = st.center - k::EMPTY_HALF;
@@ -587,7 +699,7 @@ impl GameCamera {
             let mult = k::CROWD.get(n).copied().unwrap_or(1.0) * st.track_ratio;
             let cx = |x: f32| x.clamp(l.left, l.right);
             let cy = |y: f32| y.clamp(l.bottom, l.top);
-            for s in self.subjects.iter().filter(|s| s.framed) {
+            for s in self.shown() {
                 let base = Vec2::new(cx(s.point.x), cy(s.point.y));
                 for x in [base.x + s.ext.left * mult, base.x + s.ext.right * mult] {
                     min.x = min.x.min(cx(x));
@@ -845,6 +957,66 @@ mod tests {
             pos: Vec2::new(x, y),
             facing,
         }
+    }
+
+    #[test]
+    fn scripts_and_blasts_shake() {
+        let gfx = |id| Event::Gfx {
+            bone: 0,
+            common_bone: false,
+            ends_with_action: false,
+            id,
+            offset: Vec3::ZERO,
+            range: Vec3::ZERO,
+        };
+        assert_eq!(Quake::asked(&gfx(0x514)), Some(Quake::Medium));
+        assert_eq!(Quake::asked(&gfx(0x512)), None);
+        assert_eq!(Quake::of_blast(0.65, false), None);
+        assert_eq!(Quake::of_blast(0.66, false), Some(Quake::Small));
+        assert_eq!(Quake::of_blast(0.8125, true), Some(Quake::Medium));
+        assert_eq!(Quake::of_blast(0.62, true), None);
+    }
+
+    #[test]
+    fn items_are_framed_and_let_go() {
+        let st = fd();
+        let size = SubjectBox {
+            y_offset: 0.0,
+            front: 15.0,
+            back: -15.0,
+            up: 20.0,
+            down: 0.0,
+        };
+        let item = |x: f32, inside| {
+            [ItemSubject {
+                id: 7,
+                pos: Vec2::new(x, 17.0),
+                inside,
+            }]
+        };
+        // a ball kept in the picture widens it, slowly at first
+        let mut cam = GameCamera::new(st, 1);
+        let mut alone = cam.clone();
+        for _ in 0..200 {
+            cam.frame_items(&item(120.0, false), &size);
+            run(&mut cam, 1, &[track(-20.0, 0.0, 1.0)]);
+            run(&mut alone, 1, &[track(-20.0, 0.0, 1.0)]);
+        }
+        assert!(cam.interest.x > alone.interest.x + 20.0, "{cam:?}");
+        assert!(cam.eye.z > alone.eye.z + 20.0);
+        assert_eq!(cam.items[0].state.ext.right, 15.0);
+        // one that only counts near the middle: out of it, it is left out for 200 frames
+        let mut cam = GameCamera::new(st, 1);
+        let mut framed = |x| {
+            cam.frame_items(&item(x, true), &size);
+            cam.items[0].state.framed
+        };
+        assert!(!framed(100.0) && framed(0.0) && !framed(100.0));
+        let back = (0..400).position(|_| framed(0.0));
+        assert_eq!(back, Some(199));
+        // and gone with the item
+        cam.frame_items(&[], &size);
+        assert!(cam.items.is_empty());
     }
 
     #[test]

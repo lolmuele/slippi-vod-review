@@ -4,7 +4,7 @@
 use super::bank::ParticleBank;
 use super::kind;
 use super::sim::{Particle, Rgba8};
-use glam::{Mat4, Quat, Vec3};
+use glam::{Mat3, Mat4, Quat, Vec3};
 
 /// How a sprite is blended over what is behind it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -16,6 +16,11 @@ pub enum Blend {
     /// Drawn over what is behind.
     Opaque,
 }
+
+/// The game's drawing order (`particleSort`): the cut-out particles, then the others; in each the
+/// last list last, by the particles' group bits, the newest first. Sprites of several banks are put
+/// together by sorting them (stably) by this.
+pub type Order = (bool, bool, u8, u32);
 
 /// One particle to draw.
 #[derive(Clone, Debug, PartialEq)]
@@ -34,13 +39,13 @@ pub struct Sprite {
     pub blend: Blend,
     /// GX alpha compare: op (0 and, 1 or, 2 xor, 3 xnor), two comparisons, two references.
     pub alpha_test: (u8, [u8; 2], [u8; 2]),
-    /// Depth-tested (unsorted particles); sorted ones are drawn over the scene in order.
-    pub depth_test: bool,
+    /// Cut out by its alpha test: drawn before the others, writing depth.
+    pub edge: bool,
     pub nearest: bool,
-    /// Texture repeats mirrored (the coordinates run to 2).
+    /// Texture repeats mirrored (the coordinates run over two repeats).
     pub mirror: [bool; 2],
-    /// Distance from the eye (for sorting, far first).
-    pub distance: f32,
+    /// Its place in the game's drawing order: [`Order`].
+    pub order: Order,
     /// A prim colour per corner instead of `prim` (sword trails).
     pub corner_prim: Option<[Rgba8; 4]>,
 }
@@ -53,32 +58,30 @@ const FLIP_UV: [[[f32; 2]; 4]; 4] = [
     [[1.0, 0.0], [1.0, 1.0], [0.0, 1.0], [0.0, 0.0]],
 ];
 
-/// The particles as sprites for a camera with `view` and `view_proj`, sorted ones far to near
-/// first, then the unsorted ones in their own order.
+/// The particles as sprites for a camera with `view` and `view_proj`, in the game's drawing
+/// order.
 pub fn sprites(particles: &[Particle], bank: &ParticleBank, view: Mat4, view_proj: Mat4) -> Vec<Sprite> {
     let inv = view.inverse();
     let right = inv.x_axis.truncate();
     let up = inv.y_axis.truncate();
-    let eye = inv.w_axis.truncate();
-    let mut sorted = Vec::new();
-    let mut unsorted = Vec::new();
+    let axes = Mat3::from_cols(right, up, inv.z_axis.truncate());
+    let mut out = Vec::new();
     for p in particles {
         if p.has(kind::POINT) || !p.position.is_finite() || !p.size.is_finite() {
             continue;
         }
-        let s = sprite(p, bank, right, up, eye, view_proj);
-        if p.has(kind::NO_SORT) {
-            unsorted.push(s);
-        } else {
-            sorted.push(s);
+        let mut p = p.clone();
+        if let Some(at) = p.camera_at {
+            p.position = at + axes * p.position;
+            p.velocity = axes * p.velocity;
         }
+        out.push(sprite(&p, bank, right, up, view_proj));
     }
-    sorted.sort_by(|a, b| b.distance.total_cmp(&a.distance));
-    sorted.extend(unsorted);
-    sorted
+    out.sort_by_key(|s| s.order);
+    out
 }
 
-fn sprite(p: &Particle, bank: &ParticleBank, right: Vec3, up: Vec3, eye: Vec3, view_proj: Mat4) -> Sprite {
+fn sprite(p: &Particle, bank: &ParticleBank, right: Vec3, up: Vec3, view_proj: Mat4) -> Sprite {
     let pos = p.position;
     let mut s = (right + up) * p.size;
     let mut e = (right - up) * p.size;
@@ -91,7 +94,7 @@ fn sprite(p: &Particle, bank: &ParticleBank, right: Vec3, up: Vec3, eye: Vec3, v
         let b = view_proj.project_point3(prev);
         let d = a - b;
         if d.x.is_finite() && d.y.is_finite() && (d.x != 0.0 || d.y != 0.0) {
-            rotation = d.x.atan2(d.y);
+            rotation = crate::trig::atan2(d.x, d.y);
             if p.has(kind::DIR_VEC) {
                 rotation += p.rotate;
             }
@@ -117,7 +120,8 @@ fn sprite(p: &Particle, bank: &ParticleBank, right: Vec3, up: Vec3, eye: Vec3, v
     let uv = uv.map(|[u, v]| {
         [
             if mirror[0] { u * 2.0 } else { u },
-            if mirror[1] { v * 2.0 } else { v },
+            // (one repeat further down than across: `psDispParticles`' texture matrix)
+            if mirror[1] { v * 2.0 + 1.0 } else { v },
         ]
     });
     let image = if p.has(kind::HAS_TEXTURE) {
@@ -140,10 +144,15 @@ fn sprite(p: &Particle, bank: &ParticleBank, right: Vec3, up: Vec3, eye: Vec3, v
             _ => Blend::Opaque,
         },
         alpha_test: (mode >> 6, [(mode >> 3) & 7, mode & 7], refs),
-        depth_test: p.has(kind::NO_SORT),
+        edge: p.has(kind::TEX_EDGE),
         nearest: p.has(kind::NEAREST_TEX),
         mirror,
-        distance: (pos - eye).length(),
+        order: (
+            !p.has(kind::TEX_EDGE),
+            p.late,
+            ((p.kind & kind::BIT_GROUP) >> 25) as u8,
+            p.age,
+        ),
         corner_prim: None,
     }
 }
@@ -152,9 +161,9 @@ fn sprite(p: &Particle, bank: &ParticleBank, right: Vec3, up: Vec3, eye: Vec3, v
 mod tests {
     use super::*;
     use crate::camera::look_at;
+    use crate::particles::Put;
     use crate::particles::bank::GeneratorDesc;
     use crate::particles::sim::System;
-    use glam::Mat3;
 
     #[test]
     fn a_particle_faces_the_camera_and_is_twice_its_size_wide() {
@@ -180,8 +189,8 @@ mod tests {
             ..Default::default()
         };
         let mut s = System::new(&bank, 1);
-        s.spawn(0, Vec3::new(1.0, 2.0, 0.0), Mat3::IDENTITY);
-        s.step();
+        s.spawn(0, Put::At(Vec3::new(1.0, 2.0, 0.0)));
+        s.step(None);
         let view = look_at(Vec3::new(1.0, 2.0, 50.0), Vec3::new(1.0, 2.0, 0.0), Vec3::Y);
         let out = sprites(&s.particles, &bank, view, view);
         assert_eq!(out.len(), 1);
