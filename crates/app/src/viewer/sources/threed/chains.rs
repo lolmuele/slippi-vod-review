@@ -8,7 +8,7 @@ use super::items::{MAX_LIFE, then};
 use glam::{Mat4, Vec3};
 use std::sync::Mutex;
 use svr_core::Frame;
-use svr_render3d::chain::{self, Chain, Ground, Kind, Now};
+use svr_render3d::chain::{self, Chain, Kind, Now};
 use svr_render3d::held;
 use svr_render3d::item::ItemModel;
 use svr_render3d::look::Look;
@@ -60,7 +60,6 @@ pub struct Shown {
 /// the Ice Climbers' rope. `None` when it isn't a chain or can't be worked out.
 pub(super) fn of(
     model: &ItemModel,
-    ground: &Ground,
     game: &GameFrames,
     it: &ItemState,
     frame: Frame,
@@ -79,7 +78,7 @@ pub(super) fn of(
     while runs.len() <= i {
         let n = born + runs.len() as Frame;
         let before = runs.last().cloned().flatten();
-        runs.push(step(kind, model, ground, game, it, n, holder, other, before));
+        runs.push(step(kind, model, game, it, n, holder, other, before));
     }
     let run = runs.get(i)?.as_ref()?;
     let clock = (frame - born) as f32;
@@ -107,7 +106,6 @@ pub(super) fn of(
 fn step(
     kind: Kind,
     model: &ItemModel,
-    ground: &Ground,
     game: &GameFrames,
     it: &ItemState,
     n: Frame,
@@ -204,7 +202,7 @@ fn step(
         dice: it.spawn_id.wrapping_mul(0x9E37_79B9) ^ n.unsigned_abs(),
     };
     run.ran = ran;
-    run.chain.step(&run.now, ground);
+    run.chain.step(&run.now, &holder.fighter.ground);
     if kind == Kind::Yoyo && !stopped {
         spin(&mut run, holder, game.first, n, s.state, &|at| {
             f32::from_bits(own(at))

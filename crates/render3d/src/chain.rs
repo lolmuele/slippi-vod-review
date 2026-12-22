@@ -9,8 +9,8 @@
 //!
 //! Links are counted from the hand; the last one is the end.
 
+use crate::ground::Ground;
 use crate::look::{Change, Look, original};
-use crate::stage::StageFile;
 use glam::{Mat4, Vec3};
 
 /// Which chain an item is.
@@ -105,100 +105,6 @@ impl Kind {
         } else {
             to
         }
-    }
-}
-
-/// A straight piece of the ground: from one end to the other (x, y).
-type Line = [[f32; 2]; 2];
-
-/// The ground of a stage that doesn't move, for chains to lie on and catch.
-#[derive(Clone, Debug, Default, PartialEq)]
-pub struct Ground {
-    /// Left to right.
-    pub floors: Vec<Line>,
-    pub walls: Vec<Line>,
-}
-
-impl Ground {
-    /// The ground in a stage's file (`coll_data`: its corners, its lines, and its groups, each
-    /// with where its floors, ceilings and walls are). Of stages whose groups move or change only
-    /// the biggest.
-    pub fn of(stage: &StageFile) -> Ground {
-        Ground::read(stage).unwrap_or_default()
-    }
-
-    fn read(stage: &StageFile) -> Option<Ground> {
-        let a = &stage.archive;
-        let at = a.public("coll_data")?;
-        let (corners, lines) = (a.ptr(at).ok()??, a.ptr(at + 8).ok()??);
-        let (groups, count) = (a.ptr(at + 0x24).ok()??, a.i32(at + 0x28).ok()?);
-        let corner = |i: u16| -> Option<[f32; 2]> {
-            let p = corners + 8 * u32::from(i);
-            let p = [a.f32(p).ok()? * stage.scale, a.f32(p + 4).ok()? * stage.scale];
-            p.iter().all(|v| v.is_finite()).then_some(p)
-        };
-        let line = |k: u16| -> Option<Line> {
-            let l = lines + 0x10 * u32::from(k);
-            Some([corner(a.u16(l).ok()?)?, corner(a.u16(l + 2).ok()?)?])
-        };
-        let list = |g: u32| -> Option<Vec<Line>> {
-            let (first, n) = (a.u16(g).ok()?, a.u16(g + 2).ok()?);
-            let all = (0..n.min(1024)).filter_map(|k| first.checked_add(k));
-            Some(all.filter_map(line).collect())
-        };
-        let mut all: Vec<Ground> = Vec::new();
-        for g in 0..count.clamp(0, 64) as u32 {
-            let g = groups + 0x28 * g;
-            let mut floors = list(g)?;
-            floors.retain(|l| l[0][0] < l[1][0]);
-            let walls = [list(g + 8)?, list(g + 12)?].concat();
-            all.push(Ground { floors, walls });
-        }
-        if matches!(
-            stage.name.as_str(),
-            "GrPs.dat" | "GrPs.usd" | "GrIz.dat" | "GrSt.dat"
-        ) {
-            let widest = |g: &Ground| g.floors.iter().map(|l| l[1][0] - l[0][0]).fold(0.0, f32::max);
-            all.sort_by(|p, q| widest(q).total_cmp(&widest(p)));
-            all.truncate(1);
-        }
-        let mut out = Ground::default();
-        for g in all {
-            out.floors.extend(g.floors);
-            out.walls.extend(g.walls);
-        }
-        Some(out)
-    }
-
-    /// Where something that reaches `r` down comes to lie on its way from `from` to `to`: how
-    /// high.
-    fn lies(&self, from: Vec3, to: Vec3, r: f32) -> Option<f32> {
-        let height = |[a, b]: &Line, x: f32| {
-            let t = ((x - a[0]) / (b[0] - a[0])).clamp(0.0, 1.0);
-            a[1] + (b[1] - a[1]) * t
-        };
-        self.floors
-            .iter()
-            .filter(|l| (l[0][0]..=l[1][0]).contains(&to.x))
-            .filter(|l| from.y - r >= height(l, from.x) - 0.01 && to.y - r < height(l, to.x))
-            .map(|l| height(l, to.x) + r)
-            .max_by(f32::total_cmp)
-    }
-
-    /// Where something that reaches `r` ahead comes up against a wall on its way from `from` to
-    /// `to`: how far to the side.
-    fn meets(&self, from: Vec3, to: Vec3, r: f32) -> Option<f32> {
-        let way = (to.x - from.x).signum();
-        let side = |[a, b]: &Line| {
-            let t = (to.y - a[1]) / (b[1] - a[1]);
-            (0.0..=1.0).contains(&t).then(|| a[0] + (b[0] - a[0]) * t)
-        };
-        self.walls
-            .iter()
-            .filter_map(side)
-            .filter(|x| (x - from.x) * way >= r - 0.01 && (x - to.x) * way < r)
-            .map(|x| x - r * way)
-            .min_by(|p, q| (p * way).total_cmp(&(q * way)))
     }
 }
 

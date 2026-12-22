@@ -38,10 +38,12 @@ pub mod stadium;
 pub mod stage;
 pub mod stage_play;
 pub mod stage_scene;
+pub mod stand;
 pub mod status;
 
 pub mod animjoint;
 pub mod effects;
+pub mod ground;
 pub mod gusts;
 pub mod held;
 pub mod item;

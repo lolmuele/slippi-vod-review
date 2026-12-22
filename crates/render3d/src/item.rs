@@ -789,8 +789,6 @@ pub struct ItemLibrary {
     pub models: HashMap<u16, ItemModel>,
     /// The box the camera keeps around an item it frames.
     pub frame_box: SubjectBox,
-    /// The ground of the stage, for chains to lie on and catch.
-    pub ground: chain::Ground,
 }
 
 /// Why an item type isn't drawn.

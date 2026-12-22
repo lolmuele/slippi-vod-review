@@ -47,6 +47,7 @@ use svr_render3d::shield::{self, GuardFrame};
 use svr_render3d::stage::StageFile;
 use svr_render3d::status::Status;
 use svr_render3d::trail::{self, Key};
+use svr_render3d::trig::atan2;
 use svr_render3d_gl::{Frame as GlFrame, StageRenderer, Style};
 
 /// How far back script effects are looked for: longer than any of them lasts.
@@ -304,6 +305,16 @@ impl<'a> Joints<'a> {
     }
 }
 
+/// How far what lies on the floor under `f` is turned about the line of sight (level: 0, as in
+/// the air).
+fn slope(f: &Fighter, s: &PlayerState) -> f32 {
+    if s.airborne {
+        return 0.0;
+    }
+    let up = f.ground.normal(s.x, s.y);
+    atan2(-up.x, up.y)
+}
+
 /// -1 facing left, else 1.
 fn sign(facing: f32) -> f32 {
     if facing < 0.0 { -1.0 } else { 1.0 }
@@ -329,7 +340,9 @@ fn wiped(f: &Fighter, at: impl Fn(Frame) -> Option<StateFrame>, frame: Frame, ba
         .collect();
     let keeps = |before, st, begins| keeps_effects(code, before, st, begins);
     let by_code = |n| at(n).is_some_and(|s| held.contains(&s.state));
-    wipes(
+    let state = |n| at(n).map(|s| s.state);
+    let within = (from..=frame).filter(|&n| moves::clears(code, [n - 2, n - 1, n].map(state)));
+    let mut all = wipes(
         code,
         &at,
         keeps,
@@ -337,7 +350,10 @@ fn wiped(f: &Fighter, at: impl Fn(Frame) -> Option<StateFrame>, frame: Frame, ba
         |n| parting.contains(&n),
         from,
         frame,
-    )
+    );
+    all.extend(within);
+    all.sort_unstable();
+    all
 }
 
 /// What the script of a landing on frame `n` did, when the fighter was grabbed or hit on the very
@@ -482,9 +498,10 @@ fn script_effects(
                     Facing::Follow => facing_on(f0 + t).unwrap_or(facing),
                     _ => facing,
                 };
-                // the floor's slope isn't in the replay: the stages' floors are taken as flat
                 let z = if sp.random_z {
                     Rng::new(seed ^ 0x5a).unit() * TAU
+                } else if sp.floor {
+                    joints.state(f0).map_or(0.0, |s| slope(f, s))
                 } else {
                     0.0
                 };
@@ -819,8 +836,9 @@ fn hurt_places(
     hit: Frame,
 ) -> Vec<Target> {
     let age = before.state_age + if before.hitlag > 0.0 { 0.0 } else { 1.0 };
-    let yaw = turned_on(victim, game, hit - 1).unwrap_or(before.facing * FRAC_PI_2);
-    let place = Mat4::from_translation(Vec3::new(now.x, now.y, 0.0)) * Mat4::from_rotation_y(yaw);
+    let turned = attitude_on(victim, game, hit - 1)
+        .unwrap_or_else(|| Mat4::from_rotation_y(before.facing * FRAC_PI_2));
+    let place = Mat4::from_translation(Vec3::new(now.x, now.y, 0.0)) * turned;
     let (body, _, _) = victim
         .assets
         .pose_joints(before.state, age, before.airborne, place);
@@ -833,10 +851,10 @@ fn hurt_places(
         .collect()
 }
 
-/// How far `f`'s model is turned about the vertical on frame `n`.
-fn turned_on(f: &Fighter, game: &GameFrames, n: Frame) -> Option<f32> {
+/// How `f`'s whole body is turned on frame `n`.
+fn attitude_on(f: &Fighter, game: &GameFrames, n: Frame) -> Option<Mat4> {
     let i = usize::try_from(n - game.first).ok()?;
-    Some(puppets::turned(f, game.players.get(f.track)?, i))
+    Some(puppets::attitude(f, game.players.get(f.track)?, i))
 }
 
 /// A capsule something can be hit on: its ends, radius and the joint it hangs from.
@@ -1154,8 +1172,9 @@ fn clanks(
             let Some(script) = f.assets.script(b.state) else {
                 continue;
             };
-            let yaw = turned_on(f, game, n - 1).unwrap_or(b.facing * FRAC_PI_2);
-            let place = Mat4::from_translation(Vec3::new(s.x, s.y, 0.0)) * Mat4::from_rotation_y(yaw);
+            let turned =
+                attitude_on(f, game, n - 1).unwrap_or_else(|| Mat4::from_rotation_y(b.facing * FRAC_PI_2));
+            let place = Mat4::from_translation(Vec3::new(s.x, s.y, 0.0)) * turned;
             let age = b.state_age + 1.0;
             let (joints, _, _) = f.assets.pose_joints(b.state, age, b.airborne, place);
             let targets: Vec<Target> = hits::active(script, age)
@@ -1579,7 +1598,7 @@ pub(super) fn travel_angle(track: &PlayerTrack, first: Frame, from: Frame, n: Fr
         };
         let d = Vec2::new(b.x - a.x, b.y - a.y);
         if d.length() > 0.05 {
-            return svr_render3d::trig::atan2(d.y, d.x * sign(b.facing));
+            return atan2(d.y, d.x * sign(b.facing));
         }
     }
     FRAC_PI_2
@@ -1789,6 +1808,12 @@ fn moves(lib: &EffectLibrary, fighters: &[Fighter], game: &GameFrames, frame: Fr
                     let up = |o| f.assets.special_attribute(o).unwrap_or(0.0);
                     (feet + Vec3::Y * (up(a) + up(b)), 0.0)
                 }
+                At::Position => (feet, slope(f, &s0)),
+                At::Bounced => {
+                    let before = state(f0 - 1).map_or(s0.velocity, |b| b.velocity);
+                    let [x, y] = moves::bounced_off(before, s0.velocity);
+                    (feet, atan2(-x, y))
+                }
                 At::Ledge | At::Wall | At::Ceiling => {
                     touched(f, at, &state, f0, m.start).unwrap_or((feet, 0.0))
                 }
@@ -1808,11 +1833,24 @@ fn moves(lib: &EffectLibrary, fighters: &[Fighter], game: &GameFrames, frame: Fr
                 let Some(&at) = m.at.get(p.arg) else { continue };
                 let joint = joint_of(at);
                 let (origin, surface) = spot(at);
+                let aside = match m.start {
+                    Start::Steps { around, .. } => {
+                        let mut dice = Rng::new(seed);
+                        let mut one = || f32::from(around) * (2.0 * dice.unit() - 1.0);
+                        Vec3::new(one(), one(), 0.0)
+                    }
+                    _ => Vec3::ZERO,
+                };
+                // (a zip's sparks: made before he moves on that frame)
+                let aside = match state(f0 - 1).filter(|_| m.id == moves::ZIP_SPARK) {
+                    Some(b) => aside + Vec3::new(b.x - s0.x, b.y - s0.y, 0.0),
+                    None => aside,
+                };
                 // where it is `t` frames after it started
                 let place = |t: i32| -> Option<Vec3> {
                     match (p.hold, joint) {
                         (_, None) => Some(origin),
-                        (Hold::Fixed, Some(j)) => joints.point(f0, j),
+                        (Hold::Fixed, Some(j)) => joints.point(f0, j).map(|p| p + aside),
                         (_, Some(j)) => joints.point(frame_of(t), j),
                     }
                 };
@@ -1820,7 +1858,9 @@ fn moves(lib: &EffectLibrary, fighters: &[Fighter], game: &GameFrames, frame: Fr
                     let n = frame_of(t);
                     let own = match p.turn {
                         Turn::None => Mat3::IDENTITY,
-                        Turn::Facing => Mat3::from_rotation_y(facing0 * FRAC_PI_2),
+                        Turn::Facing => {
+                            Mat3::from_rotation_z(surface) * Mat3::from_rotation_y(facing0 * FRAC_PI_2)
+                        }
                         Turn::FacingFollow => Mat3::from_rotation_y(facing_on(n) * FRAC_PI_2),
                         Turn::Travel => {
                             let way = facing_on(n);

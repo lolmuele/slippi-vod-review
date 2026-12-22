@@ -39,6 +39,8 @@ pub enum At {
     /// Where the fighter touches the wall at its side, or the ceiling.
     Wall,
     Ceiling,
+    /// The fighter's position as a surface throws it back ([`bounced_off`]).
+    Bounced,
 }
 
 /// How an effect stays with its joint.
@@ -68,8 +70,8 @@ pub enum Turn {
     /// As [`Turn::FacingFollow`] with a tilt about the depth axis by the move's angle ([`Param`];
     /// `SetRotYZ_FromParamZ_FighterDir`).
     Tilted,
-    /// Standing off the surface at [`At::Wall`] or [`At::Ceiling`] (`Effect_SetRotationZ`; level
-    /// elsewhere: the floor's slope isn't in the replay).
+    /// Standing off the surface at [`At::Wall`] or [`At::Ceiling`], or off the floor
+    /// (`Effect_SetRotationZ`).
     Surface,
 }
 
@@ -309,6 +311,42 @@ pub fn ice_size(a: &Archive) -> Option<f32> {
 /// The effect id of an egg's shell breaking: its pieces are [`super::items::shell`]'s.
 pub const SHELL: u32 = 0x4CF;
 
+/// The effect id of the sparks Quick Attack leaves.
+pub const ZIP_SPARK: u32 = 0x3F4;
+
+/// Ness flying as PK Thunder hit him.
+const ROCKET: [u16; 2] = [361, 365];
+
+/// Whether fighter `code`'s move takes all its effects away on a frame within an action, given
+/// its states, the last one last: PK Thunder 2 does as its glow starts
+/// (`ftNs_SpecialAirHi_Anim`).
+pub fn clears(code: &str, states: [Option<u16>; 3]) -> bool {
+    let [Some(from), Some(before), Some(now)] = states else {
+        return false;
+    };
+    code == "Ns" && matches!(from, 359 | 363) && ROCKET.contains(&before) && ROCKET.contains(&now)
+}
+
+/// How much of his speed Ness keeps as a wall or ceiling throws him back.
+const BOUNCE: f32 = 0.5;
+
+/// The direction out of a surface that Ness, flying into it with speed `before`, bounced off
+/// with speed `after`: mirrored on it, halved, its sideways part then capped
+/// (`ftNs_SpecialAirHi_Coll`).
+pub fn bounced_off(before: [f32; 2], after: [f32; 2]) -> [f32; 2] {
+    let up = after[1] / BOUNCE;
+    // (the cap hides how fast he would go sideways, but he goes no faster than before)
+    let whole = before[0].powi(2) + before[1].powi(2);
+    let side = (whole - up * up).max(0.0).sqrt().copysign(after[0]);
+    let out = [side - before[0], up - before[1]];
+    let long = out[0].hypot(out[1]);
+    if long > 1e-3 {
+        [out[0] / long, out[1] / long]
+    } else {
+        [0.0, 1.0]
+    }
+}
+
 /// What starts an effect.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Start {
@@ -341,6 +379,9 @@ pub enum Start {
     /// Every so many frames of these states on the ground, from the one after their first: one of
     /// the fighter's own attributes (a whole number) by its byte offset.
     Every { states: &'static [u16], attribute: u16 },
+    /// Every step of the animation in one of these states after their first frame, somewhere this
+    /// far away at most, each way.
+    Steps { states: &'static [u16], around: u8 },
     /// The fighter turned round by a wall in one of these states.
     Rebound(&'static [u16]),
 }
@@ -687,7 +728,28 @@ pub const MOVES: &[MoveEffect] = &[
         &[At::Raw(0)],
         Some(&[361, 365]),
     ),
-    on(&["Pk", "Pc"], &[355, 358], 0x3F4, &[At::Part(X_ROT_N)], None),
+    on(&["Pk"], &[355, 358], 0x3F4, &[At::Part(X_ROT_N)], None),
+    // and the sparks a zip leaves (`ftPk_SpecialHiStart1_Anim`)
+    at_start(
+        &["Pk"],
+        Start::Steps {
+            states: &[354],
+            around: 3,
+        },
+        0x3F4,
+        &[At::Part(X_ROT_N)],
+        None,
+    ),
+    at_start(
+        &["Pk"],
+        Start::Steps {
+            states: &[357],
+            around: 5,
+        },
+        0x3F4,
+        &[At::Part(X_ROT_N)],
+        None,
+    ),
     // Luigi: Green Missile launched or misfired (ground, air), Luigi Cyclone (ground, air)
     on(
         &["Lg"],
@@ -706,7 +768,18 @@ pub const MOVES: &[MoveEffect] = &[
         &[At::Raw(HIP_N)],
         Some(&[359, 360, 363, 364]),
     ),
-    on(&["Ns"], &[361, 365], 0x4EF, &[At::Raw(HIP_N)], Some(&[361, 365])),
+    at_start(
+        &["Ns"],
+        Start::SecondFrom {
+            states: &ROCKET,
+            from: &[359, 363],
+        },
+        0x4EF,
+        &[At::Raw(HIP_N)],
+        Some(&ROCKET),
+    ),
+    // (a wall or ceiling throwing him back)
+    on(&["Ns"], &[366], 0x406, &[At::Bounced], None),
     on(
         &["Ns"],
         &[368, 373],
@@ -992,6 +1065,7 @@ pub fn spans(
         | Start::EnterFrom { states: on, .. }
         | Start::Every { states: on, .. }
         | Start::SecondFrom { states: on, .. }
+        | Start::Steps { states: on, .. }
         | Start::Leave(on)
         | Start::Rebound(on) => on,
     };
@@ -1030,6 +1104,7 @@ pub fn spans(
             Start::SecondFrom { from, .. } => {
                 is_on && run_start(n) == n - 1 && before(n - 1).is_some_and(|b| from.contains(&b))
             }
+            Start::Steps { .. } => is_on && before(n) == Some(s.state),
             Start::Rebound(_) => is_on && s.turned && before(n).is_some_and(|b| on.contains(&b)),
         }
     };
@@ -1089,6 +1164,42 @@ mod tests {
             assert!(!pieces(m.id).is_empty(), "{:#x}", m.id);
             assert!(pieces(m.id).iter().all(|p| p.arg < m.at.len()), "{:#x}", m.id);
         }
+    }
+
+    #[test]
+    fn ness_loses_his_effects_as_he_takes_off() {
+        assert!(clears("Ns", [363, 365, 365].map(Some)));
+        assert!(!clears("Ns", [363, 363, 365].map(Some)));
+        assert!(!clears("Ns", [365, 365, 365].map(Some)));
+        assert!(!clears("Fx", [363, 365, 365].map(Some)));
+        assert!(!clears("Ns", [None, Some(365), Some(365)]));
+    }
+
+    #[test]
+    fn a_bounce_tells_the_wall() {
+        // flying up left into a wall that faces right
+        let n = bounced_off([-3.0, 2.0], [0.9, 1.0]);
+        assert!((n[0] - 1.0).abs() < 1e-5 && n[1].abs() < 1e-5, "{n:?}");
+        // straight up into a ceiling that leans (its way out: down and right)
+        let out = [0.6, -0.8];
+        let against = 2.0 * (3.0 * out[1]);
+        let after = [-against * out[0] * BOUNCE, (3.0 - against * out[1]) * BOUNCE];
+        let n = bounced_off([0.0, 3.0], [after[0].min(0.9), after[1]]);
+        assert!((n[0] - 0.6).abs() < 1e-4 && (n[1] + 0.8).abs() < 1e-4, "{n:?}");
+        assert_eq!(bounced_off([0.0; 2], [0.0; 2]), [0.0, 1.0]);
+    }
+
+    #[test]
+    fn a_zip_leaves_sparks_from_its_second_frame_on() {
+        let zip = MOVES
+            .iter()
+            .find(|m| matches!(m.start, Start::Steps { states: [357], .. }))
+            .unwrap();
+        // (356 before it, 358 after it)
+        let state = |n: i32| [356, 357, 357, 357, 358, 358][n as usize];
+        let now = |n: i32| (0..6).contains(&n).then(|| on_frame(state(n), false));
+        let from: Vec<i32> = spans(zip, now, 5, 5, 1).into_iter().map(|(n, _)| n).collect();
+        assert_eq!(from, [2, 3]);
     }
 
     #[test]

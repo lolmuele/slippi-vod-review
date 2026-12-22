@@ -52,6 +52,8 @@ pub struct Posing {
     pub lean_rate: f32,
     /// How fast the shield's tilt follows the stick (+0x44C).
     pub tilt_rate: f32,
+    /// How far a body lying on a floor leans with it at most (+0x804, degrees there).
+    pub lean_most: f32,
 }
 
 impl Default for Posing {
@@ -61,6 +63,7 @@ impl Default for Posing {
             lean_from: 1.0,
             lean_rate: 0.0,
             tilt_rate: 0.0,
+            lean_most: 0.0,
         }
     }
 }
@@ -77,6 +80,9 @@ impl Posing {
             lean_from: f(0x444)?,
             lean_rate: f(0x448)?,
             tilt_rate: f(0x44c)?,
+            lean_most: a
+                .f32(data.checked_add(0x804)?)
+                .map_or(0.0, |v| v.clamp(0.0, 90.0).to_radians()),
         })
     }
 }
@@ -764,7 +770,8 @@ mod tests {
             Some(Posing {
                 lean_from: 0.1,
                 lean_rate: 0.5,
-                tilt_rate: 0.25
+                tilt_rate: 0.25,
+                lean_most: 0.0,
             })
         );
         assert_eq!(entry_bytes(&a, root, 3, 0), [0, 6, 30]);

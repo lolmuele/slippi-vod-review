@@ -384,7 +384,7 @@ impl<'a> Places<'a> {
         let (_, holder) = self.holders.iter().find(mine)?;
         let other = self.followers.iter().find(mine).map(|(_, j)| j);
         let model = self.lib.models.get(&it.kind)?;
-        chains::of(model, &self.lib.ground, self.game, it, frame, holder, other)
+        chains::of(model, self.game, it, frame, holder, other)
     }
 
     /// The models that follow `it` on `frame`, with where each is: two of a flying boomerang's,

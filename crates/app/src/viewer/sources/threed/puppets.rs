@@ -4,16 +4,19 @@
 use super::super::twod::frames::{PlayerState, PlayerTrack};
 use super::fighters::Fighter;
 use super::wear;
-use glam::{Mat4, Vec3};
+use glam::{Mat4, Vec2, Vec3};
 use std::f32::consts::{FRAC_PI_2, PI};
 use svr_core::Frame;
 use svr_render3d::actions::stand_in;
+use svr_render3d::anim::Srt;
 use svr_render3d::effects::moves;
 use svr_render3d::facing;
 use svr_render3d::fighter::FighterAssets;
 use svr_render3d::puppet::{Moment, Puppet};
 use svr_render3d::rollout;
+use svr_render3d::stand;
 use svr_render3d::still;
+use svr_render3d::trig::atan2;
 
 /// Who holds a fighter on a frame index.
 pub(super) type Thrower<'a> = &'a dyn Fn(usize) -> Option<&'a FighterAssets>;
@@ -89,7 +92,100 @@ pub(super) fn puppet<'a>(
     if let Some(worn) = wear::on(f, i) {
         f.assets.wardrobe.dress(&mut p.joints, worn);
     }
+    if let Some(z) = zip(f, track, i)
+        && let Some(body) = p.joints.get_mut(f.assets.script_bone(moves::BODY_PART, true))
+    {
+        (body.rot[0], body.scale) = z;
+    }
+    plant(f, track, i, &mut p);
     Some(p)
+}
+
+/// Put the fighter's feet on a floor that leans (see [`stand::plant`]).
+fn plant(f: &Fighter, track: &PlayerTrack, i: usize, p: &mut Puppet) {
+    let (Some(s), Some(legs)) = (track.at(i), f.assets.legs) else {
+        return;
+    };
+    let feet = f.cues.standing(i).feet & 3;
+    if s.airborne || feet == 0 || p.hangs {
+        return;
+    }
+    // (nothing to do on a level floor)
+    let at = Vec2::new(s.x, s.y);
+    let reach = [-6.0, 0.0, 6.0].map(|x| f.ground.along(at, at.x + x));
+    if reach
+        .iter()
+        .all(|h| h.is_none_or(|(y, up)| y == at.y && up.is_none_or(|u| u == Vec2::Y)))
+    {
+        return;
+    }
+    let Some(place) = place(f, track, i) else { return };
+    let legs_of = legs.legs.map(|l| l.map(|j| f.assets.script_bone(j, false)));
+    let mut joints = std::mem::take(&mut p.joints);
+    let pose = |j: &[Srt]| {
+        let of = Puppet {
+            joints: j.to_vec(),
+            animation: None,
+            matched: true,
+            hangs: false,
+        };
+        f.assets.placed(&of, place)
+    };
+    stand::plant(&mut joints, &legs_of, legs.shin, feet, &f.ground, at, pose);
+    p.joints = joints;
+}
+
+/// Pikachu's and Pichu's zips of Quick Attack, along the floor and through the air.
+const ZIPS: [u16; 2] = [354, 357];
+
+/// How a zip turns Pikachu's or Pichu's body, and stretches it (`ftPk_SpecialHi_8012642C`,
+/// `ftPk_SpecialHiStart1_Coll`).
+fn zip(f: &Fighter, track: &PlayerTrack, i: usize) -> Option<(f32, [f32; 3])> {
+    let s = track
+        .at(i)
+        .filter(|_| matches!(f.assets.code.as_str(), "Pk" | "Pc"))?;
+    let a = |o: u16| f.assets.special_attribute(o);
+    let size = |o: u16| Some([a(o)?, a(o + 4)?, a(o + 8)?]);
+    match ZIPS.iter().position(|z| *z == s.state)? {
+        0 => {
+            let up = f.ground.normal(s.x, s.y);
+            Some((s.facing * atan2(up.x, up.y) + a(0x68)?, size(0x6c)?))
+        }
+        _ => {
+            let way = s.facing * atan2(s.velocity[0], s.velocity[1]);
+            Some((way + a(0x78)? - FRAC_PI_2, size(0x7c)?))
+        }
+    }
+}
+
+/// The most frames a body lifted off the floor keeps its lean.
+const LYING: usize = 60;
+
+/// How the code of `f`'s action turns it as a whole on frame index `i` (see
+/// [`stand::root_turn`]).
+fn root_turn(f: &Fighter, track: &PlayerTrack, i: usize) -> [f32; 2] {
+    let Some(s) = track.at(i) else { return [0.0; 2] };
+    let standing = f.cues.standing(i);
+    let most = f.assets.posing.lean_most;
+    // (a script lifts a body lying there off the floor for a while, as one bouncing: it keeps the
+    // lean it had)
+    let state = s.state;
+    let lying = |s: &&PlayerState| s.state == state;
+    let grounded = (0..=i).rev().map_while(|j| track.at(j).filter(lying));
+    let on = grounded.take(LYING).find(|s| !s.airborne);
+    let doing = stand::Doing {
+        state: s.state,
+        facing: s.facing,
+        velocity: s.velocity,
+        airborne: s.airborne,
+        up: f.ground.normal(s.x, s.y),
+        follows: standing.follows,
+        feet: standing.feet,
+        lean: on.map_or(0.0, |s| {
+            stand::lean(&f.ground, Vec2::new(s.x, s.y), s.facing, most)
+        }),
+    };
+    stand::root_turn(&f.assets.code, &doing)
 }
 
 /// Which way `f`'s model is turned on frame index `i`, and how far its body is on its way round
@@ -182,7 +278,16 @@ pub(super) fn turned(f: &Fighter, track: &PlayerTrack, i: usize) -> f32 {
 /// Where fighter `f` stands on frame index `i` and which way it is turned.
 pub(super) fn place(f: &Fighter, track: &PlayerTrack, i: usize) -> Option<Mat4> {
     let s = track.at(i)?;
-    Some(Mat4::from_translation(Vec3::new(s.x, s.y, 0.0)) * Mat4::from_rotation_y(turned(f, track, i)))
+    Some(Mat4::from_translation(Vec3::new(s.x, s.y, 0.0)) * attitude(f, track, i))
+}
+
+/// How fighter `f`'s whole body is turned on frame index `i`.
+pub(super) fn attitude(f: &Fighter, track: &PlayerTrack, i: usize) -> Mat4 {
+    let turned = Mat4::from_rotation_y(turned(f, track, i));
+    match root_turn(f, track, i) {
+        [0.0, 0.0] => turned,
+        [side, sight] => Mat4::from_rotation_z(sight) * turned * Mat4::from_rotation_x(side),
+    }
 }
 
 /// Fighter `f`'s joints in the world on frame `n`, `None` when it isn't drawn.
@@ -249,7 +354,7 @@ fn body_turn(f: &Fighter, track: &PlayerTrack, first: Frame, i: usize) -> Option
     let joint = || f.assets.script_bone(moves::BODY_PART, true);
     if s.state == TUMBLING {
         let (x, y) = (s.velocity[0] + s.knockback[0], s.velocity[1] + s.knockback[1]);
-        return Some((joint(), s.facing * svr_render3d::trig::atan2(x, y)));
+        return Some((joint(), s.facing * atan2(x, y)));
     }
     if let Some(ball) = rolling(f, track, i) {
         return Some((f.assets.script_bone(ROLLING_PART, true), ball.angle));

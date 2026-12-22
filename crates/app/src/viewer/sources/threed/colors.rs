@@ -144,7 +144,9 @@ fn one(
         let changed = before.is_some_and(|b| b.state != now.state || now.state_age < b.state_age && !goes_on);
         // (but for the techs and bounces, which show age 0 though the collision phase made them)
         let late = changed
-            && !before.is_some_and(|b| colanim::full_charge(&f.assets.code, b.state, now.state))
+            && !before.is_some_and(|b| {
+                colanim::full_charge(&f.assets.code, b.state, now.state) || colanim::early(b.state, now.state)
+            })
             && (now.state_age > 0.0
                 || colanim::FROM_COLLISION.contains(&now.state)
                 || before.is_some_and(|b| rollout::begins_late(&f.assets.code, b.state, now.state)));

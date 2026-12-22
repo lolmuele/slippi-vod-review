@@ -520,6 +520,8 @@ pub struct FighterAssets {
     pub shield_pose: Option<Vec<Srt>>,
     /// Sheik's poses with her chain held out, on the ground and in the air.
     pub chain_poses: Option<[Vec<Srt>; 2]>,
+    /// Its legs, for standing on floors that lean.
+    pub legs: Option<crate::stand::Legs>,
     /// The frames the shield takes to go up.
     pub shield_raise: f32,
     /// How the common data says bodies are posed.
@@ -782,6 +784,7 @@ impl FighterAssets {
             blends,
             shield_pose,
             chain_poses,
+            legs: crate::stand::Legs::parse(&data.archive, data.root()),
             shield_raise: 0.0,
             posing,
             wardrobe,

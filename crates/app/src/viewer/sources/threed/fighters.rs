@@ -18,6 +18,7 @@ use svr_render3d::copies::KIRBY;
 use svr_render3d::effects::PosedEffect;
 use svr_render3d::effects::events::{ScreenKo, StarKo};
 use svr_render3d::fighter::{FighterAssets, NANA, character_code};
+use svr_render3d::ground::Ground;
 use svr_render3d::iso::GameFiles;
 use svr_render3d::model::{Pass, WorldMesh};
 use svr_render3d::respawn::Platform;
@@ -75,14 +76,16 @@ pub struct Fighter {
     pub cues: super::wear::Cues,
     /// Its hair, cape or tail as last shown.
     pub hangs: hang::Last,
+    /// The stage's ground.
+    pub ground: Arc<Ground>,
     /// The chain it holds, as last worked out.
     pub chain: super::chains::Last,
     /// The platform it comes back on (one for all of them).
     pub platform: Option<Arc<Platform>>,
 }
 
-/// Load every model of `cast` (on the loader thread).
-pub fn load(files: &mut GameFiles, cast: &Cast) -> Result<Vec<Fighter>, String> {
+/// Load every model of `cast`, who stand on `ground` (on the loader thread).
+pub fn load(files: &mut GameFiles, cast: &Cast, ground: &Arc<Ground>) -> Result<Vec<Fighter>, String> {
     let mut out = Vec::new();
     // the executable's motion tables, read once for every fighter
     let motion = svr_render3d::motion::MotionTables::load(files).ok();
@@ -115,6 +118,7 @@ pub fn load(files: &mut GameFiles, cast: &Cast) -> Result<Vec<Fighter>, String> 
             cues: Default::default(),
             hangs: hang::Last::default(),
             chain: Default::default(),
+            ground: ground.clone(),
             platform: platform.clone(),
         });
     }
@@ -294,14 +298,18 @@ pub fn pose(
                 },
                 None => None,
             };
-            // (Mr. Game & Watch stays as he was)
-            let turned = match screen_at {
+            let yaw = match screen_at {
                 Some(_) if a.thickness.is_none() => std::f32::consts::PI,
                 _ => track.map_or(0.0, |t| puppets::turned(f, t, i)),
             };
+            // (Mr. Game & Watch stays as he was)
+            let turned = match screen_at {
+                Some(_) if a.thickness.is_none() => Mat4::from_rotation_y(yaw),
+                _ => track.map_or(Mat4::IDENTITY, |t| puppets::attitude(f, t, i)),
+            };
             let [dx, dy] = colors.get(k).map_or([0.0; 2], |c| c.shake);
             let at = screen_at.unwrap_or(Vec3::new(s.x + dx, s.y + dy, depth));
-            let place = Mat4::from_translation(at) * Mat4::from_rotation_y(turned);
+            let place = Mat4::from_translation(at) * turned;
             let joints = a.placed(&puppet, place);
             let posed = a.posed(joints, puppet.animation, puppet.matched, &worn, sway.as_ref());
             let [r, g, b] = port_rgb(track.map_or(0, |t| t.port));
@@ -336,7 +344,7 @@ pub fn pose(
                 tint: Some(st.tint())
                     .filter(|t| t[3] > 0.0)
                     .unwrap_or_else(|| colors::tint(table, shade, &color)),
-                shine: colors::light(&color, turned),
+                shine: colors::light(&color, yaw),
                 shield,
                 platform,
                 caster,

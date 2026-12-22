@@ -32,6 +32,7 @@ use std::sync::{Arc, Mutex};
 use svr_core::Frame;
 use svr_render3d::camera::{Bounds, Camera};
 use svr_render3d::gamecam::{QuakeModel, StageCamera, projection_for, screen_ko_quake_delay};
+use svr_render3d::ground::Ground;
 use svr_render3d::iso::GameFiles;
 use svr_render3d::model::Pass;
 use svr_render3d::stage::{StageFile, stage_file};
@@ -112,7 +113,7 @@ pub fn load(iso: &Path, stage: u16, cast: &Cast) -> Result<Scene, String> {
         .flat_map(|m| m.pos.iter().copied())
         .collect();
     let bounds = Bounds::of_points(&all).ok_or("the stage has nothing to draw")?;
-    let fighters = fighters::load(&mut files, cast)?;
+    let fighters = fighters::load(&mut files, cast, &Arc::new(Ground::of(&stage.file)))?;
     // (for matches of up to an hour)
     let shakes = svr_render3d::stage_play::last_shakes(&stage.file, 60 * 60 * 60);
     Ok(Scene {
@@ -241,7 +242,6 @@ impl ThreeDSource {
             .spawn(move || {
                 let scene = load(&path, stage, &cast).map(|mut s| {
                     s.items = items::load(&path, &kinds);
-                    s.items.ground = svr_render3d::chain::Ground::of(&s.stage.file);
                     wear::fit(&mut s.fighters, &s.items, &frames);
                     copying::fit(&mut s.fighters, &frames.players, &stars);
                     s.winds = hang::Winds::new(&s.fighters, &frames.players, air, &s.stage.file);

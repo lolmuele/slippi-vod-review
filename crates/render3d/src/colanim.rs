@@ -162,6 +162,13 @@ pub fn body_kept_from(before: u16, now: u16) -> bool {
 /// bouncing off a wall or ceiling. Their first colour step comes with the next frame.
 pub const FROM_COLLISION: [u16; 10] = [199, 200, 201, 202, 203, 204, 247, 248, 249, 250];
 
+/// Whether the animation phase makes `state` out of `before` though it shows age 1: getting up
+/// from a bounce on the floor, which its end does (`ftCo_DownBound_Anim`). It has the frame's
+/// colour step after its first commands.
+pub fn early(before: u16, state: u16) -> bool {
+    matches!(before, 183 | 191) && matches!(state, 186..=190 | 194..=198)
+}
+
 /// The colour animation the common actions' code starts when it enters `state` from `before`:
 /// coming back, appearing, the techs in place, on a wall and on a ceiling (not the rolling
 /// ones, nor the wall jump out of a wall tech).
@@ -792,6 +799,13 @@ mod tests {
 
     fn cmd(code: u32, low: u32) -> u32 {
         code << 26 | low
+    }
+
+    #[test]
+    fn getting_up_from_a_bounce_is_early() {
+        assert!(early(183, 196) && early(191, 187));
+        // out of lying there: by input
+        assert!(!early(184, 196) && !early(183, 184) && !early(183, 75));
     }
 
     #[test]

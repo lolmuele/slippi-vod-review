@@ -172,9 +172,8 @@ fn camera_bone(fighters: &[fighters::Fighter], game: &GameFrames, track: usize, 
         .iter()
         .find(|f| f.track == track && f.character == s.character)?;
     let puppet = puppets::puppet(f, t, game.first, i, &|_| None)?;
-    let place =
-        Mat4::from_translation(Vec3::new(s.x, s.y, 0.0)) * Mat4::from_rotation_y(puppets::turned(f, t, i));
-    f.assets.camera_point(&f.assets.placed(&puppet, place))
+    f.assets
+        .camera_point(&f.assets.placed(&puppet, puppets::place(f, t, i)?))
 }
 
 /// Where `at` is in the game's picture (640 by 480, from the top left), which is as big as fits

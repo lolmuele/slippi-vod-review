@@ -26,6 +26,8 @@ const REBIRTH: u16 = 12;
 pub struct Cues {
     /// The variables its scripts set for its code: frame index, which, value.
     vars: Vec<(usize, u8, u32)>,
+    /// How its script says it stands on the floor, from which frame index on.
+    standing: Vec<(usize, Standing)>,
     /// How many needles Sheik has, from which frame index on.
     needles: Vec<(usize, u32)>,
     /// Whose charge is full ([`svr_render3d::charged`]), from which frame index on.
@@ -36,7 +38,23 @@ pub struct Cues {
     shakes: Vec<(usize, Quake)>,
 }
 
+/// How a fighter stands on a floor that leans (see [`svr_render3d::stand`]).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Standing {
+    /// Command 52's value.
+    pub feet: u8,
+    /// Variable 3: its move follows the floor.
+    pub follows: bool,
+}
+
 impl Cues {
+    /// How it stands on the floor on frame index `i`.
+    pub fn standing(&self, i: usize) -> Standing {
+        let k = self.standing.partition_point(|(n, _)| *n <= i);
+        let last = k.checked_sub(1).and_then(|k| self.standing.get(k));
+        last.map_or(Standing::default(), |(_, s)| *s)
+    }
+
     /// The last value variable `idx` was set to on the frame indices `over`, and when.
     pub fn var(&self, idx: u8, over: std::ops::RangeInclusive<usize>) -> Option<(usize, u32)> {
         let end = self.vars.partition_point(|(i, ..)| i <= over.end());
@@ -318,6 +336,22 @@ fn over(
         if matches!(a.code.as_str(), "Fx" | "Fc") && events.iter().any(|e| fires(s.state, e)) {
             cues.shots.push(i);
         }
+        let was = cues.standing(i);
+        let mut now = was;
+        if starts {
+            now.feet = 0;
+            now.follows &= begins_with(a, before, s) == Begins::Carried;
+        }
+        for e in &events {
+            match *e {
+                Event::Feet { on } => now.feet = on,
+                Event::Var { idx: 3, value } => now.follows = value != 0,
+                _ => {}
+            }
+        }
+        if now != was {
+            cues.standing.push((i, now));
+        }
         cues.vars.extend(events.iter().filter_map(|e| match *e {
             Event::Var { idx, value } => Some((i, idx, value)),
             _ => None,
@@ -384,8 +418,19 @@ mod tests {
     use super::*;
 
     #[test]
+    fn how_a_fighter_stands_holds_until_the_next_word() {
+        let on = |feet| Standing { feet, follows: false };
+        let c = Cues {
+            standing: vec![(3, on(3)), (9, on(0))],
+            ..Cues::default()
+        };
+        assert_eq!([0, 3, 8, 9].map(|i| c.standing(i).feet), [0, 3, 3, 0]);
+    }
+
+    #[test]
     fn what_scripts_set_is_found_by_frame() {
         let c = Cues {
+            standing: Vec::new(),
             vars: vec![(5, 1, 1), (8, 3, 1), (20, 1, 0)],
             needles: vec![(4, 1), (9, 2)],
             full: vec![(7, Some("Sk")), (12, None)],

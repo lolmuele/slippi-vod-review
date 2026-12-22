@@ -98,6 +98,9 @@ pub enum Event {
     BodyHidden { hidden: bool },
     /// What Kirby wears on his head is drawn or not (code 53).
     HatShown { on: bool },
+    /// Which feet stand on the floor (the lowest two bits), or whether the body lies along it
+    /// (the third; code 52).
+    Feet { on: u8 },
     /// A picture on the model (a face), and maybe another, set to a frame of their animation
     /// (code 40).
     Face { which: u8, also: Option<u8>, frame: u16 },
@@ -222,6 +225,7 @@ impl Script {
                     | Event::BodyHidden { .. }
                     | Event::HatShown { .. }
                     | Event::Face { .. }
+                    | Event::Feet { .. }
             )
         };
         self.between(None, t).into_iter().filter(lasts).collect()
@@ -541,6 +545,8 @@ impl Run<'_, '_> {
             37 => Event::BodyHidden {
                 hidden: w & 0x03ff_ffff != 0,
             },
+            // `ftAction_80072C6C`
+            52 => Event::Feet { on: (w & 0xff) as u8 },
             53 => Event::HatShown {
                 on: w & 0x03ff_ffff != 0,
             },
