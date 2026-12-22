@@ -380,12 +380,11 @@ mod tests {
             let rest = if quits {
                 "exit 0"
             } else {
-                "echo '[CURRENT_FRAME] 1239'\necho '[CURRENT_FRAME] 1240'\n\
+                "trap 'kill $cat; exit 0' INT TERM\ncat \"$2/Pipes/svr\" > \"$2/pressed\" & cat=$!\n\
+                 echo '[CURRENT_FRAME] 1239'\necho '[CURRENT_FRAME] 1240'\n\
                  while true; do sleep 0.05; done"
             };
-            let script = format!(
-                "#!/bin/sh\ntrap 'kill $cat; exit 0' INT TERM\ncat \"$2/Pipes/svr\" > \"$2/pressed\" & cat=$!\n{rest}\n"
-            );
+            let script = format!("#!/bin/sh\n{rest}\n");
             std::fs::write(&exe, script).unwrap();
             std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o755)).unwrap();
             let mut iso = b"GALE01\0\x02".to_vec();
