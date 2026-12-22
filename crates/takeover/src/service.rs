@@ -222,10 +222,9 @@ impl Service<'_> {
         }
         #[cfg(target_os = "linux")]
         let window = spot.and_then(|s| crate::window::Placer::new(child.id(), s));
-        #[cfg(target_os = "linux")]
-        {
-            controls.borderless = window.is_some();
-        }
+        #[cfg(not(target_os = "linux"))]
+        let window: Option<()> = None;
+        controls.borderless = window.is_some();
         self.running = Some(Running {
             #[cfg(target_os = "linux")]
             window,
