@@ -45,6 +45,13 @@ pub struct PlayerState {
     pub misc: f32,
     /// The knockback velocity (x, y; Slippi ≥ 3.5, else zero).
     pub knockback: [f32; 2],
+    /// The velocity of its own movement (x in the air, y; Slippi ≥ 3.5, else zero).
+    pub velocity: [f32; 2],
+    /// The stick as the game read it on this frame (−1 to 1 each way).
+    pub stick: [f32; 2],
+    /// The animation it plays, as its number in the fighter's action table (Slippi ≥ 3.11):
+    /// `Some(None)` when it plays none.
+    pub animation: Option<Option<u16>>,
     /// External character id; changes when Zelda/Sheik transform.
     pub character: u8,
     /// The five state bit-flag bytes (Slippi ≥ 2.0).
@@ -169,6 +176,16 @@ fn read_state(data: &Data, row: usize) -> PlayerState {
             .as_ref()
             .and_then(|v| Some([at!(v.knockback_x, row)?, at!(v.knockback_y, row)?]))
             .unwrap_or_default(),
+        velocity: post
+            .velocities
+            .as_ref()
+            .and_then(|v| Some([at!(v.self_x_air, row)?, at!(v.self_y, row)?]))
+            .unwrap_or_default(),
+        stick: [
+            at!(data.pre.joystick.x, row).unwrap_or_default(),
+            at!(data.pre.joystick.y, row).unwrap_or_default(),
+        ],
+        animation: opt_at!(post.animation_index, row).map(|i| u16::try_from(i).ok()),
         character: melee::external_character(internal).unwrap_or(u8::MAX),
         flags: post.state_flags.as_ref().and_then(|f| {
             Some([

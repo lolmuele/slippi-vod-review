@@ -38,6 +38,7 @@ pub mod effects;
 pub mod held;
 pub mod item;
 pub mod particles;
+pub mod puppet;
 pub mod script;
 pub mod still;
 pub mod thrown;

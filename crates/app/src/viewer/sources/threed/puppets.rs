@@ -1,0 +1,173 @@
+//! What the fighters' bodies do on each frame of the replay, for [`svr_render3d::puppet`]: the
+//! drawing, the effects, the held items and the trails all take a fighter's joints from here.
+
+use super::super::twod::frames::{PlayerState, PlayerTrack};
+use super::fighters::Fighter;
+use glam::{Mat4, Vec3};
+use std::f32::consts::{FRAC_PI_2, PI};
+use svr_core::Frame;
+use svr_render3d::actions::stand_in;
+use svr_render3d::effects::moves;
+use svr_render3d::fighter::FighterAssets;
+use svr_render3d::puppet::{Moment, Puppet};
+use svr_render3d::still;
+
+/// Who holds a fighter on a frame index.
+pub(super) type Thrower<'a> = &'a dyn Fn(usize) -> Option<&'a FighterAssets>;
+
+/// Whether `f` has something to play in `s`'s action.
+fn animated(f: &FighterAssets, s: &PlayerState) -> bool {
+    let recorded = s
+        .animation
+        .flatten()
+        .is_some_and(|e| f.actions.of_entry(&f.anims, usize::from(e)).is_some());
+    recorded || f.actions.animation(&f.anims, s.state).is_some() || stand_in(s.state).is_some()
+}
+
+/// The frame index whose action poses `f` on frame index `i`: `i`, or the last one with an
+/// animation when its action has none and keeps the pose; `None` when it isn't drawn.
+pub(super) fn posed_by(f: &Fighter, track: &PlayerTrack, i: usize, held: bool) -> Option<usize> {
+    let s = track.at(i)?;
+    if held || animated(&f.assets, s) {
+        return Some(i);
+    }
+    if still::hidden(s.state) {
+        return None;
+    }
+    let kept = still::keeps_pose(s.state)
+        .then(|| still::held_from(i, |j| track.at(j).is_some_and(|p| animated(&f.assets, p))))
+        .flatten();
+    Some(kept.unwrap_or(i))
+}
+
+/// Fighter `f`'s joints on frame index `i`, before it is placed; `None` when it isn't drawn.
+pub(super) fn puppet<'a>(
+    f: &'a Fighter,
+    track: &'a PlayerTrack,
+    first: Frame,
+    i: usize,
+    thrower: Thrower<'a>,
+) -> Option<Puppet> {
+    let at = |j: usize| {
+        let by = thrower(j);
+        let j = posed_by(f, track, j, by.is_some())?;
+        let s = track.at(j).filter(|s| s.character == f.character)?;
+        let ahead = if s.facing < 0.0 { -1.0 } else { 1.0 };
+        let before = j.checked_sub(1).and_then(|p| track.at(p));
+        Some(Moment {
+            state: s.state,
+            age: s.state_age,
+            airborne: s.airborne,
+            animation: s.animation,
+            // (counted down before the frame's animations run)
+            frozen: before.is_some_and(|p| p.hitlag > 1.0),
+            stick: [s.stick[0] * ahead, s.stick[1]],
+            drift: s.velocity[0] * ahead,
+            turn: body_turn(f, track, first, j),
+            thrower: by,
+        })
+    };
+    f.assets.puppet(i, &at)
+}
+
+/// Kirby's and Jigglypuff's jumps in the air (Kirby's with a hat after his own).
+fn jumps_in_air(code: &str, state: u16) -> bool {
+    match code {
+        "Kb" => (341..=350).contains(&state),
+        "Pr" => (341..=345).contains(&state),
+        _ => false,
+    }
+}
+
+/// Fox's and Falco's turns in the shine.
+fn shine_turn(code: &str, state: u16) -> bool {
+    matches!(code, "Fx" | "Fc") && matches!(state, 364 | 369)
+}
+/// Their attribute with the frames a shine's turn takes.
+const SHINE_TURN: u16 = 0x9c;
+
+/// How far fighter `f` is turned about the vertical on frame index `i`: the way it faces, or on
+/// its way round when its action's code turns it (`ft_800CB6EC`, `ftFx_SpecialLw_Turn`).
+pub(super) fn turned(f: &Fighter, track: &PlayerTrack, i: usize) -> f32 {
+    let Some(s) = track.at(i) else { return FRAC_PI_2 };
+    let faces = s.facing * FRAC_PI_2;
+    let code = f.assets.code.as_str();
+    let (jump, shine) = (jumps_in_air(code, s.state), shine_turn(code, s.state));
+    if !jump && !shine {
+        return faces;
+    }
+    // back to the action's first frame, counting the frames it moved on
+    let mut start = i;
+    let mut frames = 0;
+    while let Some(p) = start.checked_sub(1).and_then(|p| track.at(p)) {
+        let now = track.at(start).unwrap_or(s);
+        if p.state != s.state || now.state_age < p.state_age || i - start > 120 {
+            break;
+        }
+        frames += i32::from(p.hitlag <= 0.0);
+        start -= 1;
+    }
+    // (the way it faced as the action started: a turn's first frame may already show the other)
+    let was = start
+        .checked_sub(1)
+        .and_then(|p| track.at(p))
+        .map_or(s.facing, |p| p.facing);
+    let first = track.at(start).unwrap_or(s);
+    let whole = if jump {
+        // only with the stick held back
+        let from = f.assets.special_attribute(4).unwrap_or(f32::MAX);
+        if first.stick[0] * first.facing >= -from {
+            return faces;
+        }
+        // (its first step is taken as it starts)
+        frames += 1;
+        f.assets.special_attribute_int(0).map(|n| n as f32)
+    } else {
+        f.assets.special_attribute(SHINE_TURN)
+    };
+    let was = if jump { first.facing } else { was };
+    match whole.filter(|n| *n > 0.0) {
+        Some(n) => was * FRAC_PI_2 - PI * (frames as f32 / n).min(1.0),
+        None => faces,
+    }
+}
+
+/// Where fighter `f` stands on frame index `i` and which way it is turned.
+pub(super) fn place(f: &Fighter, track: &PlayerTrack, i: usize) -> Option<Mat4> {
+    let s = track.at(i)?;
+    Some(Mat4::from_translation(Vec3::new(s.x, s.y, 0.0)) * Mat4::from_rotation_y(turned(f, track, i)))
+}
+
+/// Fighter `f`'s joints in the world on frame `n`, `None` when it isn't drawn.
+pub(super) fn joints(f: &Fighter, track: &PlayerTrack, first: Frame, n: Frame) -> Option<Vec<Mat4>> {
+    let i = usize::try_from(n - first).ok()?;
+    let p = puppet(f, track, first, i, &|_| None)?;
+    Some(f.assets.placed(&p, place(f, track, i)?))
+}
+
+/// The longest an action's turn is followed back (longer than any lasts).
+const LOOK_BACK: i32 = 600;
+/// `DamageFlyRoll`.
+const TUMBLING: u16 = 91;
+
+/// How an action's code turns fighter `f`'s body on frame index `i` (joint, x rotation): in
+/// Firefox (see `svr_render3d::effects::moves::body_turn`), and tumbling head first along its way
+/// (`ftCo_DamageFlyRoll_Phys`).
+fn body_turn(f: &Fighter, track: &PlayerTrack, first: Frame, i: usize) -> Option<(usize, f32)> {
+    let s = track.at(i)?;
+    let joint = || f.assets.script_bone(moves::BODY_PART, true);
+    if s.state == TUMBLING {
+        let (x, y) = (s.velocity[0] + s.knockback[0], s.velocity[1] + s.knockback[1]);
+        return Some((joint(), s.facing * x.atan2(y)));
+    }
+    moves::body_turn(&f.assets.code, s.state, 0.0)?;
+    let n = first + i32::try_from(i).ok()?;
+    let at = |g: Frame| track.at(usize::try_from(g - first).ok()?);
+    // back to where the state started
+    let mut from = n;
+    while from > n - LOOK_BACK && at(from - 1).is_some_and(|p| p.state == s.state) {
+        from -= 1;
+    }
+    let angle = super::effects::travel_angle(track, first, from, n);
+    Some((joint(), moves::body_turn(&f.assets.code, s.state, angle)?))
+}

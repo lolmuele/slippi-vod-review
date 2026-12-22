@@ -42,7 +42,7 @@ pub struct Sprite {
     /// Cut out by its alpha test: drawn before the others, writing depth.
     pub edge: bool,
     pub nearest: bool,
-    /// Texture repeats mirrored (the coordinates run to 2).
+    /// Texture repeats mirrored (the coordinates run over two repeats).
     pub mirror: [bool; 2],
     /// Its place in the game's drawing order: [`Order`].
     pub order: Order,
@@ -120,7 +120,8 @@ fn sprite(p: &Particle, bank: &ParticleBank, right: Vec3, up: Vec3, view_proj: M
     let uv = uv.map(|[u, v]| {
         [
             if mirror[0] { u * 2.0 } else { u },
-            if mirror[1] { v * 2.0 } else { v },
+            // (one repeat further down than across: `psDispParticles`' texture matrix)
+            if mirror[1] { v * 2.0 + 1.0 } else { v },
         ]
     });
     let image = if p.has(kind::HAS_TEXTURE) {

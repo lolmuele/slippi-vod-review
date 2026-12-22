@@ -105,6 +105,8 @@ pub struct Source<'a> {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ActionMap {
     pub states: Vec<Option<StateAnimation>>,
+    /// Every action-table entry's own animation (what a replay's animation number names).
+    pub entries: Vec<Option<StateAnimation>>,
 }
 
 impl ActionMap {
@@ -112,28 +114,33 @@ impl ActionMap {
     /// source whose entry at the state's index has an animation is used (Nana's own table, then
     /// Popo's at the same index, as melee-3d-viewer's `fighter.ts` does).
     pub fn build(code: &str, motion: &MotionTables, anims: &[Animation], sources: &[Source]) -> ActionMap {
+        let entry = |index: usize| {
+            sources.iter().find_map(|src| {
+                let e = src.table.entries.get(index)?;
+                if !e.has_animation() || e.is_throw_victim() {
+                    return None;
+                }
+                let end = src.first.saturating_add(src.count).min(anims.len());
+                let i = anims
+                    .get(src.first..end)?
+                    .iter()
+                    .position(|a| a.offset == e.offset)?;
+                Some(StateAnimation {
+                    animation: src.first + i,
+                    flags: e.flags,
+                })
+            })
+        };
+        let most = sources.iter().map(|s| s.table.entries.len()).max();
+        let entries: Vec<_> = (0..most.unwrap_or(0)).map(entry).collect();
         let n = usize::from(COMMON_STATES) + motion.own_states(code);
         let states = (0..n)
             .map(|s| {
                 let index = motion.animation_index(code, u16::try_from(s).ok()?)?;
-                sources.iter().find_map(|src| {
-                    let e = src.table.entries.get(index)?;
-                    if !e.has_animation() || e.is_throw_victim() {
-                        return None;
-                    }
-                    let end = src.first.saturating_add(src.count).min(anims.len());
-                    let i = anims
-                        .get(src.first..end)?
-                        .iter()
-                        .position(|a| a.offset == e.offset)?;
-                    Some(StateAnimation {
-                        animation: src.first + i,
-                        flags: e.flags,
-                    })
-                })
+                entries.get(index).copied().flatten()
             })
             .collect();
-        ActionMap { states }
+        ActionMap { states, entries }
     }
 
     /// The animation of action state `state` and its flags; by name when the map is empty.
@@ -142,6 +149,12 @@ impl ActionMap {
             return animation_for(anims, state).map(|a| (a, 0));
         }
         let s = (*self.states.get(usize::from(state))?)?;
+        Some((anims.animations.get(s.animation)?, s.flags))
+    }
+
+    /// The animation of action-table entry `entry` and its flags.
+    pub fn of_entry<'a>(&self, anims: &'a AnimationFile, entry: usize) -> Option<(&'a Animation, u32)> {
+        let s = (*self.entries.get(entry)?)?;
         Some((anims.animations.get(s.animation)?, s.flags))
     }
 

@@ -12,6 +12,7 @@ use super::colors::Colors;
 use super::fighters::{Fighter, shown};
 use super::item_effects;
 use super::items::Places;
+use super::puppets;
 use glam::{Mat3, Mat4, Vec2, Vec3};
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -242,15 +243,7 @@ impl<'a> Joints<'a> {
         if let Some(j) = self.posed.borrow().get(&n) {
             return Some(j.clone());
         }
-        let s = self.track.at(usize::try_from(n - self.first).ok()?)?;
-        let place =
-            Mat4::from_translation(Vec3::new(s.x, s.y, 0.0)) * Mat4::from_rotation_y(s.facing * FRAC_PI_2);
-        let turn = body_turn(self.fighter, self.track, self.first, n);
-        let (j, _, _) = self
-            .fighter
-            .assets
-            .pose_joints_turned(s.state, s.state_age, s.airborne, place, turn);
-        let j = Rc::new(j);
+        let j = Rc::new(puppets::joints(self.fighter, self.track, self.first, n)?);
         self.posed.borrow_mut().insert(n, j.clone());
         Some(j)
     }
@@ -636,10 +629,7 @@ pub(super) fn particles(lib: &EffectLibrary, run: &Run, seed: u64, age: i32, out
 
 /// A fighter's middle on a frame (the mean of its joints), `None` when it isn't drawn.
 fn middle(f: &Fighter, track: &PlayerTrack, first: Frame, frame: Frame) -> Option<Vec3> {
-    let s = track.at(usize::try_from(frame - first).ok()?)?;
-    let place = Mat4::from_translation(Vec3::new(s.x, s.y, 0.0))
-        * Mat4::from_rotation_y(s.facing * std::f32::consts::FRAC_PI_2);
-    let (joints, _, _) = f.assets.pose_joints(s.state, s.state_age, s.airborne, place);
+    let joints = puppets::joints(f, track, first, frame)?;
     let points: Vec<Vec3> = joints
         .iter()
         .map(|m| m.transform_point3(Vec3::ZERO))
@@ -738,9 +728,6 @@ fn touching(
             .at(usize::try_from(n - game.first).ok()?)?;
         shown(&models, j, s.character).then_some(*s)
     };
-    let place = |s: &PlayerState| {
-        Mat4::from_translation(Vec3::new(s.x, s.y, 0.0)) * Mat4::from_rotation_y(s.facing * FRAC_PI_2)
-    };
     let victim = fighters.get(k)?;
     let mut best: Option<(f32, Vec3, Hitbox)> = None;
     for (j, o) in fighters.iter().enumerate() {
@@ -755,15 +742,16 @@ fn touching(
         if on.iter().all(Option::is_none) {
             continue;
         }
-        let (joints, _, _) = o.assets.pose_joints(s.state, s.state_age, s.airborne, place(&s));
+        let Some(track) = game.players.get(o.track) else {
+            continue;
+        };
+        let Some(joints) = puppets::joints(o, track, game.first, hit) else {
+            continue;
+        };
         // last frame's hitboxes, where the same action ran on
         let last = state(j, hit - 1).filter(|p| p.state == s.state && p.state_age <= s.state_age);
         let last_on = last.map(|p| hits::active(script, p.state_age));
-        let last_joints = last.map(|p| {
-            o.assets
-                .pose_joints(p.state, p.state_age, p.airborne, place(&p))
-                .0
-        });
+        let last_joints = last.and_then(|_| puppets::joints(o, track, game.first, hit - 1));
         for (id, h) in on.iter().enumerate() {
             let Some(h) = h else { continue };
             let scale = if h.ignore_scale { 1.0 } else { o.assets.scale };
@@ -1198,9 +1186,8 @@ fn shield_centre(
     frame: Frame,
 ) -> Option<Vec3> {
     let feet = Vec3::new(s.x, s.y, 0.0);
-    let place = Mat4::from_translation(feet) * Mat4::from_rotation_y(s.facing * FRAC_PI_2);
     let joint = f.assets.shield_joint.and_then(|j| {
-        let (joints, _, _) = f.assets.pose_joints(s.state, s.state_age, s.airborne, place);
+        let joints = puppets::joints(f, track, first, frame)?;
         let p = joints.get(j)?.transform_point3(Vec3::ZERO);
         (p.is_finite() && p.distance(feet) > SHIELD_OFF_THE_FEET).then_some(p)
     });
@@ -1260,25 +1247,10 @@ fn smoke(lib: &EffectLibrary, fighters: &[Fighter], game: &GameFrames, frame: Fr
 /// The longest a move's effect is followed back (longer than any move lasts).
 const MOVE_LOOKBACK: i32 = 600;
 
-/// How a move's code turns fighter `f`'s body on frame `n` (joint, x rotation; see
-/// `svr_render3d::effects::moves::body_turn`).
-pub(super) fn body_turn(f: &Fighter, track: &PlayerTrack, first: Frame, n: Frame) -> Option<(usize, f32)> {
-    let at = |g: Frame| track.at(usize::try_from(g - first).ok()?);
-    let s = at(n)?;
-    moves::body_turn(&f.assets.code, s.state, 0.0)?;
-    // back to where the state started
-    let mut from = n;
-    while from > n - MOVE_LOOKBACK && at(from - 1).is_some_and(|p| p.state == s.state) {
-        from -= 1;
-    }
-    let turn = moves::body_turn(&f.assets.code, s.state, travel_angle(track, first, from, n))?;
-    Some((f.assets.script_bone(moves::BODY_PART, true), turn))
-}
-
 /// The fighter's travel angle on frame `n` as Firefox's code keeps it: the angle of its path
 /// from level, measured toward the way it faces (from the replay's positions; straight up when
 /// it hasn't moved since `from`).
-fn travel_angle(track: &PlayerTrack, first: Frame, from: Frame, n: Frame) -> f32 {
+pub(super) fn travel_angle(track: &PlayerTrack, first: Frame, from: Frame, n: Frame) -> f32 {
     let at = |g: Frame| track.at(usize::try_from(g - first).ok()?).copied();
     for g in (from + 1..=n).rev() {
         let (Some(a), Some(b)) = (at(g - 1), at(g)) else {
@@ -1603,13 +1575,10 @@ fn trails(fighters: &[Fighter], game: &GameFrames, frame: Frame, out: &mut Shown
                 keys.clear();
                 continue;
             }
-            let Some(s) = track.at(usize::try_from(g - game.first).unwrap_or(usize::MAX)) else {
+            let Some(joints) = puppets::joints(f, track, game.first, g) else {
                 keys.clear();
                 continue;
             };
-            let place = Mat4::from_translation(Vec3::new(s.x, s.y, 0.0))
-                * Mat4::from_rotation_y(s.facing * std::f32::consts::FRAC_PI_2);
-            let (joints, _, _) = f.assets.pose_joints(s.state, s.state_age, s.airborne, place);
             if let Some((key, sc)) = joints.get(desc.bone).and_then(Key::of_joint) {
                 keys.push(key);
                 scale = sc;

@@ -15,6 +15,7 @@ mod fighters;
 mod follow;
 mod item_effects;
 mod items;
+mod puppets;
 mod shade;
 
 use super::twod::frames::GameFrames;

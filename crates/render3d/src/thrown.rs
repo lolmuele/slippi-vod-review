@@ -19,11 +19,12 @@
 use crate::LoadError;
 use crate::actions::{ROOT_MOTION, Source, StateAnimation};
 use crate::anim::{Animation, Srt, Track, rest_pose, track};
-use crate::fighter::{FighterAssets, Posed};
+use crate::fighter::FighterAssets;
 use crate::hsd::archive::{Archive, Result};
 use crate::iso::GameFiles;
 use crate::motion::{COMMON_STATES, MotionTables};
 use crate::pose::pose;
+use crate::puppet::Puppet;
 use glam::Mat4;
 
 /// The common data file holding the part tables.
@@ -226,10 +227,10 @@ pub fn victim_pose(
 }
 
 impl FighterAssets {
-    /// This fighter as the victim of `thrower`'s throw: action state `state`, `frame` frames into
-    /// it (the state age, held at the animation's last frame), placed by `place`. `None` when
-    /// the thrower has no animation for that state or either fighter has no part table.
-    pub fn pose_thrown(&self, state: u16, frame: f32, place: Mat4, thrower: &FighterAssets) -> Option<Posed> {
+    /// This fighter's joints as the victim of `thrower`'s throw: action state `state`, `frame`
+    /// frames into it (the state age, held at the animation's last frame). `None` when the
+    /// thrower has no animation for that state or either fighter has no part table.
+    pub fn held_by(&self, state: u16, frame: f32, thrower: &FighterAssets) -> Option<Puppet> {
         let s = (*thrower.throws.victim.get(usize::from(state))?)?;
         let a = thrower.anims.animations.get(s.animation)?;
         let parts = self.throws.parts.as_ref()?;
@@ -237,21 +238,28 @@ impl FighterAssets {
         let len = a.tree.frame_count;
         let f = if frame.is_finite() { frame.max(0.0) } else { 0.0 };
         let f = if len > 0.0 { f.min(len) } else { f };
-        let srt = victim_pose(rest_pose(&self.model.tree), parts, a, s.flags, f);
-        let place = place * Mat4::from_scale(glam::Vec3::splat(self.scale));
-        let mut joints = pose(&self.model.tree, &srt, place);
-        // the game hangs the victim's XRotN on the thrower's hand and works its position back
-        // from there with their places in the model at rest (`ftCo_800DE508`)
+        Some(Puppet {
+            joints: victim_pose(rest_pose(&self.model.tree), parts, a, s.flags, f),
+            animation: Some((a.name.clone(), f)),
+            matched: true,
+            hangs: true,
+        })
+    }
+
+    /// Hang a victim's `joints` (the fighter at `place`, its size in it) where the game does: its
+    /// `XRotN` is on the thrower's hand and its position is worked back from there with their
+    /// places in the model at rest (`ftCo_800DE508`).
+    pub(crate) fn hang(&self, joints: &mut [Mat4], place: Mat4) {
+        let Some(parts) = &self.throws.parts else { return };
         if let (Some(t), Some(x)) = (parts.joint(TRANS_N), parts.joint(X_ROT_N)) {
             let rest = pose(&self.model.tree, &rest_pose(&self.model.tree), Mat4::IDENTITY);
             let at = |list: &[Mat4], j: usize| list.get(j).map(|m| m.w_axis.truncate());
-            if let (Some(t), Some(r), Some(now)) = (at(&rest, t), at(&rest, x), at(&joints, x)) {
+            if let (Some(t), Some(r), Some(now)) = (at(&rest, t), at(&rest, x), at(joints, x)) {
                 let hangs = place.transform_point3(glam::Vec3::new(0.0, r.y - t.y, r.z - t.z));
                 let by = Mat4::from_translation(hangs - now);
                 joints.iter_mut().for_each(|j| *j = by * *j);
             }
         }
-        Some(self.posed(joints, Some((a.name.clone(), f)), true))
     }
 }
 

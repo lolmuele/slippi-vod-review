@@ -9,7 +9,7 @@
 //! hides the others; every low-detail mesh is hidden). melee-3d-viewer's handling is not used.
 
 use crate::LoadError;
-use crate::actions::{ActionMap, ActionTable, ROOT_MOTION, Source};
+use crate::actions::{ActionMap, ActionTable, Source};
 use crate::anim::{AnimationFile, Srt};
 use crate::hsd::archive::{Archive, HsdError, Result};
 use crate::hsd::scene::{JointTree, load_joint};
@@ -273,6 +273,14 @@ impl FighterData {
         (v.is_finite() && v > 0.0 && v < 1000.0).then_some(1.2 * v)
     }
 
+    /// The shield pose's joint tree (`ftData` +0x20 → its first pointer), each joint's values.
+    pub fn shield_pose(&self) -> Option<Vec<Srt>> {
+        let a = &self.archive;
+        let p = a.ptr(self.root.checked_add(0x20)?).ok()??;
+        let tree = load_joint(a, a.ptr(p).ok()??).ok()?;
+        Some(crate::anim::rest_pose(&tree))
+    }
+
     /// The joint the shield sits on (`SBM_PlayerModelLookupTables` +0x11, HSDLib's `ShieldBone`);
     /// `None` when the file has no tables. It is a part number: the joint's index in the model's
     /// preorder list once the parts the model leaves out are taken out
@@ -472,6 +480,15 @@ pub struct FighterAssets {
     /// Where the fighter can be hit ([`crate::effects::hits::Hurtbox`]; empty when the file
     /// has none).
     pub hurtboxes: Vec<crate::effects::hits::Hurtbox>,
+    /// The frames each action-table entry's animation takes to take over
+    /// ([`crate::puppet::blend_frames`]).
+    pub blends: Vec<u8>,
+    /// The joints of the shield pose (`ftData` +0x20).
+    pub shield_pose: Option<Vec<Srt>>,
+    /// The frames the shield takes to go up.
+    pub shield_raise: f32,
+    /// How the common data says bodies are posed.
+    pub posing: crate::puppet::Posing,
 }
 
 /// The size of the common attribute block (the game's `ftCo_DatAttrs`).
@@ -568,6 +585,9 @@ impl FighterAssets {
         let aj = files.read(&aj_name).map_err(|e| LoadError::read(&aj_name, e))?;
         let mut anims = AnimationFile::parse(&aj);
         let own = anims.animations.len();
+        // Nana's animations and what goes with them are Popo's
+        let mut blends = crate::puppet::blend_frames(&data.archive, data.root(), 4096);
+        let mut shield_pose = data.shield_pose();
         let mut tables = vec![ActionTable::parse(&data.archive, data.root()).unwrap_or_default()];
         if code == NANA {
             // Nana's own file has only her special moves; the rest are Popo's
@@ -578,6 +598,8 @@ impl FighterAssets {
             anims.damaged += more.damaged;
             if let Ok(pp) = FighterData::load(files, "PlPp.dat") {
                 tables.push(ActionTable::parse(&pp.archive, pp.root()).unwrap_or_default());
+                blends = crate::puppet::blend_frames(&pp.archive, pp.root(), 4096);
+                shield_pose = shield_pose.or_else(|| pp.shield_pose());
             }
         }
         let sources: Vec<Source> = tables
@@ -648,7 +670,15 @@ impl FighterAssets {
                 m.material.diffuse = colour;
             }
         }
-        Ok(FighterAssets {
+        // (another count of joints than the model's: not this fighter's pose)
+        let shield_pose = shield_pose.filter(|p| p.len() == model.tree.joints.len());
+        blends.truncate(tables.iter().map(|t| t.entries.len()).max().unwrap_or(0));
+        let posing = files
+            .read(crate::thrown::COMMON_FILE)
+            .ok()
+            .and_then(|f| crate::puppet::Posing::parse(&Archive::parse(&f).ok()?))
+            .unwrap_or_default();
+        let mut assets = FighterAssets {
             code: code.to_owned(),
             model,
             prepared,
@@ -670,7 +700,13 @@ impl FighterAssets {
             attributes,
             special_attributes,
             hurtboxes,
-        })
+            blends,
+            shield_pose,
+            shield_raise: 0.0,
+            posing,
+        };
+        assets.shield_raise = assets.raise_frames();
+        Ok(assets)
     }
 
     /// The common attribute at byte `offset` (`None` past the file's block or when not a
@@ -766,7 +802,7 @@ impl FighterAssets {
     }
 
     /// The fighter's meshes (its accessory's too) with its joints at `joints`.
-    pub(crate) fn posed(&self, joints: Vec<Mat4>, animation: Option<(String, f32)>, matched: bool) -> Posed {
+    pub fn posed(&self, joints: Vec<Mat4>, animation: Option<(String, f32)>, matched: bool) -> Posed {
         let mut meshes = self.prepared.pose(&self.model.tree, &joints);
         let body = meshes.len();
         if let Some(a) = &self.accessory {
@@ -803,44 +839,13 @@ impl FighterAssets {
         place: Mat4,
         turn: Option<(usize, f32)>,
     ) -> (Vec<Mat4>, Option<(String, f32)>, bool) {
-        let matched = self.actions.animation(&self.anims, state);
-        let anim = matched.or_else(|| {
-            let held = crate::actions::stand_in(state).and_then(|s| self.actions.animation(&self.anims, s));
-            if held.is_some() {
-                return held;
-            }
-            let air = airborne
-                .then(|| self.actions.animation(&self.anims, 29))
-                .flatten();
-            air.or_else(|| self.actions.animation(&self.anims, 14))
-        });
-        let place = place * Mat4::from_scale(glam::Vec3::splat(self.scale));
-        match anim {
-            Some((a, flags)) => {
-                let len = a.tree.frame_count;
-                let f = if frame.is_finite() { frame.max(0.0) } else { 0.0 };
-                let f = if len > 0.0 && f > len {
-                    // a stand-in keeps looping; the state's own animation holds its last frame
-                    if matched.is_some() { len } else { f % len }
-                } else {
-                    f
-                };
-                let mut srt = a.tree.pose(&self.model.tree, f);
-                if flags & ROOT_MOTION != 0
-                    && let Some(j) = srt.get_mut(trans_n(&self.code))
-                {
-                    j.trans = [0.0; 3];
-                }
-                if let Some((j, x)) = turn
-                    && let Some(j) = srt.get_mut(j)
-                {
-                    j.rot[0] = x;
-                }
-                let joints = pose(&self.model.tree, &srt, place);
-                (joints, Some((a.name.clone(), f)), matched.is_some())
-            }
-            None => (bind_pose(&self.model.tree, place), None, false),
+        let mut p = self.animated(state, frame, airborne, None);
+        if let Some((j, x)) = turn
+            && let Some(j) = p.joints.get_mut(j)
+        {
+            j.rot[0] = x;
         }
+        (self.placed(&p, place), p.animation, p.matched)
     }
 
     /// The joint a held item is pinned to ([`crate::held`]).

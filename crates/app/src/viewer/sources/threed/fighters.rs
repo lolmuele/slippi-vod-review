@@ -5,11 +5,11 @@
 
 use super::super::twod::frames::{GameFrames, Hurtbox, PlayerState, PlayerTrack};
 use super::colors::{self, Colors, Shine};
+use super::puppets;
 use super::shade::Caster;
 use eframe::glow;
 use glam::{Mat4, Vec3};
 use svr_core::Frame;
-use svr_render3d::actions::stand_in;
 use svr_render3d::colanim;
 use svr_render3d::effects::events::StarKo;
 use svr_render3d::fighter::{FighterAssets, NANA, character_code};
@@ -17,7 +17,6 @@ use svr_render3d::iso::GameFiles;
 use svr_render3d::model::{Pass, WorldMesh};
 use svr_render3d::shapes::{placed, platform, sphere};
 use svr_render3d::status::{self, Status, port_rgb};
-use svr_render3d::still;
 use svr_render3d_gl::{Frame as GlFrame, StageRenderer, Style};
 
 /// External character ids of Zelda and Sheik (each can become the other mid-game).
@@ -211,24 +210,12 @@ pub fn pose(
             if !shown(&models, k, s.character) {
                 return Look::default();
             }
-            // a state without an animation: hidden, or the pose the fighter had (`still`)
             let a = &f.assets;
-            let animated = |s: &PlayerState| {
-                a.actions.animation(&a.anims, s.state).is_some() || stand_in(s.state).is_some()
+            let by = |j: usize| thrower(fighters, &models, game, j, k).map(|t| &t.assets);
+            // (an action without an animation: hidden, or the pose the fighter had, `still`)
+            let Some(puppet) = track.and_then(|t| puppets::puppet(f, t, game.first, i, &by)) else {
+                return Look::default();
             };
-            let mut held = s;
-            if !animated(s) && thrower(fighters, &models, game, i, k).is_none() {
-                if still::hidden(s.state) {
-                    return Look::default();
-                }
-                if still::keeps_pose(s.state)
-                    && let Some(t) = track
-                    && let Some(j) = still::held_from(i, |j| t.at(j).is_some_and(animated))
-                    && let Some(p) = t.at(j)
-                {
-                    held = p;
-                }
-            }
             let st = track.map_or_else(Status::default, |t| status(s, frame, t, i));
             // a star KO flies into the background
             let depth = match star.filter(|_| STAR_KO.contains(&s.state)) {
@@ -247,15 +234,11 @@ pub fn pose(
                 }
                 None => 0.0,
             };
+            let turned = track.map_or(0.0, |t| puppets::turned(f, t, i));
             let place = Mat4::from_translation(Vec3::new(s.x + st.shake(), s.y, depth))
-                * Mat4::from_rotation_y(s.facing * std::f32::consts::FRAC_PI_2);
-            // a throw's victim plays the thrower's animation for it (`svr_render3d::thrown`)
-            let posed = thrower(fighters, &models, game, i, k)
-                .and_then(|t| a.pose_thrown(s.state, s.state_age, place, &t.assets))
-                .unwrap_or_else(|| {
-                    let turn = track.and_then(|t| super::effects::body_turn(f, t, game.first, frame));
-                    a.pose_turned(held.state, held.state_age, held.airborne, place, turn)
-                });
+                * Mat4::from_rotation_y(turned);
+            let joints = a.placed(&puppet, place);
+            let posed = a.posed(joints, puppet.animation, puppet.matched);
             let [r, g, b] = port_rgb(track.map_or(0, |t| t.port));
             let shield = st.shielding().then(|| {
                 let at = centre(posed.meshes.get(..posed.body).unwrap_or(&posed.meshes))
