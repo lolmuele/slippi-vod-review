@@ -36,6 +36,18 @@ pub struct Cues {
     shots: Vec<usize>,
     /// The camera shakes its scripts ask for, by frame index.
     shakes: Vec<(usize, Quake)>,
+    /// What hits on the ground did to it, by frame index.
+    pub(super) struck: Vec<(usize, Blow)>,
+}
+
+/// A hit on a fighter standing on the ground, as far as the replay doesn't tell.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Blow {
+    pub knockback: f32,
+    /// The hurt action it started; a buried fighter keeps its pose.
+    pub action: u16,
+    /// It drove the fighter into the floor.
+    pub driven_in: bool,
 }
 
 /// How a fighter stands on a floor that leans (see [`svr_render3d::stand`]).
@@ -67,6 +79,12 @@ impl Cues {
     /// Whether the blaster is fired on frame index `i`.
     pub fn fires(&self, i: usize) -> bool {
         self.shots.binary_search(&i).is_ok()
+    }
+
+    /// The last hit on the ground up to frame index `i`, and when.
+    pub fn struck(&self, i: usize) -> Option<(usize, Blow)> {
+        let k = self.struck.partition_point(|(n, _)| *n <= i);
+        self.struck.get(k.checked_sub(1)?).copied()
     }
 
     /// The camera shakes asked for on frame index `i`.
@@ -442,6 +460,18 @@ mod tests {
                 (7, Quake::Small),
                 (9, Quake::Loop),
             ],
+            struck: [(4, 88), (9, 80)]
+                .map(|(i, action)| {
+                    (
+                        i,
+                        Blow {
+                            action,
+                            driven_in: false,
+                            knockback: 0.0,
+                        },
+                    )
+                })
+                .to_vec(),
         };
         assert_eq!(c.var(1, 0..=10), Some((5, 1)));
         assert_eq!(c.var(1, 0..=20), Some((20, 0)));
@@ -454,6 +484,11 @@ mod tests {
             [None, Some("Sk"), Some("Sk"), None]
         );
         assert!(c.fires(11) && !c.fires(7));
+        let struck = |i| c.struck(i).map(|(n, b)| (n, b.action));
+        assert_eq!(
+            [3, 4, 8, 9].map(struck),
+            [None, Some((4, 88)), Some((4, 88)), Some((9, 80))]
+        );
         assert_eq!(c.shakes(7).collect::<Vec<_>>(), [Quake::Large, Quake::Small]);
         assert_eq!(c.shakes(8).count(), 0);
     }

@@ -17,6 +17,7 @@ pub mod dispatch;
 pub mod events;
 pub mod hits;
 pub mod items;
+pub mod knock;
 pub mod launch;
 pub mod moves;
 

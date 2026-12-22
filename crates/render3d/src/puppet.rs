@@ -54,6 +54,18 @@ pub struct Posing {
     pub tilt_rate: f32,
     /// How far a body lying on a floor leans with it at most (+0x804, degrees there).
     pub lean_most: f32,
+    /// The slowest and fastest a block of ice in the air turns (+0x788, +0x78C; radians a frame).
+    pub ice_turns: [f32; 2],
+}
+
+impl Posing {
+    /// How far the ice around a frozen fighter has turned after `frames` in the air, `dice`
+    /// standing in for the game's own.
+    pub fn ice_turn(&self, frames: usize, dice: u32) -> f32 {
+        let [slow, fast] = self.ice_turns;
+        let part = (dice.wrapping_mul(0x9E37_79B9) >> 16) as f32 / 65536.0;
+        (frames as f32 * (slow + (fast - slow) * part)) % std::f32::consts::TAU
+    }
 }
 
 impl Default for Posing {
@@ -64,6 +76,7 @@ impl Default for Posing {
             lean_rate: 0.0,
             tilt_rate: 0.0,
             lean_most: 0.0,
+            ice_turns: [0.0; 2],
         }
     }
 }
@@ -83,6 +96,10 @@ impl Posing {
             lean_most: a
                 .f32(data.checked_add(0x804)?)
                 .map_or(0.0, |v| v.clamp(0.0, 90.0).to_radians()),
+            ice_turns: [0x788, 0x78c].map(|o| {
+                let v = data.checked_add(o).and_then(|p| a.f32(p).ok());
+                v.filter(|v| v.abs() < 7.0).unwrap_or(0.0)
+            }),
         })
     }
 }
@@ -393,10 +410,11 @@ impl FighterAssets {
         own.is_some_and(|(a, flags)| flags & LOOPS != 0 && age + 1.0 >= a.tree.frame_count)
     }
 
-    /// Whether action `state`'s animation, `age` frames in, ran out by the next frame.
-    pub fn ran_out(&self, state: u16, age: f32) -> bool {
+    /// Whether action `state`'s animation, `age` frames in and going `rate` frames a frame, ran
+    /// out by the next frame.
+    pub fn ran_out(&self, state: u16, age: f32, rate: f32) -> bool {
         let own = self.actions.animation(&self.anims, state);
-        own.is_some_and(|(a, flags)| flags & LOOPS == 0 && age + 1.0 >= a.tree.frame_count)
+        own.is_some_and(|(a, flags)| flags & LOOPS == 0 && age + rate >= a.tree.frame_count)
     }
 
     /// How fast the animation goes on frame `j` (frames a frame).
@@ -772,6 +790,7 @@ mod tests {
                 lean_rate: 0.5,
                 tilt_rate: 0.25,
                 lean_most: 0.0,
+                ice_turns: [0.0; 2],
             })
         );
         assert_eq!(entry_bytes(&a, root, 3, 0), [0, 6, 30]);

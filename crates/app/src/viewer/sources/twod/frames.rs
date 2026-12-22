@@ -49,6 +49,8 @@ pub struct PlayerState {
     pub velocity: [f32; 2],
     /// The stick as the game read it on this frame (−1 to 1 each way).
     pub stick: [f32; 2],
+    /// How far a trigger is pressed (0 to 1), as the game read it.
+    pub trigger: f32,
     /// The animation it plays, as its number in the fighter's action table (Slippi ≥ 3.11):
     /// `Some(None)` when it plays none.
     pub animation: Option<Option<u16>>,
@@ -211,6 +213,7 @@ fn read_state(data: &Data, row: usize) -> PlayerState {
             at!(data.pre.joystick.x, row).unwrap_or_default(),
             at!(data.pre.joystick.y, row).unwrap_or_default(),
         ],
+        trigger: at!(data.pre.triggers, row).unwrap_or_default(),
         animation: opt_at!(post.animation_index, row).map(|i| u16::try_from(i).ok()),
         character: melee::external_character(internal).unwrap_or(u8::MAX),
         flags: post.state_flags.as_ref().and_then(|f| {

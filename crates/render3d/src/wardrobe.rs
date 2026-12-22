@@ -183,12 +183,15 @@ pub struct Worn {
 }
 
 /// The actions of fighter `code` that pass on what is worn to each other (their changes keep the
-/// model's parts): Yoshi's Egg Roll, Kirby's Stone, his bow and his mouth full, the Links' bows.
+/// model's parts): Yoshi's Egg Roll, Kirby's Stone, his bow and his mouth full, the Links' bows, Mr. Game &
+/// Watch's Chef and Judge.
 pub fn same_move(code: &str, a: u16, b: u16) -> bool {
     let both = |r: std::ops::RangeInclusive<u16>| r.contains(&a) && r.contains(&b);
     match code {
         "Ys" => both(356..=363),
         "Lk" | "Cl" => both(344..=349),
+        // (landing, or going off an edge: Judge with the same number)
+        "Gw" => both(353..=354) || both(355..=372) && a.abs_diff(b) == 9,
         "Kb" => {
             both(393..=398)
                 || both(401..=406)

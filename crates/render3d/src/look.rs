@@ -51,6 +51,8 @@ pub struct Around {
     pub hand: Option<[f32; 3]>,
     /// Spin its thrower gave it, in degrees a frame.
     pub thrown_spin: Option<f32>,
+    /// The action its owner is in.
+    pub owner_state: Option<u16>,
     /// How big its owner's model is.
     pub owner_size: Option<f32>,
     /// Frames since a Thunder Jolt last touched down.
@@ -446,6 +448,16 @@ fn jitter(age: u32, every: f32, charge: f32, dice: u32) -> [f32; 2] {
     at
 }
 
+/// The number Mr. Game & Watch drew for the Judge that action `state` is, on the ground or in
+/// the air (the game has an action for each).
+pub fn judge_number(state: u16) -> Option<u8> {
+    match state {
+        355..=363 => u8::try_from(state - 354).ok(),
+        364..=372 => u8::try_from(state - 363).ok(),
+        _ => None,
+    }
+}
+
 /// How the item `m` of type `kind` looks: `back(n)` is what it was `n` frames ago (`None`: not
 /// there yet).
 pub fn look(m: &ItemModel, kind: u16, back: &dyn Fn(u32) -> Option<Seen>, around: &Around) -> Look {
@@ -488,6 +500,14 @@ pub fn look(m: &ItemModel, kind: u16, back: &dyn Fn(u32) -> Option<Seen>, around
         // Dr. Mario's pill: one of its colours
         0x31 if now.state == 0 => {
             (l.play, l.clock) = (Play::Entry(0), (around.dice % 9) as f32);
+        }
+        // the sign of a Judge shows the number he drew, readable from the front
+        0x78 => {
+            l.clock = f32::from(around.owner_state.and_then(judge_number).unwrap_or(1));
+            if let Some(j) = down(tree, 2) {
+                let way = if now.facing > 0.0 { PI } else { 0.0 };
+                l.changes.push((j, Change::TurnTo(1, way)));
+            }
         }
         // Kirby's cutter wave goes a little before its end
         0x32 if now.timer <= 5.0 => l.hidden.extend(down(tree, 1)),

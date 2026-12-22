@@ -389,6 +389,9 @@ pub enum Start {
     Steps { states: &'static [u16], around: u8 },
     /// The fighter turned round by a wall in one of these states.
     Rebound(&'static [u16]),
+    /// A hit driving the fighter, standing, into the floor on its way to one of these states
+    /// ([`super::knock::Knock::drives_in`]; [`Now::flag`] says so).
+    DrivenIn(&'static [u16]),
 }
 
 /// What of a fighter's frame starts and ends its effects.
@@ -442,6 +445,15 @@ pub struct MoveEffect {
     /// length.
     pub keep: Option<&'static [u16]>,
     pub param: Param,
+}
+
+impl MoveEffect {
+    /// Whether it stands still while its fighter does, hit or hitting something: the special
+    /// moves' code asks for that (`Fighter_SetEffectHitlagCallbacks`), what all fighters share
+    /// doesn't.
+    pub fn stops(&self) -> bool {
+        self.fighters != ALL
+    }
 }
 
 /// Effects of the code all fighters share.
@@ -994,9 +1006,17 @@ pub const MOVES: &[MoveEffect] = &[
         &[At::Grip],
         None,
     ),
-    // knocked down on the floor (`ftCo_DownBound`)
-    on(ALL, &[183, 191], 0x406, &[At::Position], None),
-    on(ALL, &[183, 191], FALL_DUST, &[At::Position], None),
+    // knocked down on the floor, or falling on it with a broken shield (`ftCo_800978D4`)
+    on(ALL, &[183, 191, 207, 208], 0x406, &[At::Position], None),
+    on(ALL, &[183, 191, 207, 208], FALL_DUST, &[At::Position], None),
+    // hit into the floor it stands on (`ftCo_8008DCE0`)
+    at_start(
+        ALL,
+        Start::DrivenIn(&[87, 88, 89, 90, 91, 294]),
+        0x406,
+        &[At::Position],
+        None,
+    ),
     // thrown against a wall or a ceiling (`ftCo_800C18A8`)
     on(ALL, &[247, 249], 0x406, &[At::Wall], None),
     on(ALL, &[248, 250], 0x406, &[At::Ceiling], None),
@@ -1076,7 +1096,8 @@ pub fn spans(
         | Start::SecondFrom { states: on, .. }
         | Start::Steps { states: on, .. }
         | Start::Leave(on)
-        | Start::Rebound(on) => on,
+        | Start::Rebound(on)
+        | Start::DrivenIn(on) => on,
     };
     let keep = |s: u16| m.keep.unwrap_or(on).contains(&s);
     let from = frame - lookback;
@@ -1101,7 +1122,7 @@ pub fn spans(
             Start::Reach(_) => is_on && before(n).is_none_or(|b| !on.contains(&b)),
             Start::EnterFrom { from, .. } => is_on && before(n).is_some_and(|b| from.contains(&b)),
             Start::Leave(_) => !is_on && before(n).is_some_and(|b| on.contains(&b)),
-            Start::Toggle { .. } => is_on && s.flag,
+            Start::Toggle { .. } | Start::DrivenIn(_) => is_on && s.flag,
             Start::Raised { .. } | Start::First { .. }
                 if s.parted
                     && before(n).is_some_and(|b| on.contains(&b))

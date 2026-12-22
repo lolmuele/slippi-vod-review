@@ -272,6 +272,7 @@ impl<'a> Places<'a> {
         let mut out = Around {
             dice: it.spawn_id.wrapping_mul(0x9E37_79B9) >> 7,
             owner_size: owner.map(|(_, j)| j.fighter.assets.scale),
+            owner_state: owner.and_then(|(_, j)| Some(j.state(frame)?.state)),
             ..Around::default()
         };
         if look::stops_with_holder(it.kind)

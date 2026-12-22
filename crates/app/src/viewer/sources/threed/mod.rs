@@ -275,6 +275,10 @@ impl ThreeDSource {
                     let codes: Vec<&str> = s.fighters.iter().map(|f| f.assets.code.as_str()).collect();
                     s.effects = effects::load(&path, &codes, &kinds, &s.items);
                     s.effects.add_particles(&s.stage.file);
+                    let blows = s.effects.blows(&s.fighters, &s.items, &game);
+                    for (f, struck) in s.fighters.iter_mut().zip(blows) {
+                        f.cues.struck = struck;
+                    }
                     if stage == 3 {
                         s.plan_screen(&path, &game);
                     }

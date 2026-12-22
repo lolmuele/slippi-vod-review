@@ -83,6 +83,8 @@ pub struct Hurtbox {
     pub a: Vec3,
     pub b: Vec3,
     pub radius: f32,
+    /// How high on the body it counts as (0 low, 1 in the middle, 2 high); items' have none.
+    pub height: u8,
 }
 
 impl Hurtbox {
@@ -112,6 +114,7 @@ impl Hurtbox {
                     a: v(at + more + 4)?,
                     b: v(at + more + 0x10)?,
                     radius: a.f32(at + more + 0x1c)?,
+                    height: if fighter { a.u32(at + 4)?.min(2) as u8 } else { 1 },
                 })
             })
             .collect()

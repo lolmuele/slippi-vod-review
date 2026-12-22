@@ -30,6 +30,8 @@ const LONGEST_GLOW: i32 = 1800;
 
 /// The damage actions (`DamageHi1` to `DamageFlyRoll`): their value is the hitstun left.
 const DAMAGE: std::ops::RangeInclusive<u16> = 75..=91;
+/// `DamageIce`.
+const FROZEN: u16 = 325;
 
 /// One fighter's colour animations on a frame.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -174,7 +176,13 @@ fn one(
         }
         if changed {
             let between = before.is_some_and(|b| {
-                colanim::stood_between(b.state, now.state) && f.assets.ran_out(b.state, b.state_age)
+                // (landings go faster than their animation)
+                let earlier = state(n - 2).filter(|a| a.state == b.state && a.state_age < b.state_age);
+                let rate = earlier.map_or(1.0, |a| b.state_age - a.state_age);
+                colanim::jumped_between(b.state, now.state)
+                    || (colanim::stood_between(b.state, now.state)
+                        || colanim::fell_between(b.state, now.state))
+                        && f.assets.ran_out(b.state, b.state_age, rate)
             });
             let kept = before.is_some_and(|b| colanim::kept_from(&f.assets.code, b.state, now.state));
             let body_kept = before.is_some_and(|b| colanim::body_kept_from(b.state, now.state));
@@ -197,9 +205,10 @@ fn one(
             // on, nor one without an animation, which shows age -1)
             if begun == Begins::Anew && now.state_age >= 0.0 {
                 anim.step(table, lasting(body), &mut spawned);
-                if between {
-                    anim.step(table, lasting(body), &mut spawned);
-                }
+            }
+            // (standing, falling or jumping did, whatever came after)
+            if between {
+                anim.step(table, lasting(body), &mut spawned);
             }
         }
         let set_body = |anim: &mut colanim::Fighter, state: u8| {
@@ -290,14 +299,13 @@ fn one(
                 Some((_, l)) => (l.element, l.knockback),
                 None => (
                     element::NORMAL,
-                    if DAMAGE.contains(&now.state) {
-                        now.misc / 0.4
-                    } else {
-                        0.0
-                    },
+                    super::effects::knockback(f, &now, usize::try_from(n - game.first).ok()),
                 ),
             };
+            // (freezing begins another action right after the hit's: no shaking, no flash)
+            let frozen = elem == element::ICE && now.state == FROZEN;
             if now.hitlag > 0.0
+                && !frozen
                 && !matches!(
                     elem,
                     element::CAPE | element::DISABLE | element::NAP | element::SLEEP
@@ -316,7 +324,7 @@ fn one(
             let level = table.levels.map_or(0, |l| l.level(knockback));
             // (one that turns somebody round and does nothing else has none)
             let turned = elem == element::CAPE && !DAMAGE.contains(&now.state);
-            if !turned && anim.start(table, colanim::for_hit(elem, level), 0) {
+            if !turned && !frozen && anim.start(table, colanim::for_hit(elem, level), 0) {
                 anim.step(table, lasting(body), &mut spawned);
                 // let go of by a throw, in the thrower's animation phase: a fighter whose own
                 // comes after that (its action is a step further then) has this frame's step yet

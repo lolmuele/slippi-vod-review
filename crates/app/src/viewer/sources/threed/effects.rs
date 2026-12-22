@@ -13,6 +13,7 @@ use super::fighters::{Fighter, shown, thrower};
 use super::item_effects;
 use super::items::Places;
 use super::puppets::{self, Thrower};
+use super::wear::Blow;
 use glam::{Mat3, Mat4, Vec2, Vec3};
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
@@ -30,6 +31,7 @@ use svr_render3d::effects::events::{
 };
 use svr_render3d::effects::hits::{self, Landed, SparkLimits};
 use svr_render3d::effects::items as item_list;
+use svr_render3d::effects::knock::{self, Knock};
 use svr_render3d::effects::launch::{self, FlyFrame, SmokeTimes};
 use svr_render3d::effects::moves::{self, At, Carried, Hold, MoveEffect, Param, Start, Turn};
 use svr_render3d::effects::{EffectFile, PosedEffect, PreparedEffect};
@@ -72,6 +74,8 @@ pub struct EffectLibrary {
     pub images: Vec<svr_render3d::gx::texture::Rgba>,
     /// How often launched fighters leave smoke (`None`: `PlCo.dat` didn't read).
     smoke: Option<SmokeTimes>,
+    /// How hits knock fighters.
+    knock: Option<Knock>,
     /// How star KOs fly (`None`: `PlCo.dat` didn't read).
     pub star: Option<StarKo>,
     /// How screen KOs come at the camera.
@@ -89,6 +93,17 @@ pub struct EffectLibrary {
 }
 
 impl EffectLibrary {
+    /// See [`blows`].
+    pub fn blows(
+        &self,
+        fighters: &[Fighter],
+        items: &ItemLibrary,
+        game: &GameFrames,
+    ) -> Vec<Vec<(usize, Blow)>> {
+        let knock = self.knock.as_ref();
+        knock.map_or_else(Vec::new, |k| blows(k, fighters, items, game))
+    }
+
     /// Whether the game's shield models are drawn with the effects (else the fighters draw a
     /// plain bubble).
     pub fn draws_shields(&self) -> bool {
@@ -147,6 +162,7 @@ pub fn load(iso: &Path, codes: &[&str], kinds: &[u16], items: &ItemLibrary) -> E
         Ok(Ok(a)) => {
             lib.smoke = SmokeTimes::parse(&a).ok().flatten();
             lib.ice = moves::ice_size(&a);
+            lib.knock = Knock::parse(&a);
             lib.star = StarKo::parse(&a).ok().flatten();
             lib.screen = ScreenKo::parse(&a).ok().flatten();
             lib.sparks = SparkLimits::parse(&a).ok().flatten();
@@ -843,6 +859,23 @@ const HIT_SHOWS: i32 = 60;
 
 /// The damage actions (`DamageHi1` to `DamageFlyRoll`): their value is the hitstun left.
 const DAMAGE: std::ops::RangeInclusive<u16> = 75..=91;
+/// `DamageIce`: frozen by a hit.
+const FROZEN: u16 = 325;
+
+/// The knockback of a hit after which fighter `f` is `now`, on frame index `i`: its hitstun is 0.4 times it, and the
+/// speed that throws it 0.03 times (its own from then on, in the ice). Worked out for a buried
+/// one ([`blows`]).
+pub(super) fn knockback(f: &Fighter, now: &PlayerState, i: Option<usize>) -> f32 {
+    if DAMAGE.contains(&now.state) {
+        now.misc / 0.4
+    } else if now.state == FROZEN {
+        now.velocity[0].hypot(now.velocity[1]) / 0.03
+    } else if now.state == BURIED {
+        i.and_then(|i| f.cues.struck(i)).map_or(0.0, |(_, b)| b.knockback)
+    } else {
+        0.0
+    }
+}
 
 /// The states of being thrown: the common throws, Donkey Kong's cargo throws, the Falcon Dive,
 /// Bowser's Klaw and Mewtwo's Confusion.
@@ -878,13 +911,78 @@ pub(super) fn landing(
         element: h.element,
         damage: dealt,
         severity: h.severity,
-        knockback: if DAMAGE.contains(&now.state) {
-            now.misc / 0.4
-        } else {
-            0.0
-        },
+        knockback: knockback(&fighters[k], &now, usize::try_from(hit - game.first).ok()),
     };
     Some((p, landed))
+}
+
+/// `Bury`: stuck in the floor.
+pub(super) const BURIED: u16 = 294;
+/// The hurt actions of hits that send flying, but for those the game picks by the dice or the way
+/// they send.
+const HURT_FLYING: std::ops::RangeInclusive<u16> = 87..=91;
+
+/// Work out what the hits of the whole game did to fighters who stood on the ground, for
+/// [`super::wear::Cues::struck`]: those who fly from them and those who are buried.
+fn blows(
+    knock: &Knock,
+    fighters: &[Fighter],
+    items: &ItemLibrary,
+    game: &GameFrames,
+) -> Vec<Vec<(usize, Blow)>> {
+    let places = Places::new(items, fighters, game);
+    let of = |k: usize, f: &Fighter| {
+        let track = game.players.get(f.track)?;
+        let blow = |i: usize| {
+            let (b, s) = (track.at(i.checked_sub(1)?)?, track.at(i)?);
+            let new = b.state != s.state || s.state_age < b.state_age;
+            let hurt = s.state == BURIED || HURT_FLYING.contains(&s.state);
+            if !(new && hurt && s.hitlag > 0.0 && !b.airborne) || s.character != f.character {
+                return None;
+            }
+            let hit = game.first + i32::try_from(i).ok()?;
+            let boxes = hurt_places(fighters, k, game, b, s, hit);
+            let by = |dealt| touching(fighters, &places, game, Struck::Fighter(k), hit, &boxes, dealt);
+            let (p, h, _) = by(Some(s.percent - b.percent)).or_else(|| by(None))?;
+            let up = f.ground.normal(s.x, s.y);
+            // (it is turned toward where the hit came from, and sent the other way)
+            let steep = knock.drives_in(h.angle, up, -s.facing.signum());
+            if s.state != BURIED {
+                return Some((
+                    i,
+                    Blow {
+                        knockback: s.misc / 0.4,
+                        action: s.state,
+                        driven_in: steep,
+                    },
+                ));
+            }
+            let weight = f.assets.attribute(knock::WEIGHT)?;
+            let knockback = knock.knockback(&h, weight, s.percent);
+            let level = knock.level(knockback);
+            let near = |t: &Target| {
+                let (_, over) = hits::touch(p, p, 0.0, t.0, t.1, t.2, t.3);
+                -over
+            };
+            let heights = f.assets.hurtboxes.iter().map(|h| h.height);
+            let hit = boxes
+                .iter()
+                .zip(heights)
+                .min_by(|a, b| near(a.0).total_cmp(&near(b.0)));
+            let action = knock::hurt_action(level, hit.map_or(1, |h| h.1));
+            Some((
+                i,
+                Blow {
+                    knockback,
+                    action,
+                    driven_in: steep && level == 3,
+                },
+            ))
+        };
+        Some((0..track.len()).filter_map(blow).collect())
+    };
+    let all = fighters.iter().enumerate();
+    all.map(|(k, f)| of(k, f).unwrap_or_default()).collect()
 }
 
 /// The hurtboxes of `victim` as a hit on frame `hit` found them: its last frame's action
@@ -1119,11 +1217,7 @@ fn hits(
                     let attackers =
                         others.filter_map(|(_, o)| middle(o, game.players.get(o.track)?, game.first, hit));
                     let damage = now.percent - percent(hit - 1).unwrap_or(now.percent);
-                    let knockback = if DAMAGE.contains(&now.state) {
-                        now.misc / 0.4
-                    } else {
-                        0.0
-                    };
+                    let knockback = knockback(f, &now, usize::try_from(hit - game.first).ok());
                     let landed = Landed {
                         element: hits::element::NORMAL,
                         damage,
@@ -1138,7 +1232,9 @@ fn hits(
             }
             let seed = (f.track as u64) << 48 ^ (hit as u64) << 8 ^ 0x4849;
             let streaks = f.assets.attribute_int(SPARK_KIND).is_some_and(|v| v == 0);
-            burst(lib, (pos, now.facing), landed, streaks, seed, frame - hit, out);
+            // (the hit turns it round only after its sparks are made)
+            let faced = state(hit - 1).map_or(now.facing, |b| b.facing);
+            burst(lib, (pos, faced), landed, streaks, seed, frame - hit, out);
         }
     }
 }
@@ -1552,7 +1648,9 @@ fn shields(
             let seed = (f.track as u64) << 48 ^ (n as u64) << 8 ^ 0x5348;
             // the shield's size at health `h` (its model is a ball of radius 1)
             let radius = |h: f32| match &lib.shield {
-                Some(look) => look.scale(h, f.assets.shield_size, SHIELD_PRESSURE) * f.assets.scale,
+                Some(look) => {
+                    look.scale(h, f.assets.shield_size, press(look, &state, n - 1)) * f.assets.scale
+                }
                 None => {
                     let s = Status {
                         shield: h,
@@ -1561,18 +1659,23 @@ fn shields(
                     s.shield_radius(f.assets.shield_size) * f.assets.scale
                 }
             };
-            if now.state == SHIELD_BREAK_FLY && before.state != SHIELD_BREAK_FLY {
-                // on the shield joint, sized by its scale (`ftCo_ShieldBreakFly`, effect 0x41B)
-                let Some(at) = shield_centre(f, track, game.first, &now, n) else {
-                    continue;
-                };
+            let broken = now.state == SHIELD_BREAK_FLY && before.state != SHIELD_BREAK_FLY;
+            if broken {
+                // where the shield joint is in the new action (mostly at the feet), sized by the
+                // scale it had (`ftCo_ShieldBreakFly`, effect 0x41B)
+                let joint = f.assets.shield_joint.and_then(|j| {
+                    let p = puppets::joints(f, track, game.first, n)?.get(j)?.w_axis;
+                    p.is_finite().then_some(p.truncate())
+                });
+                let at = joint.unwrap_or(Vec3::new(now.x, now.y, 0.0));
                 let size = radius(before.shield) / f.assets.scale.max(0.01);
                 let space = Space::at(at).scaled(Vec3::splat(size));
                 let run = Run::of(SHIELD_BREAK_BURST, Put::Space(space));
-                particles(lib, &run, seed, frame - n, &mut out.particles);
-                continue;
+                particles(lib, &run, seed ^ 0x4252, frame - n, &mut out.particles);
             }
-            let Some(power) = shield_hit(&before, &now) else {
+            // (the hit that breaks it has its spark as any; one let go of too long broke by itself)
+            let by_hit = broken && now.hitlag > 0.0;
+            let Some(power) = shield_hit(&before, &now).or(by_hit.then_some(false)) else {
                 continue;
             };
             // the shield as the hit found it
@@ -1610,9 +1713,19 @@ fn shields(
 /// How far back a shield's model is looked for (it loops while the shield is held).
 const SHIELD_LOOKBACK: i32 = 600;
 
-/// The trigger pressure shields are drawn at: the replay view doesn't read the triggers, and a
-/// full press is the common case.
-const SHIELD_PRESSURE: f32 = 1.0;
+/// How hard the shield is held on frame `n` (0 to 1; see [`shield::Look::pressure`]). A frame's
+/// animation step, which sizes the shield, comes before its inputs are read; a shield raised on
+/// it takes them. One pushed back by a hit stays as it was.
+fn press(look: &shield::Look, state: &dyn Fn(Frame) -> Option<PlayerState>, n: Frame) -> f32 {
+    let guards = |n: Frame| state(n).filter(|s| shield::GUARDS.contains(&s.state));
+    let start = (n - SHIELD_LOOKBACK..=n)
+        .rev()
+        .take_while(|n| guards(*n).is_some());
+    let start = start.last().unwrap_or(n);
+    let seen = (start..=(n - 1).max(start)).rev();
+    let steps = |m: &Frame| *m == start || guards(m + 1).is_some_and(|s| s.state != GUARD_SET_OFF);
+    look.pressure(seen.filter(steps).filter_map(|m| Some(state(m)?.trigger)))
+}
 
 /// The game's model of fighter `f`'s shield on `frame` (see `svr_render3d::shield`), on its
 /// shield joint, sized by its health and tinted with the player's colour.
@@ -1645,7 +1758,8 @@ fn shield_model(
     let Some(pos) = shield_centre(f, track, first, &s, frame) else {
         return;
     };
-    let size = look.scale(s.shield, f.assets.shield_size, SHIELD_PRESSURE) * f.assets.scale;
+    let held = press(look, state, frame);
+    let size = look.scale(s.shield, f.assets.shield_size, held) * f.assets.scale;
     let place = Mat4::from_translation(pos) * Mat4::from_scale(Vec3::splat(size));
     // the held shield's model loops for as long as it is held
     let mut age = (frame - start + MODEL_FIRST_FRAME) as f32;
@@ -1661,7 +1775,7 @@ fn shield_model(
             m,
             tev0,
             konst,
-            look.alpha(SHIELD_PRESSURE),
+            look.alpha(held),
         );
     }
     out.models.push((key, posed));
@@ -1670,7 +1784,7 @@ fn shield_model(
         let placed = |t: i32| {
             let n = start + t;
             let s = state(n)?;
-            let size = look.scale(s.shield, f.assets.shield_size, SHIELD_PRESSURE) * f.assets.scale;
+            let size = look.scale(s.shield, f.assets.shield_size, press(look, state, n)) * f.assets.scale;
             let pos = shield_centre(f, track, first, &s, n)?;
             Some(Mat4::from_translation(pos) * Mat4::from_scale(Vec3::splat(size)))
         };
@@ -1886,6 +2000,11 @@ fn moves(lib: &EffectLibrary, fighters: &[Fighter], game: &GameFrames, frame: Fr
                 Start::Toggle { bit, .. } | Start::Raised { bit, .. } | Start::First { bit, .. } => Some(bit),
                 _ => None,
             };
+            let driven = |n: Frame| {
+                let i = usize::try_from(n - game.first).ok();
+                let blow = i.and_then(|i| f.cues.struck(i).filter(|(at, _)| *at == i));
+                matches!(m.start, Start::DrivenIn(_)) && blow.is_some_and(|(_, b)| b.driven_in)
+            };
             let now = |n: Frame| {
                 let s = state(n)?;
                 let rebound = matches!(m.start, Start::Rebound(_));
@@ -1898,7 +2017,7 @@ fn moves(lib: &EffectLibrary, fighters: &[Fighter], game: &GameFrames, frame: Fr
                 };
                 Some(moves::Now {
                     state: s.state,
-                    flag: bit.is_some_and(|b| flags.contains(&(n, b))),
+                    flag: bit.is_some_and(|b| flags.contains(&(n, b))) || driven(n),
                     parted: bit.is_some_and(|b| parted.contains(&(n, b))),
                     airborne: s.airborne,
                     turned: rebound
@@ -1931,12 +2050,12 @@ fn moves(lib: &EffectLibrary, fighters: &[Fighter], game: &GameFrames, frame: Fr
             let wiped = gone.iter().copied().find(|&g| g > f0 && m.keep.is_none());
             let last = end.or(wiped);
             let Some(s0) = state(f0) else { continue };
-            // its frames by age: it stands still while the fighter is in hitlag, after the frame of
+            // its frames by age: a special move's stands still while the fighter is in hitlag, after the frame of
             // the hit itself (`efLib_Update`: `EF_STATE_ENTERING_PAUSE`)
             let mut by_age = vec![f0];
             let free = |n: Frame| state(n).is_some_and(|s| s.hitlag <= 0.0);
             for n in f0 + 1..=frame {
-                if free(n) || free(n - 1) && state(n).is_some() {
+                if !m.stops() || free(n) || free(n - 1) && state(n).is_some() {
                     by_age.push(n);
                 }
             }

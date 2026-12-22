@@ -2,6 +2,7 @@
 //! drawing, the effects, the held items and the trails all take a fighter's joints from here.
 
 use super::super::twod::frames::{PlayerState, PlayerTrack};
+use super::effects::BURIED;
 use super::fighters::Fighter;
 use super::wear;
 use glam::{Mat4, Vec2, Vec3};
@@ -30,11 +31,20 @@ fn animated(f: &FighterAssets, s: &PlayerState) -> bool {
     recorded || f.actions.animation(&f.anims, s.state).is_some() || stand_in(s.state).is_some()
 }
 
+/// The hurt action whose pose (a step in) a frozen or buried fighter has on frame index `i`.
+fn hurt_action(f: &Fighter, s: &PlayerState, i: usize) -> Option<u16> {
+    match s.state {
+        FROZEN => Some(THROWN_UP),
+        BURIED | BURIED_WAIT => f.cues.struck(i).map(|(_, b)| b.action),
+        _ => None,
+    }
+}
+
 /// The frame index whose action poses `f` on frame index `i`: `i`, or the last one with an
 /// animation when its action has none and keeps the pose; `None` when it isn't drawn.
 pub(super) fn posed_by(f: &Fighter, track: &PlayerTrack, i: usize, held: bool) -> Option<usize> {
     let s = track.at(i)?;
-    if held || animated(&f.assets, s) {
+    if held || hurt_action(f, s, i).is_some() || animated(&f.assets, s) {
         return Some(i);
     }
     if still::hidden(s.state) {
@@ -60,6 +70,21 @@ pub(super) fn puppet<'a>(
         let s = track.at(j).filter(|s| s.character == f.character)?;
         let ahead = if s.facing < 0.0 { -1.0 } else { 1.0 };
         let before = j.checked_sub(1).and_then(|p| track.at(p));
+        // (the hit started a hurt action, and stepped it, before the ice closed or the floor
+        // did)
+        if let Some(state) = hurt_action(f, s, j) {
+            return Some(Moment {
+                state,
+                age: 1.0,
+                airborne: s.state == FROZEN,
+                animation: None,
+                frozen: true,
+                stick: [0.0; 2],
+                drift: 0.0,
+                turn: None,
+                thrower: None,
+            });
+        }
         Some(Moment {
             state: s.state,
             age: s.state_age,
@@ -97,8 +122,43 @@ pub(super) fn puppet<'a>(
     {
         (body.rot[0], body.scale) = z;
     }
+    freeze(f, track, i, &mut p);
     plant(f, track, i, &mut p);
     Some(p)
+}
+
+/// `DamageIce`: frozen in a block of ice, and `DamageFlyTop`, whose pose a frame in it keeps.
+const FROZEN: u16 = 325;
+const THROWN_UP: u16 = 90;
+/// `BuryWait`.
+const BURIED_WAIT: u16 = 295;
+/// Where a frozen fighter's body sits in the ice, off its `XRotN` part: attributes +0x150
+/// (forward) and +0x154 (up).
+const IN_ICE: [usize; 2] = [0x150 / 4, 0x154 / 4];
+
+/// Put a frozen fighter's body in the middle of the ice, and turn it with the ice in the air
+/// (`ftCo_DamageIce_Init`, `ftCo_DamageIce_Anim`). How fast is a random choice the replay
+/// doesn't have.
+fn freeze(f: &Fighter, track: &PlayerTrack, i: usize, p: &mut Puppet) {
+    let frozen = |j: usize| track.at(j).filter(|s| s.state == FROZEN);
+    if frozen(i).is_none() {
+        return;
+    }
+    let start = (0..i)
+        .rev()
+        .take_while(|j| frozen(*j).is_some())
+        .last()
+        .unwrap_or(i);
+    let turning = |j: &usize| frozen(*j).is_some_and(|s| s.airborne && s.hitlag <= 1.0);
+    let turns = (start..i).filter(turning).count();
+    let [forward, up] = IN_ICE.map(|n| f.assets.attributes.get(n).copied().unwrap_or(0.0));
+    if let Some(body) = p.joints.get_mut(f.assets.script_bone(moves::BODY_PART, true)) {
+        body.rot[0] += f.assets.posing.ice_turn(turns, start as u32);
+    }
+    if let Some(inner) = p.joints.get_mut(f.assets.script_bone(ROLLING_PART, true)) {
+        inner.trans[1] += up;
+        inner.trans[2] += forward;
+    }
 }
 
 /// Put the fighter's feet on a floor that leans (see [`stand::plant`]).

@@ -94,6 +94,27 @@ pub fn stood_between(before: u16, now: u16) -> bool {
     ends_standing && by_input
 }
 
+/// The same in the air: whether a fighter whose action `before` ran out and that shows `now` on
+/// the next frame fell for a moment in between.
+pub fn fell_between(before: u16, now: u16) -> bool {
+    matches!(before, 25..=28 | 65..=69 | 341..) && by_input_in_the_air(before, now)
+}
+
+/// Whether a fighter crouching for a jump (`before`) that shows `now` on the next frame left the
+/// ground and began another action on that same frame.
+pub fn jumped_between(before: u16, now: u16) -> bool {
+    before == 24 && by_input_in_the_air(before, now)
+}
+
+/// An aerial jump or attack, an air dodge, a special move.
+fn by_input_in_the_air(before: u16, now: u16) -> bool {
+    match now {
+        27 | 28 | 65..=69 | 236 => true,
+        341.. => before < 341,
+        _ => false,
+    }
+}
+
 /// The actions that start another animation when one ends without starting over themselves
 /// (`ftCo_8008A7A8`): on the respawn platform, standing, crouching.
 pub const IDLE: [u16; 4] = [12, 13, 14, 40];
@@ -950,6 +971,10 @@ mod tests {
         assert!(!stood_between(108, 14));
         assert!(!stood_between(24, 25));
         assert!(!stood_between(341, 342));
+        assert!(fell_between(25, 66) && fell_between(66, 27) && fell_between(350, 236));
+        assert!(!fell_between(25, 29) && !fell_between(341, 342) && !fell_between(24, 65));
+        assert!(jumped_between(24, 69) && jumped_between(24, 236) && jumped_between(24, 353));
+        assert!(!jumped_between(24, 25) && !jumped_between(25, 65));
     }
 
     #[test]
