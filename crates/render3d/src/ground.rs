@@ -27,6 +27,38 @@ pub struct Ground {
     /// Left to right.
     pub floors: Vec<Line>,
     pub walls: Vec<Line>,
+    /// The floors under shallow water, of every group (Pokémon Stadium's only come up with its
+    /// water field), and what it splashes as.
+    pub water: Vec<Line>,
+    pub splashes: Splashes,
+}
+
+/// The material of a floor under shallow water.
+const WATER: u16 = 10;
+
+/// What a fighter does on the floor.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Touch {
+    Step,
+    Land,
+    /// Knocked down on it.
+    Fall,
+}
+
+/// The generators a stage's water starts, of its own particle bank, by [`Touch`] (none: as on
+/// other floors).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Splashes([Option<u32>; 3]);
+
+impl Splashes {
+    /// Those of a stage's file (the game's material tables: `mpLib_80056A54` and beside).
+    fn of(name: &str) -> Splashes {
+        Splashes(match name {
+            "GrIz.dat" => [Some(0x7537), Some(0x7538), Some(0x753B)],
+            _ if name.starts_with("GrPs") => [Some(0x754A), Some(0x7539), None],
+            _ => [None; 3],
+        })
+    }
 }
 
 impl Ground {
@@ -47,6 +79,10 @@ impl Ground {
             let p = [a.f32(p).ok()? * stage.scale, a.f32(p + 4).ok()? * stage.scale];
             p.iter().all(|v| v.is_finite()).then_some(p)
         };
+        let wet = |k: u16| -> bool {
+            let material = a.u16(lines + 0x10 * u32::from(k) + 0xe).map(|v| v & 0xff);
+            material == Ok(WATER)
+        };
         let line = |k: u16| -> Option<Line> {
             let l = lines + 0x10 * u32::from(k);
             Some([corner(a.u16(l).ok()?)?, corner(a.u16(l + 2).ok()?)?])
@@ -57,12 +93,22 @@ impl Ground {
             Some(all.filter_map(line).collect())
         };
         let mut all: Vec<Ground> = Vec::new();
+        let mut water = Vec::new();
         for g in 0..count.clamp(0, 64) as u32 {
             let g = groups + 0x28 * g;
+            let (first, n) = (a.u16(g).ok()?, a.u16(g + 2).ok()?);
+            let wet = (0..n.min(1024))
+                .filter_map(|k| first.checked_add(k))
+                .filter(|k| wet(*k));
+            water.extend(wet.filter_map(line).filter(|l| l[0][0] < l[1][0]));
             let mut floors = list(g)?;
             floors.retain(|l| l[0][0] < l[1][0]);
             let walls = [list(g + 8)?, list(g + 12)?].concat();
-            all.push(Ground { floors, walls });
+            all.push(Ground {
+                floors,
+                walls,
+                ..Ground::default()
+            });
         }
         if matches!(
             stage.name.as_str(),
@@ -72,12 +118,24 @@ impl Ground {
             all.sort_by(|p, q| widest(q).total_cmp(&widest(p)));
             all.truncate(1);
         }
-        let mut out = Ground::default();
+        let mut out = Ground {
+            water,
+            splashes: Splashes::of(&stage.name),
+            ..Ground::default()
+        };
         for g in all {
             out.floors.extend(g.floors);
             out.walls.extend(g.walls);
         }
         Some(out)
+    }
+
+    /// The generator a fighter at (`x`, `y`) starts who steps, lands or falls on water: the
+    /// game's effect id. `None` elsewhere.
+    pub fn splash(&self, x: f32, y: f32, how: Touch) -> Option<u32> {
+        let on = |l: &Line| (l[0][0]..=l[1][0]).contains(&x) && (height(l, x) - y).abs() < NEAR;
+        let id = self.splashes.0[how as usize];
+        id.filter(|_| self.water.iter().any(on))
     }
 
     /// The floor a fighter at (`x`, `y`) stands on.
@@ -162,7 +220,27 @@ mod tests {
         Ground {
             floors: vec![[[0.0, 0.0], [10.0, 0.0]], [[10.0, 0.0], [20.0, -5.0]]],
             walls: Vec::new(),
+            ..Ground::default()
         }
+    }
+
+    #[test]
+    fn water_splashes_only_where_it_is() {
+        let g = Ground {
+            water: vec![[[-60.0, 0.0], [60.0, 0.0]]],
+            splashes: Splashes::of("GrIz.dat"),
+            ..Ground::default()
+        };
+        assert_eq!(g.splash(10.0, 0.1, Touch::Land), Some(0x7538));
+        assert_eq!(g.splash(10.0, 28.0, Touch::Land), None);
+        assert_eq!(g.splash(70.0, 0.0, Touch::Step), None);
+        let stadium = Ground {
+            splashes: Splashes::of("GrPs.usd"),
+            ..g
+        };
+        assert_eq!(stadium.splash(0.0, 0.0, Touch::Step), Some(0x754A));
+        assert_eq!(stadium.splash(0.0, 0.0, Touch::Fall), None);
+        assert_eq!(Splashes::of("GrSt.dat"), Splashes::default());
     }
 
     #[test]

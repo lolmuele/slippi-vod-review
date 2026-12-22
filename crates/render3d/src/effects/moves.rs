@@ -289,6 +289,8 @@ pub fn pieces(id: u32) -> Vec<Piece> {
         0x4B9 => vec![m(0xBB81).scaled().turn(FacingFollow)],
         0x4B6 => vec![piece(model(0x5208), FollowTurning).scaled()],
         0x4B7 => vec![piece(model(0x5209), FollowTurning).scaled()],
+        // a stage's own
+        _ if id / 1000 == 30 => vec![piece(Thing::Generator(id), Fixed)],
         _ => Vec::new(),
     }
 }
@@ -310,6 +312,9 @@ pub fn ice_size(a: &Archive) -> Option<f32> {
 
 /// The effect id of an egg's shell breaking: its pieces are [`super::items::shell`]'s.
 pub const SHELL: u32 = 0x4CF;
+
+/// The effect id of the dust a knockdown raises.
+pub const FALL_DUST: u32 = 0x407;
 
 /// The effect id of the sparks Quick Attack leaves.
 pub const ZIP_SPARK: u32 = 0x3F4;
@@ -987,7 +992,7 @@ pub const MOVES: &[MoveEffect] = &[
     ),
     // knocked down on the floor (`ftCo_DownBound`)
     on(ALL, &[183, 191], 0x406, &[At::Position], None),
-    on(ALL, &[183, 191], 0x407, &[At::Position], None),
+    on(ALL, &[183, 191], FALL_DUST, &[At::Position], None),
     // thrown against a wall or a ceiling (`ftCo_800C18A8`)
     on(ALL, &[247, 249], 0x406, &[At::Wall], None),
     on(ALL, &[248, 250], 0x406, &[At::Ceiling], None),

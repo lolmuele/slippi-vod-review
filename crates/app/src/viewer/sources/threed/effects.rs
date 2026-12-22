@@ -33,6 +33,7 @@ use svr_render3d::effects::launch::{self, FlyFrame, SmokeTimes};
 use svr_render3d::effects::moves::{self, At, Carried, Hold, MoveEffect, Param, Start, Turn};
 use svr_render3d::effects::{EffectFile, PosedEffect, PreparedEffect};
 use svr_render3d::facing;
+use svr_render3d::ground::Touch;
 use svr_render3d::hsd::archive::Archive;
 use svr_render3d::iso::GameFiles;
 use svr_render3d::item::ItemLibrary;
@@ -305,6 +306,15 @@ impl<'a> Joints<'a> {
     }
 }
 
+/// Which foot a footstep command is about.
+const OTHER_FOOT: u32 = 0x20000;
+
+/// The effect of the water `f` stands in as it touches it (`ft_80084A80`; `None`: no water).
+fn touches(f: &Fighter, s: Option<&PlayerState>, how: Touch) -> Option<u32> {
+    let s = s.filter(|s| !s.airborne)?;
+    f.ground.splash(s.x, s.y, how)
+}
+
 /// How far what lies on the floor under `f` is turned about the line of sight (level: 0, as in
 /// the air).
 fn slope(f: &Fighter, s: &PlayerState) -> f32 {
@@ -433,7 +443,17 @@ fn script_effects(
                     ..
                 } => (u32::from(id), bone, common_bone, offset, range),
                 // the game places these at the root (`ftAction_80072E4C`)
-                Event::SoundGfx { id } => (id, 0, false, Vec3::ZERO, Vec3::ZERO),
+                Event::SoundGfx { id } => {
+                    let id = touches(f, joints.state(f0), Touch::Land).unwrap_or(id);
+                    (id, 0, false, Vec3::ZERO, Vec3::ZERO)
+                }
+                Event::Footstep { flags } => {
+                    let Some(id) = touches(f, joints.state(f0), Touch::Step) else {
+                        continue;
+                    };
+                    let sole = f.assets.soles[usize::from(flags & OTHER_FOOT != 0)];
+                    (id, sole, false, Vec3::ZERO, Vec3::ZERO)
+                }
                 _ => continue,
             };
             let spawns = dispatch::spawns(id);
@@ -1829,7 +1849,11 @@ fn moves(lib: &EffectLibrary, fighters: &[Fighter], game: &GameFrames, frame: Fr
                 }
                 continue;
             }
-            for (i, p) in moves::pieces(m.id).into_iter().enumerate() {
+            // (falling on water splashes in the dust's place)
+            let splash = (m.id == moves::FALL_DUST)
+                .then(|| touches(f, Some(&s0), Touch::Fall))
+                .flatten();
+            for (i, p) in moves::pieces(splash.unwrap_or(m.id)).into_iter().enumerate() {
                 let Some(&at) = m.at.get(p.arg) else { continue };
                 let joint = joint_of(at);
                 let (origin, surface) = spot(at);

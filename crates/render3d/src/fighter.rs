@@ -520,6 +520,8 @@ pub struct FighterAssets {
     pub shield_pose: Option<Vec<Srt>>,
     /// Sheik's poses with her chain held out, on the ground and in the air.
     pub chain_poses: Option<[Vec<Srt>; 2]>,
+    /// The joints its footsteps splash at (`ftData` +8: +0x13, +0x14).
+    pub soles: [u8; 2],
     /// Its legs, for standing on floors that lean.
     pub legs: Option<crate::stand::Legs>,
     /// The frames the shield takes to go up.
@@ -784,6 +786,7 @@ impl FighterAssets {
             blends,
             shield_pose,
             chain_poses,
+            soles: soles(&data.archive, data.root()).unwrap_or_default(),
             legs: crate::stand::Legs::parse(&data.archive, data.root()),
             shield_raise: 0.0,
             posing,
@@ -1090,6 +1093,13 @@ fn squashed(mut joints: Vec<Mat4>, thin: f32) -> Vec<Mat4> {
         }
     }
     joints
+}
+
+/// The joints a fighter's footsteps start effects at (`ftData` +8: +0x13, and +0x14 for the
+/// other foot).
+fn soles(a: &Archive, root: u32) -> Option<[u8; 2]> {
+    let at = a.ptr(root.checked_add(8)?).ok()??;
+    Some([a.u8(at + 0x13).ok()?, a.u8(at + 0x14).ok()?])
 }
 
 #[cfg(test)]

@@ -304,6 +304,7 @@ mod tests {
         let slope = Ground {
             floors: vec![[[-20.0, -6.0], [20.0, 6.0]]],
             walls: Vec::new(),
+            ..Ground::default()
         };
         let mut joints = leg();
         // (a step aside, so that the floor is higher or lower than under the fighter)
@@ -319,6 +320,7 @@ mod tests {
         let slope = Ground {
             floors: vec![[[-20.0, 6.0], [20.0, -6.0]]],
             walls: Vec::new(),
+            ..Ground::default()
         };
         let mut joints = leg();
         joints[0].rot[2] += 0.35;

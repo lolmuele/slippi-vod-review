@@ -920,6 +920,7 @@ mod tests {
         let floor = Ground {
             floors: vec![[[-50.0, 0.0], [50.0, 0.0]]],
             walls: Vec::new(),
+            ..Ground::default()
         };
         for i in 0..7 {
             c.step(&at_hand(1, i == 0), &floor);
@@ -943,6 +944,7 @@ mod tests {
         let wall = Ground {
             floors: Vec::new(),
             walls: vec![[[20.0, 0.0], [20.0, 30.0]], [[15.0, 0.0], [15.0, 5.0]]],
+            ..Ground::default()
         };
         for i in 0..7 {
             c.step(&at_hand(1, i == 0), &wall);
