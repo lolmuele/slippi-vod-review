@@ -13,6 +13,7 @@ use eframe::glow;
 use glam::{Mat4, Vec3};
 use svr_core::Frame;
 use svr_render3d::colanim;
+use svr_render3d::copies::KIRBY;
 use svr_render3d::effects::events::StarKo;
 use svr_render3d::fighter::{FighterAssets, NANA, character_code};
 use svr_render3d::iso::GameFiles;
@@ -83,11 +84,19 @@ pub fn load(files: &mut GameFiles, cast: &Cast) -> Result<Vec<Fighter>, String> 
             continue;
         };
         let code = if c.follower { NANA } else { code };
+        let mut assets = FighterAssets::load_costume_with(files, code, c.costume, motion.as_ref())
+            .map_err(|e| e.to_string())?;
+        if code == KIRBY {
+            // (his own kind gives him nothing; what doesn't load he goes without)
+            let others = cast.iter().filter_map(|o| character_code(o.character));
+            for e in assets.add_copies(files, others.filter(|o| *o != KIRBY)) {
+                eprintln!("3D view: {e}");
+            }
+        }
         out.push(Fighter {
             track: c.track,
             character: c.character,
-            assets: FighterAssets::load_costume_with(files, code, c.costume, motion.as_ref())
-                .map_err(|e| e.to_string())?,
+            assets,
             worn: Vec::new(),
             cues: Default::default(),
             hangs: hang::Last::default(),
@@ -236,9 +245,7 @@ pub fn pose(
             let Some(mut puppet) = track.and_then(|t| puppets::puppet(f, t, game.first, i, &by)) else {
                 return Look::default();
             };
-            if let Some(t) = track {
-                hang::dress(f, t, game.first, i, &by, winds, &mut puppet);
-            }
+            let sway = track.and_then(|t| hang::dress(f, t, game.first, i, &by, winds, &mut puppet));
             let st = track.map_or_else(Status::default, |t| status(s, frame, t, i));
             // a star KO flies into the background
             let depth = match star.filter(|_| STAR_KO.contains(&s.state)) {
@@ -262,7 +269,7 @@ pub fn pose(
             let place =
                 Mat4::from_translation(Vec3::new(s.x + dx, s.y + dy, depth)) * Mat4::from_rotation_y(turned);
             let joints = a.placed(&puppet, place);
-            let posed = a.posed(joints, puppet.animation, puppet.matched, &worn);
+            let posed = a.posed(joints, puppet.animation, puppet.matched, &worn, sway.as_ref());
             let [r, g, b] = port_rgb(track.map_or(0, |t| t.port));
             let shield = st.shielding().then(|| {
                 let at = centre(posed.meshes.get(..posed.body).unwrap_or(&posed.meshes))
@@ -322,7 +329,7 @@ impl FighterGpu {
         };
         let (bubble, disc) = (sphere(12, 20), platform(24));
         for f in fighters {
-            let m = f.assets.pose(14, 0.0, false, Mat4::IDENTITY).meshes;
+            let m = f.assets.every_mesh();
             g.bodies
                 .push(StageRenderer::new(gl, &m, &f.assets.textures.images)?);
             g.shields.push(StageRenderer::new(gl, [&bubble], &[])?);

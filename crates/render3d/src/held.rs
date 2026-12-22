@@ -44,12 +44,12 @@ pub struct Held {
 const TRANS: u8 = 1;
 const L_SHOULDER: u8 = 17;
 const L_HAND: u8 = 21;
-const L_THUMB: u8 = 31;
+pub(crate) const L_THUMB: u8 = 31;
 const L_HAND_B: u8 = 32;
 const R_SHOULDER: u8 = 35;
 const R_HAND: u8 = 39;
 const R_THIRD: u8 = 44;
-const R_THUMB: u8 = 49;
+pub(crate) const R_THUMB: u8 = 49;
 const R_HAND_B: u8 = 50;
 
 /// How the item of type `kind` is held in state `state`; `None` when it isn't in a hand then.

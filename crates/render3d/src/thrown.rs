@@ -181,7 +181,7 @@ impl Throws {
 }
 
 /// Lay one node's tracks at `frame` over `srt`.
-fn apply(srt: &mut Srt, tracks: &[Track], frame: f32) {
+pub(crate) fn apply(srt: &mut Srt, tracks: &[Track], frame: f32) {
     for t in tracks {
         let v = t.sample(frame);
         if !v.is_finite() {
@@ -372,6 +372,7 @@ mod tests {
             keys: vec![key(0.0, v), key(10.0, v * 2.0)],
         };
         let animation = Animation {
+            more: Vec::new(),
             name: "TFoxThrowF".into(),
             tree: FigaTree {
                 frame_count: 10.0,

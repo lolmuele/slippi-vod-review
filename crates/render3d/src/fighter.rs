@@ -347,7 +347,12 @@ impl FighterData {
 
     /// Costume `costume`'s tables from the group count and costume list at `tables`; the metal
     /// meshes' table is the one at `metal` in a costume's entry.
-    fn visibility_at(&self, tables: u32, costume: usize, metal: u32) -> Result<Option<Visibility>> {
+    pub(crate) fn visibility_at(
+        &self,
+        tables: u32,
+        costume: usize,
+        metal: u32,
+    ) -> Result<Option<Visibility>> {
         let a = &self.archive;
         let groups = a.i32(tables)?;
         let Ok(groups) = usize::try_from(groups) else {
@@ -392,7 +397,7 @@ impl FighterData {
 
     /// An array of `SBM_LookupTable`s: `count` of them, or (no count stored) as many as fit before
     /// the next structure and look like tables.
-    fn groups(&self, at: u32, count: Option<usize>) -> Result<Vec<Vec<Vec<u8>>>> {
+    pub(crate) fn groups(&self, at: u32, count: Option<usize>) -> Result<Vec<Vec<Vec<u8>>>> {
         let a = &self.archive;
         let fits = a.extent(at) / TABLE_SIZE as usize;
         let n = count.unwrap_or(fits).min(MAX_TABLES);
@@ -460,6 +465,8 @@ pub struct FighterAssets {
     pub textures: Textures,
     /// What the costume wears on top ([`crate::accessory`]).
     pub accessory: Option<crate::accessory::Accessory>,
+    /// What Kirby can copy here ([`FighterAssets::add_copies`]).
+    pub copies: Vec<crate::copies::Copy>,
     pub anims: AnimationFile,
     /// Which animation each action state plays (empty without the executable: matched by name).
     pub actions: ActionMap,
@@ -642,6 +649,9 @@ impl FighterAssets {
             ActionMap::build(code, m, &anims.animations, &sources)
         });
         let parts = crate::thrown::PartMap::load(files, code).ok().flatten();
+        if let (crate::copies::KIRBY, Some(parts), Some(table)) = (code, &parts, tables.first()) {
+            crate::copies::set_apart(&mut anims.animations, table, parts);
+        }
         // the data file gives the shield's part number: our joint leaves out the parts the
         // model leaves out
         let shield_joint = data
@@ -735,6 +745,7 @@ impl FighterAssets {
             prepared,
             textures,
             accessory,
+            copies: Vec::new(),
             anims,
             actions,
             scale,
@@ -762,6 +773,67 @@ impl FighterAssets {
         };
         assets.shield_raise = assets.raise_frames();
         Ok(assets)
+    }
+
+    /// Every mesh that can show, in the order of [`Posed::meshes`], for a renderer to set up.
+    pub fn every_mesh(&self) -> Vec<WorldMesh> {
+        let (joints, animation, matched) = self.pose_joints(14, 0.0, false, Mat4::IDENTITY);
+        let plain = self.wardrobe.plain();
+        let mut meshes = self
+            .posed(joints.clone(), animation, matched, &plain, None)
+            .meshes;
+        let all = crate::copies::Seen {
+            faces: &[],
+            animation: None,
+            sway: None,
+            look: true,
+            tool: true,
+        };
+        let copies: Vec<_> = self.copies.iter().flat_map(|c| c.pose(&joints, all)).collect();
+        meshes.truncate(meshes.len().saturating_sub(copies.len()));
+        meshes.extend(copies);
+        meshes
+    }
+
+    /// The animation of the name `playing` has, with its frame.
+    fn playing<'a>(&'a self, (name, frame): &(String, f32)) -> Option<(&'a crate::anim::Animation, f32)> {
+        let a = self.anims.animations.iter().find(|a| a.name == *name)?;
+        Some((a, *frame))
+    }
+
+    /// What it wears with parts that swing ([`crate::sway`]), its joints at `joints` and
+    /// `animation` playing: Jigglypuff's costume or the copy `copy` of Kirby's.
+    pub fn swinging(
+        &self,
+        copy: Option<u8>,
+        joints: &[Mat4],
+        animation: Option<&(String, f32)>,
+    ) -> Option<crate::accessory::Worn<'_>> {
+        let worn = match copy.and_then(|c| self.copies.get(usize::from(c))) {
+            Some(c) => c.worn(joints, animation.and_then(|a| self.playing(a)))?,
+            None => self.accessory.as_ref()?.worn(joints)?,
+        };
+        (!worn.chains.is_empty()).then_some(worn)
+    }
+
+    /// For Kirby: load what he wears having swallowed each of the fighters `codes`; the failures.
+    pub fn add_copies<'c>(
+        &mut self,
+        files: &mut GameFiles,
+        codes: impl IntoIterator<Item = &'c str>,
+    ) -> Vec<LoadError> {
+        let mut failed = Vec::new();
+        for code in codes {
+            if self.code != crate::copies::KIRBY || self.copies.iter().any(|c| c.code == code) {
+                continue;
+            }
+            let parts = self.throws.parts.as_ref();
+            match crate::copies::Copy::load(files, code, self.costume, parts, &mut self.textures) {
+                Ok(c) => self.copies.push(c),
+                Err(e) => failed.push(e),
+            }
+        }
+        failed
     }
 
     /// The common attribute at byte `offset` (`None` past the file's block or when not a
@@ -853,7 +925,7 @@ impl FighterAssets {
         turn: Option<(usize, f32)>,
     ) -> Posed {
         let (joints, animation, matched) = self.pose_joints_turned(state, frame, airborne, place, turn);
-        self.posed(joints, animation, matched, &self.wardrobe.plain())
+        self.posed(joints, animation, matched, &self.wardrobe.plain(), None)
     }
 
     /// The `joints` as they are drawn, and as what hangs from them is: a fighter that is thinner
@@ -874,6 +946,7 @@ impl FighterAssets {
         animation: Option<(String, f32)>,
         matched: bool,
         worn: &crate::wardrobe::Worn,
+        sway: Option<&crate::sway::Sway>,
     ) -> Posed {
         let mut meshes = self
             .prepared
@@ -882,11 +955,36 @@ impl FighterAssets {
         for m in &mut meshes {
             m.material = self.wardrobe.material(m.dobj, m.material, worn);
         }
-        let mut visible = self.wardrobe.shown(&self.prepared, worn);
+        let copy = worn.copy.map(usize::from);
+        let shows = |c: &usize| {
+            let c = self.copies.get(*c);
+            c.is_some_and(|c| c.shows(worn.groups.first().copied(), worn.bare))
+        };
+        let copy = copy.filter(shows);
+        let instead = copy.and_then(|c| self.copies.get(c)).is_some_and(|c| c.is_body());
+        let mut visible = if instead {
+            self.wardrobe.shown_always(&self.prepared)
+        } else {
+            self.wardrobe.shown(&self.prepared, worn)
+        };
         if let Some(a) = &self.accessory {
-            meshes.extend(a.pose(&joints));
+            meshes.extend(a.pose(&joints, sway));
         }
         visible.resize(meshes.len(), true);
+        let playing = animation.as_ref().filter(|_| copy.is_some());
+        let playing = playing.and_then(|p| self.playing(p));
+        for (i, c) in self.copies.iter().enumerate() {
+            let has = worn.copy.map(usize::from) == Some(i);
+            let seen = crate::copies::Seen {
+                faces: &worn.faces,
+                animation: playing,
+                sway,
+                look: copy == Some(i),
+                tool: has && worn.tool,
+            };
+            meshes.extend(c.pose(&joints, seen));
+            visible.resize(meshes.len(), seen.look || seen.tool);
+        }
         Posed {
             meshes,
             body,

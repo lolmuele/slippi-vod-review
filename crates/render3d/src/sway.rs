@@ -201,6 +201,34 @@ fn passes(a: Vec3, b: Vec3, p: Vec3, reach: f32) -> bool {
 }
 
 impl Chains {
+    /// Just the chains `which` of the list at `at` (its count, then where the chains are), for
+    /// something a fighter wears: they always hang. `joint` as for [`Chains::read`].
+    pub(crate) fn worn(
+        a: &Archive,
+        at: u32,
+        which: std::ops::Range<u32>,
+        tree: &JointTree,
+        joint: &dyn Fn(usize) -> Option<usize>,
+    ) -> Chains {
+        let rest = rest_pose(tree);
+        let world = pose(tree, &rest, Mat4::IDENTITY);
+        let listed = at.checked_add(4).and_then(|p| a.ptr(p).ok().flatten());
+        let chains = which.take(MAX_CHAINS as usize).filter_map(|i| {
+            read_chain(
+                a,
+                listed?.checked_add(i * CHAIN_SIZE)?,
+                tree,
+                joint,
+                &rest,
+                &world,
+            )
+        });
+        Chains {
+            chains: chains.collect(),
+            ..Chains::default()
+        }
+    }
+
     /// Read the chains of the data file whose `ftData` root is at `root`; `joint` gives a part
     /// number's joint of `tree`, `set_of` the set of each action-table entry (the second byte of
     /// `ftData` +0x10's pairs). A chain that doesn't fit the model is left out.

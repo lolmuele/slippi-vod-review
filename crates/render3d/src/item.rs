@@ -400,6 +400,8 @@ pub fn source(kind: u16) -> Option<Source> {
         0x31 => art("Dr", 1), // Dr. Mario's pill
         0x32 => art("Kb", 0), // Kirby's Final Cutter wave
         0x33 => art("Kb", 1), // Kirby's hammer
+        0x34 => art("Kb", 2), // the star his ability leaves as
+        0x35 => art("Kb", 3), // and one from his mouth
         0x36 => art("Fx", 0), // Fox's laser
         0x37 => art("Fc", 0), // Falco's laser
         0x38 => art("Fx", 2), // Fox's Illusion and Falco's Phantasm: the afterimage

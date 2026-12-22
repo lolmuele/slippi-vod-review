@@ -10,6 +10,7 @@
 
 mod cleanup;
 mod colors;
+mod copying;
 mod effects;
 mod fighters;
 mod follow;
@@ -229,6 +230,7 @@ impl ThreeDSource {
         let stage = game.stage;
         let kinds = items::kinds(game);
         let frames = wear::Frames::of(game);
+        let stars = copying::stars(game);
         let air = hang::Air::of(game);
         let stadium = (stage == 3).then(|| game.clone());
         let (tx, rx) = crossbeam_channel::bounded(1);
@@ -239,6 +241,7 @@ impl ThreeDSource {
                 let scene = load(&path, stage, &cast).map(|mut s| {
                     s.items = items::load(&path, &kinds);
                     wear::fit(&mut s.fighters, &s.items, &frames);
+                    copying::fit(&mut s.fighters, &frames.players, &stars);
                     s.winds = hang::Winds::new(&s.fighters, &frames.players, air, &s.stage.file);
                     let codes: Vec<&str> = s.fighters.iter().map(|f| f.assets.code.as_str()).collect();
                     s.effects = effects::load(&path, &codes, &kinds, &s.items);

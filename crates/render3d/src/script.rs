@@ -96,6 +96,8 @@ pub enum Event {
     HandShown { on: bool },
     /// The fighter itself isn't drawn, or is again (code 37).
     BodyHidden { hidden: bool },
+    /// What Kirby wears on his head is drawn or not (code 53).
+    HatShown { on: bool },
     /// A picture on the model (a face), and maybe another, set to a frame of their animation
     /// (code 40).
     Face { which: u8, also: Option<u8>, frame: u16 },
@@ -216,6 +218,7 @@ impl Script {
                     | Event::GroupsOff
                     | Event::HandShown { .. }
                     | Event::BodyHidden { .. }
+                    | Event::HatShown { .. }
                     | Event::Face { .. }
             )
         };
@@ -533,6 +536,9 @@ impl Run<'_, '_> {
             },
             37 => Event::BodyHidden {
                 hidden: w & 0x03ff_ffff != 0,
+            },
+            53 => Event::HatShown {
+                on: w & 0x03ff_ffff != 0,
             },
             50 => Event::Sway {
                 part: (w & 0xffff) as u16,

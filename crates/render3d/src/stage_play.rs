@@ -206,6 +206,10 @@ struct LastStep {
     start: i32,
 }
 
+/// The match's start to "GO!": Final Destination's steps are only counted from there on
+/// (`grLast_8021A9AC`), while the backgrounds move all along.
+const LAST_WAITS: i32 = 84;
+
 /// Final Destination's steps, one after the other (without end, unless the file is broken).
 fn last_steps(file: &StageFile) -> impl Iterator<Item = LastStep> {
     /// How long a step that waits takes.
@@ -218,6 +222,7 @@ fn last_steps(file: &StageFile) -> impl Iterator<Item = LastStep> {
     (0..).map_while(move |n: usize| {
         let step = (n % 17 + 1) as u8;
         let frames = match step {
+            1 if n == 0 => LAST_WAITS + WAIT,
             2 => longest[1],
             3 => 1,
             4 => longest[3],
@@ -253,6 +258,15 @@ fn last_step(file: &StageFile, t: i32) -> (u8, i32, i32) {
     last_steps(file)
         .find(|s| t < s.at + s.frames)
         .map_or((1, 0, 0), |s| (s.step, t - s.at, t - s.start))
+}
+
+/// How long the first step of the round of steps going on at `t` took.
+fn last_first(file: &StageFile, t: i32) -> i32 {
+    last_steps(file)
+        .take_while(|s| s.at <= t)
+        .filter(|s| s.step == 1)
+        .last()
+        .map_or(0, |s| s.frames)
 }
 
 /// The frames (after the match's start) Final Destination's black hole was last open from and
@@ -388,7 +402,7 @@ fn last(file: &StageFile, part: usize, t: i32) -> Playing {
                 .collect();
             if part == 4 {
                 // its last joint moves only in the first step
-                let first = if step == 1 { age } else { 1802 };
+                let first = if step == 1 { age } else { last_first(file, t) };
                 p.runs.push(Run {
                     reach: Reach::Only(16),
                     ..Run::all(0, first as f32)
@@ -766,9 +780,12 @@ mod tests {
         };
         let fd = StageFile::load(&mut files, "GrNLa.dat").unwrap();
         assert_eq!(last_step(&fd, 0), (1, 0, 0));
-        assert_eq!(last_step(&fd, 1802), (2, 0, 1802));
-        assert_eq!(last_step(&fd, 1802 + 201).0, 3);
-        assert_eq!(last_step(&fd, 1802 + 202).0, 4);
+        assert_eq!(last_step(&fd, 1885).0, 1);
+        assert_eq!(last_step(&fd, 1886), (2, 0, 1886));
+        assert_eq!(last_step(&fd, 1886 + 201).0, 3);
+        assert_eq!(last_step(&fd, 1886 + 202).0, 4);
+        // (the next rounds aren't held up)
+        assert_eq!((last_first(&fd, 5000), last_first(&fd, 30000)), (1886, 1802));
         // the galaxy at first, the tunnel in its step alone
         let shown = |part, t| playing(&fd, part, t - 123, t, &[], &[]).shown;
         assert!(shown(4, 0) && !shown(9, 0));

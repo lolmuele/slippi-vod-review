@@ -20,7 +20,14 @@ const RUN_IN: usize = 90;
 
 /// A fighter's chains as last shown, and on which frame index.
 #[derive(Default)]
-pub struct Last(Mutex<Option<(usize, Sway)>>);
+pub struct Last(Mutex<Option<(usize, Now)>>);
+
+/// The chains on one frame.
+struct Now {
+    body: Sway,
+    /// Those of what it wears, and which copy of Kirby's that is.
+    worn: Option<(Option<u8>, Sway)>,
+}
 
 /// Mewtwo's tail lies on the floor when he is held, although he is in the air
 /// (`CapturePulledHi` to `CaptureFoot`).
@@ -197,8 +204,8 @@ fn let_go(code: &str, wind: &[Wind]) -> bool {
     matches!(code, "Ms" | "Fe") && wind.iter().any(|w| matches!(w.from, Blows::Along { .. }))
 }
 
-/// Put the hanging joints of fighter `f` on frame index `i` into its `puppet`;
-/// `winds` are the match's.
+/// Put the hanging joints of fighter `f` on frame index `i` into its `puppet`; those of what it
+/// wears are returned. `winds` are the match's.
 pub(super) fn dress<'a>(
     f: &'a Fighter,
     track: &'a PlayerTrack,
@@ -207,10 +214,10 @@ pub(super) fn dress<'a>(
     thrower: Thrower<'a>,
     winds: &Winds,
     puppet: &mut Puppet,
-) {
+) -> Option<Sway> {
     let a = &f.assets;
-    if a.chains.is_empty() {
-        return;
+    if a.chains.is_empty() && a.accessory.is_none() && a.copies.is_empty() {
+        return None;
     }
     let mut last = f.hangs.0.lock().unwrap_or_else(|e| e.into_inner());
     let (mut at, mut now) = match last.take() {
@@ -221,10 +228,11 @@ pub(super) fn dress<'a>(
         now = step(f, track, first, at, thrower, winds, now);
         at += 1;
     }
-    if let Some(s) = now {
-        a.chains.dress(&s, &a.model.tree, &mut puppet.joints);
-        *last = Some((i, s));
-    }
+    let now = now?;
+    a.chains.dress(&now.body, &a.model.tree, &mut puppet.joints);
+    let worn = now.worn.as_ref().map(|(_, s)| s.clone());
+    *last = Some((i, now));
+    worn
 }
 
 /// The chains on frame index `i`, from how they were on the frame before.
@@ -235,8 +243,8 @@ fn step<'a>(
     i: usize,
     thrower: Thrower<'a>,
     winds: &Winds,
-    before: Option<Sway>,
-) -> Option<Sway> {
+    before: Option<Now>,
+) -> Option<Now> {
     let a = &f.assets;
     let s = track.at(i).filter(|s| s.character == f.character)?;
     let Some(body) = puppets::puppet(f, track, first, i, thrower) else {
@@ -248,7 +256,10 @@ fn step<'a>(
         .checked_sub(1)
         .and_then(|p| track.at(p))
         .filter(|_| before.is_some());
-    let mut sway = before.unwrap_or_else(|| a.chains.start(&body.joints, &world));
+    let (mut sway, worn_before) = match before {
+        Some(b) => (b.body, b.worn),
+        None => (a.chains.start(&body.joints, &world), None),
+    };
     let starts = wear::starts(a, was, s);
     let wind = winds.on(i);
     let free = let_go(&a.code, &wind);
@@ -269,13 +280,30 @@ fn step<'a>(
         }
     }
     // (they stand still in hitlag, from the frame of the hit on)
-    if s.hitlag <= 0.0 {
-        let around = Around {
-            floor: floor(&a.code, s),
-            wind: &wind,
-        };
+    let around = Around {
+        floor: floor(&a.code, s),
+        wind: &wind,
+    };
+    let held = s.hitlag > 0.0;
+    if !held {
         a.chains
             .step(&mut sway, &a.model.tree, &body.joints, &world, around);
     }
-    Some(sway)
+    // what it wears swings all the time, on the body as it has just come to hang
+    let copy = wear::on(f, i).and_then(|w| w.copy);
+    let mut hung = body.joints;
+    a.chains.dress(&sway, &a.model.tree, &mut hung);
+    let hung = Puppet { joints: hung, ..body };
+    let world = a.placed(&hung, puppets::place(f, track, i)?);
+    let worn = a.swinging(copy, &world, hung.animation.as_ref()).map(|w| {
+        let mut sway = match worn_before {
+            Some((c, s)) if c == copy => s,
+            _ => w.chains.start(&w.joints, &w.world),
+        };
+        if !held {
+            w.chains.step(&mut sway, w.tree, &w.joints, &w.world, around);
+        }
+        (copy, sway)
+    });
+    Some(Now { body: sway, worn })
 }

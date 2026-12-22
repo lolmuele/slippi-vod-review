@@ -78,6 +78,21 @@ pub struct PlayerTrack {
 }
 
 impl PlayerTrack {
+    /// A track with just these states.
+    #[cfg(test)]
+    pub fn for_tests(states: Vec<PlayerState>) -> PlayerTrack {
+        PlayerTrack {
+            port: 0,
+            follower: false,
+            cpu: false,
+            name: None,
+            costume: 0,
+            shade: 0,
+            team: None,
+            states,
+        }
+    }
+
     /// The state on frame index `i` (frame − first frame).
     pub fn at(&self, i: usize) -> Option<&PlayerState> {
         self.states.get(i).filter(|s| s.present)

@@ -561,6 +561,7 @@ mod tests {
 
     fn anim(n: &str, offset: u32) -> Animation {
         Animation {
+            more: Vec::new(),
             name: n.into(),
             tree: FigaTree {
                 frame_count: 1.0,

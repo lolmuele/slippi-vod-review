@@ -39,6 +39,73 @@ struct Face {
     tables: Vec<TexTable>,
 }
 
+/// The pictures on a model the scripts change, in the data file's order.
+#[derive(Clone, Debug, Default)]
+pub struct Faces(Vec<Option<Face>>);
+
+impl Faces {
+    /// The pictures the scripts change: the data file's list (the count at +8 of `tables`,
+    /// which is `ftData` +8; the costumes' lists at +0xC, the first costume's where one has
+    /// none) numbers the model's textures through all its DObjs; the model file's material
+    /// animation changes them.
+    pub(crate) fn read(
+        data: &Archive,
+        tables: u32,
+        model: &FighterModel,
+        costume: u8,
+        textures: &mut Textures,
+    ) -> Option<Faces> {
+        let count = data.u32(tables + 8).ok()?;
+        let costumes = data.ptr(tables + 0x0c).ok()??;
+        if count > MAX_FACES {
+            return None;
+        }
+        let of = |c: u8| data.ptr(costumes + 4 * u32::from(c)).ok().flatten();
+        let list = of(costume).or_else(|| of(0))?;
+        let a = &model.archive;
+        let (_, anim) = a.publics.iter().find(|(n, _)| n.ends_with("_matanim_joint"))?;
+        let anims = load_mat_anim_joint(a, *anim).ok()?;
+        let mut out = Vec::new();
+        for i in 0..count {
+            let mut left = usize::from(data.u16(list + 2 * i).ok()?);
+            let mut found = None;
+            for d in &model.tree.dobjs {
+                let n = d.mobj.as_ref().map_or(0, |m| m.tobjs.len());
+                if left < n {
+                    found = Some((d, d.mobj.as_ref().map(|m| m.tobjs[left].id)));
+                    break;
+                }
+                left -= n;
+            }
+            out.push(found.and_then(|(d, id)| {
+                let joint = model.tree.joints.get(d.joint)?;
+                let k = joint.dobjs.iter().position(|&x| x == d.index)?;
+                let whole = anims.get(d.joint)?.get(k)?;
+                let tex: Vec<_> = whole.tex.iter().filter(|t| Some(t.id) == id).cloned().collect();
+                let tables = tex.iter().map(|t| tex_table(a, t, textures)).collect();
+                Some(Face {
+                    dobj: d.index,
+                    anim: MatAnim { aobj: None, tex },
+                    tables,
+                })
+            }));
+        }
+        Some(Faces(out))
+    }
+
+    /// The material of the mesh of DObj `dobj`, `base` as the model has it, with the pictures at
+    /// `frames`.
+    pub(crate) fn on(&self, dobj: usize, base: Material, frames: &[f32]) -> Material {
+        let mut m = base;
+        for (f, frame) in self.0.iter().zip(frames) {
+            if let Some(f) = f.as_ref().filter(|f| f.dobj == dobj) {
+                m = animate(&m, &f.anim, &f.tables, *frame, false);
+            }
+        }
+        m
+    }
+}
+
 /// One pose of a slot: the joints it sets and the length of its animation (only its first frame
 /// is ever shown; the length only times the change to it).
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -53,7 +120,7 @@ pub struct Wardrobe {
     visibility: Visibility,
     /// The option each group starts a stock with ([`crate::fighter::starting_parts`]).
     start: Vec<i8>,
-    faces: Vec<Option<Face>>,
+    faces: Faces,
     slots: Vec<Vec<SlotPose>>,
 }
 
@@ -105,6 +172,12 @@ pub struct Worn {
     pub hidden: bool,
     /// What it holds isn't drawn.
     pub empty_handed: bool,
+    /// Which of the fighters Kirby can copy he has ([`crate::copies`]).
+    pub copy: Option<u8>,
+    /// Its script took its hat off.
+    pub bare: bool,
+    /// He holds what goes with the copied move.
+    pub tool: bool,
 }
 
 /// The actions of fighter `code` that pass on what is worn to each other (their changes keep the
@@ -212,7 +285,10 @@ impl Wardrobe {
         Wardrobe {
             visibility,
             start,
-            faces: faces(data, root, model, costume, textures).unwrap_or_default(),
+            faces: root
+                .checked_add(8)
+                .and_then(|p| Faces::read(data, data.ptr(p).ok()??, model, costume, textures))
+                .unwrap_or_default(),
             slots: slots(data, root, model, parts).unwrap_or_default(),
         }
     }
@@ -221,14 +297,14 @@ impl Wardrobe {
     pub fn plain(&self) -> Worn {
         Worn {
             groups: self.start.clone(),
-            faces: vec![0.0; self.faces.len()],
+            faces: vec![0.0; self.faces.0.len()],
             ..Worn::default()
         }
     }
 
     /// Whether anything can change (else every frame is [`Wardrobe::plain`]).
     pub fn is_empty(&self) -> bool {
-        self.faces.is_empty() && self.slots.is_empty() && self.start.is_empty()
+        self.faces.0.is_empty() && self.slots.is_empty() && self.start.is_empty()
     }
 
     /// What fighter `code` wears after the frames `steps`, the first of them the start of an
@@ -316,6 +392,7 @@ impl Wardrobe {
                     }
                 }
             }
+            Event::HatShown { on } => w.bare = !on,
             Event::BodyHidden { hidden } => w.hidden = hidden || unseen(code, s.state),
             Event::Face { which, also, frame } => {
                 for i in std::iter::once(which).chain(also) {
@@ -341,20 +418,25 @@ impl Wardrobe {
             .collect()
     }
 
+    /// Which of `prepared`'s meshes are in no group: what stays when the body goes.
+    pub(crate) fn shown_always(&self, prepared: &PreparedModel) -> Vec<bool> {
+        let v = &self.visibility;
+        let groups = [&v.high, &v.low, &v.metal];
+        let listed = |d: usize| {
+            let mut all = groups.iter().flat_map(|g| g.iter().flatten().flatten());
+            all.any(|&x| usize::from(x) == d)
+        };
+        prepared.meshes.iter().map(|m| !listed(m.dobj)).collect()
+    }
+
     /// The material of the mesh of DObj `dobj`, `base` as the model has it, with `worn`'s face.
     pub fn material(&self, dobj: usize, base: Material, worn: &Worn) -> Material {
-        let mut m = base;
-        for (f, frame) in self.faces.iter().zip(&worn.faces) {
-            if let Some(f) = f.as_ref().filter(|f| f.dobj == dobj) {
-                m = animate(&m, &f.anim, &f.tables, *frame, false);
-            }
-        }
-        m
+        self.faces.on(dobj, base, &worn.faces)
     }
 
     /// Whether any mesh of DObj `dobj` has a picture that changes.
     pub fn has_face(&self, dobj: usize) -> bool {
-        self.faces.iter().flatten().any(|f| f.dobj == dobj)
+        self.faces.0.iter().flatten().any(|f| f.dobj == dobj)
     }
 
     /// Pose the joints `worn`'s slots set, over the animation's `joints`.
@@ -446,11 +528,13 @@ impl<'a> Wearing<'a> {
             }
             if keeps || s.carried {
                 w.empty_handed = self.worn.empty_handed;
+                w.bare = self.worn.bare;
             } else {
                 self.vars = [0; 4];
                 (self.curl, self.curling) = (-1, 0);
             }
             w.hidden = unseen(code, s.state);
+            w.tool = code == crate::copies::KIRBY && crate::copies::has_tool(s.state);
             if let Some(h) = s.hand.filter(|_| !w.empty_handed) {
                 of.hold(&mut w, code, h);
             }
@@ -512,8 +596,11 @@ impl<'a> Wearing<'a> {
                 }
                 match usize::try_from(self.curl).ok().and_then(|i| STONE_CURL.get(i)) {
                     // (which of the five shapes the stone has is the game's random choice)
-                    Some(true) => (w.group(0, 2), w.group(1, -1), w.empty_handed = true).0,
-                    Some(false) => (w.group(0, 0), w.group(1, 0), w.empty_handed = false).0,
+                    Some(&stone) => {
+                        w.group(0, if stone { 2 } else { 0 });
+                        w.group(1, if stone { -1 } else { 0 });
+                        (w.empty_handed, w.bare) = (stone, stone);
+                    }
                     None => self.curling = 0,
                 }
             }
@@ -534,55 +621,6 @@ impl<'a> Wearing<'a> {
         }
         self.last = Some((s.state, s.stunned));
     }
-}
-
-/// The pictures the scripts change: the data file's list (`ftData` +8: the count at +8, the
-/// costumes' lists at +0xC, the first costume's where one has none) numbers the model's textures
-/// through all its DObjs; the model file's material animation changes them.
-fn faces(
-    data: &Archive,
-    root: u32,
-    model: &FighterModel,
-    costume: u8,
-    textures: &mut Textures,
-) -> Option<Vec<Option<Face>>> {
-    let tables = data.ptr(root.checked_add(8)?).ok()??;
-    let count = data.u32(tables + 8).ok()?;
-    let costumes = data.ptr(tables + 0x0c).ok()??;
-    if count > MAX_FACES {
-        return None;
-    }
-    let of = |c: u8| data.ptr(costumes + 4 * u32::from(c)).ok().flatten();
-    let list = of(costume).or_else(|| of(0))?;
-    let a = &model.archive;
-    let (_, anim) = a.publics.iter().find(|(n, _)| n.ends_with("_matanim_joint"))?;
-    let anims = load_mat_anim_joint(a, *anim).ok()?;
-    let mut out = Vec::new();
-    for i in 0..count {
-        let mut left = usize::from(data.u16(list + 2 * i).ok()?);
-        let mut found = None;
-        for d in &model.tree.dobjs {
-            let n = d.mobj.as_ref().map_or(0, |m| m.tobjs.len());
-            if left < n {
-                found = Some((d, d.mobj.as_ref().map(|m| m.tobjs[left].id)));
-                break;
-            }
-            left -= n;
-        }
-        out.push(found.and_then(|(d, id)| {
-            let joint = model.tree.joints.get(d.joint)?;
-            let k = joint.dobjs.iter().position(|&x| x == d.index)?;
-            let whole = anims.get(d.joint)?.get(k)?;
-            let tex: Vec<_> = whole.tex.iter().filter(|t| Some(t.id) == id).cloned().collect();
-            let tables = tex.iter().map(|t| tex_table(a, t, textures)).collect();
-            Some(Face {
-                dobj: d.index,
-                anim: MatAnim { aobj: None, tex },
-                tables,
-            })
-        }));
-    }
-    Some(out)
 }
 
 /// The slots of `ftData` +0x1C: each a first part, a count of parts and a list of joint
@@ -659,7 +697,7 @@ mod tests {
                 metal: Vec::new(),
             },
             start: vec![0, -1],
-            faces: vec![None, None],
+            faces: Faces(vec![None, None]),
             slots: vec![Vec::new(), (0..4).map(|k| at(k as f32)).collect()],
         }
     }

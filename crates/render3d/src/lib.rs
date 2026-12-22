@@ -15,6 +15,7 @@ pub mod big_screen;
 pub mod billboard;
 pub mod camera;
 pub mod colanim;
+pub mod copies;
 pub mod costume;
 pub mod iso;
 pub mod material;
