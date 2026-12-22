@@ -139,9 +139,19 @@ pub fn animate(
     frame: f32,
     force_loop: bool,
 ) -> Material {
+    animate_with(base, anim, tables, &|a| a.clock(frame, force_loop))
+}
+
+/// [`animate`] with each AObj's time given by `clock`.
+pub fn animate_with(
+    base: &Material,
+    anim: &MatAnim,
+    tables: &[TexTable],
+    clock: &dyn Fn(&AObj) -> f32,
+) -> Material {
     let mut m = *base;
     if let Some(a) = &anim.aobj {
-        for (kind, v) in a.values(a.clock(frame, force_loop)) {
+        for (kind, v) in a.values(clock(a)) {
             match kind {
                 k if (mtrack::AMBIENT_R..mtrack::AMBIENT_R + 3).contains(&k) => {
                     m.ambient[usize::from(k - mtrack::AMBIENT_R)] = unit(v);
@@ -172,7 +182,7 @@ pub fn animate(
         };
         let table = tables.get(k);
         let (mut img, mut pal) = (None, None);
-        for (kind, v) in a.values(a.clock(frame, force_loop)) {
+        for (kind, v) in a.values(clock(a)) {
             match kind {
                 ttrack::TIMG => img = Some(v),
                 ttrack::TCLT => pal = Some(v),

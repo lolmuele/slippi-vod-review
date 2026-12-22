@@ -13,9 +13,11 @@
 
 #![deny(unsafe_op_in_unsafe_fn)]
 
+mod canvas;
 mod particles;
 mod shader;
 
+pub use canvas::{Canvas, Outer, Projector};
 pub use particles::ParticleRenderer;
 
 use glam::{Mat3, Mat4, Vec3};
@@ -60,20 +62,29 @@ pub struct Frame {
     pub view_proj: Mat4,
     /// World to camera space.
     pub view: Mat4,
+    /// How high the picture is in pixels (points are 3 pixels wide in a picture 480 high).
+    pub height: f32,
 }
 
 /// How a renderer's meshes are drawn.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy)]
 pub struct Style<'a> {
     pub lighting: &'a Lighting,
     pub fog: Option<Fog>,
-    /// A flat colour mixed over everything: `[r, g, b, amount]` (amount 0: none).
+    /// A flat colour mixed over everything: `[r, g, b, amount]` (amount 0: the materials' own).
     pub tint: [f32; 4],
     pub glow: Option<Glow>,
     /// Only the meshes of this group ([`StageRenderer::set_groups`]).
     pub group: Option<u8>,
     pub flat: Flat,
+    /// The shadows on what takes shadows (at most [`MAX_SHADOWS`]).
+    pub shadows: &'a [Projector<'a>],
+    /// The scene's mirror image, for what mirrors it.
+    pub mirror: Option<Projector<'a>>,
 }
+
+/// Shadows a surface can take.
+pub const MAX_SHADOWS: usize = 5;
 
 impl<'a> Style<'a> {
     /// Everything as its materials are, without fog.
@@ -85,6 +96,8 @@ impl<'a> Style<'a> {
             glow: None,
             group: None,
             flat: Flat::No,
+            shadows: &[],
+            mirror: None,
         }
     }
 }
@@ -97,6 +110,8 @@ pub enum Flat {
     Color([f32; 3]),
     /// Into the depth buffer only.
     Depth,
+    /// Their whole shape in this one colour, whatever is before or behind (a shadow's picture).
+    Shape([f32; 3]),
 }
 
 /// Clear the viewport to `color`, and its depth buffer.
@@ -168,6 +183,15 @@ uniforms!(
     u_glow,
     u_glow_dir,
     u_flat,
+    u_projs,
+    u_mirror,
+    u_proj,
+    u_p0,
+    u_p1,
+    u_p2,
+    u_p3,
+    u_p4,
+    u_p5,
 );
 
 /// A light only on one model, added over its colours (a fighter's colour animation,
@@ -325,10 +349,8 @@ impl StageRenderer {
             let u = &self.u;
             gl.uniform_matrix_4_f32_slice(u.u_view_proj.as_ref(), false, &frame.view_proj.to_cols_array());
             gl.uniform_matrix_4_f32_slice(u.u_view.as_ref(), false, &frame.view.to_cols_array());
-            gl.uniform_1_f32(u.u_point_size.as_ref(), 3.0);
+            gl.uniform_1_f32(u.u_point_size.as_ref(), (frame.height / 160.0).max(1.0));
             gl.uniform_3_f32(u.u_eye.as_ref(), eye.x, eye.y, eye.z);
-            let [r, g, b, a] = style.tint;
-            gl.uniform_4_f32(u.u_tint.as_ref(), r, g, b, a.clamp(0.0, 1.0));
             let glow = style.glow.unwrap_or(Glow {
                 rgba: [0.0; 4],
                 dir: Vec3::Z,
@@ -336,11 +358,17 @@ impl StageRenderer {
             let d = glow.dir.normalize_or(Vec3::Z);
             gl.uniform_3_f32(u.u_glow_dir.as_ref(), d.x, d.y, d.z);
             match style.flat {
-                Flat::Color([r, g, b]) => gl.uniform_4_f32(u.u_flat.as_ref(), r, g, b, 1.0),
+                Flat::Color([r, g, b]) | Flat::Shape([r, g, b]) => {
+                    gl.uniform_4_f32(u.u_flat.as_ref(), r, g, b, 1.0)
+                }
                 _ => gl.uniform_4_f32(u.u_flat.as_ref(), 0.0, 0.0, 0.0, 0.0),
             }
             for (i, s) in [&u.u_s0, &u.u_s1, &u.u_s2, &u.u_s3].into_iter().enumerate() {
                 gl.uniform_1_i32(s.as_ref(), i as i32);
+            }
+            let units = [&u.u_p0, &u.u_p1, &u.u_p2, &u.u_p3, &u.u_p4, &u.u_p5];
+            for (i, s) in units.into_iter().enumerate() {
+                gl.uniform_1_i32(s.as_ref(), (MAX_TEX + i) as i32);
             }
             self.set_lights(gl, style.lighting);
             for m in self.meshes.iter().filter(mine) {
@@ -358,7 +386,7 @@ impl StageRenderer {
             gl.disable(glow::CULL_FACE);
             gl.front_face(glow::CCW);
             gl.bind_vertex_array(None);
-            for i in 0..MAX_TEX as u32 {
+            for i in 0..(MAX_TEX + MAX_SHADOWS + 1) as u32 {
                 gl.active_texture(glow::TEXTURE0 + i);
                 gl.bind_texture(glow::TEXTURE_2D, None);
                 gl.bind_sampler(i, None);
@@ -420,6 +448,21 @@ impl StageRenderer {
         let (mut tev, mut cin, mut ain) = ([0i32; 16], [0i32; 16], [0i32; 16]);
         let (mut k, mut t0, mut t1) = ([0f32; 16], [0f32; 16], [0f32; 16]);
         let mut bound = [None; MAX_TEX];
+        // what is laid over it: the mirror image, then the shadows it takes
+        let shadows = style.shadows.iter().take(MAX_SHADOWS).filter(|p| {
+            rm & rmode::SHADOW != 0
+                && mat
+                    .shadow_above
+                    .is_none_or(|margin| p.height + margin > m.origin[1])
+        });
+        let mirror = style.mirror.iter().filter(|_| mat.mirror.is_some());
+        let mirrored = mirror.clone().next().and(mat.mirror).unwrap_or(0.0);
+        let mut over = [0f32; 16 * (MAX_SHADOWS + 1)];
+        let mut pictures = Vec::new();
+        for (k, p) in mirror.chain(shadows).enumerate() {
+            over[k * 16..k * 16 + 16].copy_from_slice(&p.matrix.to_cols_array());
+            pictures.push(p.canvas.color);
+        }
         for (i, t) in mat.textures.iter().enumerate().take(MAX_TEX) {
             mtx[i * 9..i * 9 + 9].copy_from_slice(&Mat3::IDENTITY.to_cols_array());
             let Some(t) = t else { continue };
@@ -441,6 +484,12 @@ impl StageRenderer {
                     (3, m)
                 }
                 _ => (i32::from(t.src == 5), t.matrix()),
+            };
+            // (measured on the water's first texture: it shows one place of it all over. The
+            // game changes the second texture's coordinates after its TEV was set up)
+            let m = match mat.mirror {
+                Some(_) => Mat3::from_cols(Vec3::ZERO, Vec3::ZERO, m.z_axis),
+                None => m,
             };
             tex[i * 4..i * 4 + 4].copy_from_slice(&[
                 1,
@@ -469,10 +518,15 @@ impl StageRenderer {
                 t1[i * 4..i * 4 + 4].copy_from_slice(&d.tev1);
             }
         }
-        let pe = mat.pe.unwrap_or_else(|| default_pe(rm));
+        let mut pe = mat.pe.unwrap_or_else(|| default_pe(rm));
+        if matches!(style.flat, Flat::Shape(_)) {
+            pe = default_pe(0);
+            (pe.flags, pe.z_comp) = (PE_COLOR, 7);
+        }
         let refs = if mat.pe.is_some() { mat.alpha_ref } else { [0.0; 2] };
         // (a colour animation's light over the colours leaves see-through meshes out)
         let glow_rgba = if rm & rmode::XLU != 0 { [0.0; 4] } else { glow_rgba };
+        let tint = if style.tint[3] > 0.0 { style.tint } else { mat.tint };
         let (fog, fog_color) = match style.fog.filter(|_| !mat.no_fog) {
             Some(f) => ([f.kind as f32, f.start, f.end], f.color),
             None => ([0.0; 3], [0.0; 4]),
@@ -489,6 +543,8 @@ impl StageRenderer {
             gl.uniform_4_f32_slice(u.u_spec_color.as_ref(), &mat.specular);
             gl.uniform_1_f32(u.u_shininess.as_ref(), mat.shininess);
             gl.uniform_4_f32_slice(u.u_glow.as_ref(), &glow_rgba);
+            let [r, g, b, a] = tint;
+            gl.uniform_4_f32(u.u_tint.as_ref(), r, g, b, a.clamp(0.0, 1.0));
             gl.uniform_3_f32_slice(u.u_fog.as_ref(), &fog);
             gl.uniform_4_f32_slice(u.u_fog_color.as_ref(), &fog_color);
             gl.uniform_4_i32_slice(u.u_tex.as_ref(), &tex);
@@ -509,6 +565,15 @@ impl StageRenderer {
                     }
                     None => gl.bind_texture(glow::TEXTURE_2D, None),
                 }
+            }
+            gl.uniform_1_i32(u.u_projs.as_ref(), pictures.len() as i32);
+            gl.uniform_1_f32(u.u_mirror.as_ref(), mirrored);
+            gl.uniform_matrix_4_f32_slice(u.u_proj.as_ref(), false, &over);
+            for (k, t) in pictures.into_iter().enumerate() {
+                let unit = (MAX_TEX + k) as u32;
+                gl.active_texture(glow::TEXTURE0 + unit);
+                gl.bind_texture(glow::TEXTURE_2D, Some(t));
+                gl.bind_sampler(unit, None);
             }
             gl.uniform_3_i32(
                 u.u_alpha_test.as_ref(),

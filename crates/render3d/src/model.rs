@@ -25,6 +25,8 @@ pub mod rmode {
     pub const SPECULAR: u32 = 1 << 3;
     /// TEX0; TEX1..TEX3 follow.
     pub const TEX0: u32 = 1 << 4;
+    /// Shadows fall on it.
+    pub const SHADOW: u32 = 1 << 26;
     /// The depth test always passes.
     pub const Z_ALWAYS: u32 = 1 << 27;
     pub const NO_ZUPDATE: u32 = 1 << 29;
@@ -75,6 +77,13 @@ pub struct Material {
     pub pass: Pass,
     /// Drawn without the scene's fog.
     pub no_fog: bool,
+    /// A flat colour over it: `[r, g, b, amount]`.
+    pub tint: [f32; 4],
+    /// The scene's mirror image is laid over it (Fountain of Dreams' water), after so much of it
+    /// is mixed in.
+    pub mirror: Option<f32>,
+    /// Only shadows of what is higher than its joint (less this) fall on it (`None`: all).
+    pub shadow_above: Option<f32>,
     pub pe: Option<PeDesc>,
     /// The PE alpha test references, 0..1 (animated).
     pub alpha_ref: [f32; 2],
@@ -94,6 +103,9 @@ impl Material {
                 render_mode: m.render_mode,
                 pass: Pass::of(m.render_mode),
                 no_fog: false,
+                tint: [0.0; 4],
+                mirror: None,
+                shadow_above: None,
                 pe: m.pe,
                 alpha_ref: m.pe.map_or([0.0; 2], |p| {
                     [f32::from(p.ref0) / 255.0, f32::from(p.ref1) / 255.0]
@@ -115,6 +127,9 @@ impl Material {
             render_mode: rmode::DIFFUSE,
             pass: Pass::Opaque,
             no_fog: false,
+            tint: [0.0; 4],
+            mirror: None,
+            shadow_above: None,
             pe: None,
             alpha_ref: [0.0; 2],
             textures: [None; MAX_TEX],
@@ -318,6 +333,27 @@ pub struct WorldMesh {
     pub material: Material,
     /// It turns to the camera when drawn.
     pub billboard: Option<Billboard>,
+}
+
+impl WorldMesh {
+    /// `m` without its vertices: not drawn this time.
+    pub fn empty(m: &PreparedMesh) -> WorldMesh {
+        WorldMesh {
+            dobj: m.dobj,
+            joint: m.joint,
+            origin: [0.0; 3],
+            pos: Vec::new(),
+            nrm: Vec::new(),
+            clr: Vec::new(),
+            uv: Vec::new(),
+            uv1: Vec::new(),
+            indices: Vec::new(),
+            points: m.mesh.points,
+            cull: m.cull,
+            material: m.material,
+            billboard: None,
+        }
+    }
 }
 
 /// Face culling from a PObj's flags (bits 14 and 15).

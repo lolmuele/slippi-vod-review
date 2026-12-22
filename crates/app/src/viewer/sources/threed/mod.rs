@@ -15,6 +15,7 @@ mod fighters;
 mod follow;
 mod item_effects;
 mod items;
+mod shade;
 
 use super::twod::frames::GameFrames;
 use crossbeam_channel::{Receiver, TryRecvError};
@@ -28,7 +29,8 @@ use svr_render3d::gamecam::{QuakeModel, StageCamera, projection_for, screen_ko_q
 use svr_render3d::iso::GameFiles;
 use svr_render3d::model::Pass;
 use svr_render3d::stage::{StageFile, stage_file};
-use svr_render3d::stage_scene::{FIRST_FRAME, StageEvents, StagePose, StageScene, later_phase_parts};
+use svr_render3d::stage_play::changes_for;
+use svr_render3d::stage_scene::{MIRROR_LAYER, StageEvents, StagePose, StageScene};
 use svr_render3d_gl::{Frame as GlFrame, StageRenderer, Style};
 
 /// What the background thread loads: the stage's meshes and every character's assets.
@@ -41,6 +43,8 @@ pub struct Scene {
     /// KO's hit the second shake comes.
     camera: StageCamera,
     quakes: QuakeModel,
+    /// When the stage itself shakes the camera, in frames after the match's start.
+    shakes: Vec<std::ops::Range<i32>>,
     screen_ko_delay: Option<usize>,
     /// Every character model (see [`fighters`]).
     fighters: Vec<fighters::Fighter>,
@@ -67,11 +71,9 @@ pub fn load(iso: &Path, stage: u16, cast: &Cast) -> Result<Scene, String> {
     let stage = if stage == 3 {
         stadium_scene(&mut files, file)?
     } else {
-        StageScene::new(file)
-            .map_err(|e| e.to_string())?
-            .without_parts(later_phase_parts(name))
+        StageScene::new(file).map_err(|e| e.to_string())?
     };
-    let stage_start = stage.pose(FIRST_FRAME, &StageEvents::default());
+    let stage_start = stage.start();
     let all: Vec<f32> = stage_start
         .meshes
         .iter()
@@ -79,12 +81,15 @@ pub fn load(iso: &Path, stage: u16, cast: &Cast) -> Result<Scene, String> {
         .collect();
     let bounds = Bounds::of_points(&all).ok_or("the stage has nothing to draw")?;
     let fighters = fighters::load(&mut files, cast)?;
+    // (for matches of up to an hour)
+    let shakes = svr_render3d::stage_play::last_shakes(&stage.file, 60 * 60 * 60);
     Ok(Scene {
         stage,
         stage_start,
         bounds,
         camera,
         quakes,
+        shakes,
         screen_ko_delay,
         fighters,
         items: Default::default(),
@@ -118,6 +123,7 @@ struct Gpu {
     items: items::ItemGpu,
     effects: effects::EffectGpu,
     particles: Option<svr_render3d_gl::ParticleRenderer>,
+    shade: shade::ShadeGpu,
     failed: Option<String>,
 }
 
@@ -169,6 +175,7 @@ impl Drop for ThreeDSource {
             let items = old.items.take_renderers();
             let effects = old.effects.take_renderers();
             cleanup::bury_particles(old.particles.take());
+            cleanup::bury_canvases(old.shade.take());
             let fighters = old
                 .fighters
                 .into_iter()
@@ -317,7 +324,7 @@ impl ThreeDSource {
             if scene.effects.draws_shields() {
                 posed.iter_mut().for_each(|l| l.shield = None);
             }
-            let stage = scene.stage.pose(frame, &stage_events(game, frame));
+            let stage = scene.stage.pose(frame, &self.stage_events(&scene, game, frame));
             if let Ok(mut p) = self.pending.lock() {
                 *p = Posed {
                     fighters: Some(posed),
@@ -357,6 +364,7 @@ impl ThreeDSource {
         let setup = follow::CameraSetup {
             stage: &scene.camera,
             quakes: &scene.quakes,
+            shakes: &scene.shakes,
             screen_ko_delay: scene.screen_ko_delay,
             fighters: &scene.fighters,
         };
@@ -373,6 +381,8 @@ impl ThreeDSource {
         camera.zoom(self.zoom);
         camera.fit_planes(&scene.bounds);
         let view_proj = camera.view_projection(aspect);
+        let mirrored = (game.stage == 2)
+            .then(|| shade::Mirrored::new(camera.eye(), camera.target, camera.projection(aspect)));
         let lib = &scene.effects;
         let mut sprites = Vec::new();
         for (k, particles) in self.particles.iter().enumerate() {
@@ -394,7 +404,7 @@ impl ThreeDSource {
         let (gpu, pending) = (self.gpu.clone(), self.pending.clone());
         let item_pending = self.item_pending.clone();
         let effect_pending = self.effect_pending.clone();
-        let cb = egui_glow::CallbackFn::new(move |_info, painter| {
+        let cb = egui_glow::CallbackFn::new(move |info, painter| {
             let gl = painter.gl();
             cleanup::free(gl);
             let Ok(mut g) = gpu.lock() else { return };
@@ -404,6 +414,7 @@ impl ThreeDSource {
             let f = GlFrame {
                 view_proj,
                 view: camera.view(),
+                height: info.viewport_in_pixels().height_px as f32,
             };
             let new = pending
                 .lock()
@@ -426,11 +437,52 @@ impl ThreeDSource {
 
             // the game's order (`fn_800301D0`): the stage's layers 2 and 1, then 0 mixed with
             // the fighters and items pass by pass, then the effects, without fog
-            svr_render3d_gl::clear(gl, lit.background());
+            let plain = Style::lit(&lit.actors);
+            let shadows = match (&g.fighters, lit.shadow) {
+                (Some(fg), Some((to, shade))) => g.shade.draw_shadows(gl, fg, to, shade, &plain),
+                _ => Vec::new(),
+            };
+            if let Some(view) = &mirrored {
+                g.shade.draw_mirror(gl, view, |f| {
+                    // the simple stage, the fighters and items, then the effects without fog
+                    let style = Style {
+                        fog: lit.fog,
+                        group: Some(MIRROR_LAYER),
+                        ..Style::lit(&lit.stage)
+                    };
+                    for pass in [Pass::Opaque, Pass::Edge] {
+                        if let Some(s) = &g.stage {
+                            s.paint(gl, f, pass, &style);
+                        }
+                    }
+                    let style = Style {
+                        fog: lit.fog,
+                        ..plain
+                    };
+                    for pass in Pass::ALL {
+                        if let Some(fg) = &g.fighters {
+                            fg.paint(gl, f, pass, &style);
+                        }
+                        g.items.paint(gl, f, pass, &style);
+                    }
+                    for pass in Pass::ALL {
+                        g.effects.paint(gl, f, pass, &plain);
+                    }
+                    if let Some(p) = &g.particles {
+                        p.paint(gl, f, &cut);
+                        p.paint(gl, f, &clear);
+                    }
+                });
+            }
+            let shadows = g.shade.shadows(&shadows);
+            let mirror = mirrored.as_ref().and_then(|v| g.shade.mirror(v));
+            svr_render3d_gl::clear(gl, lit.background);
             let stage = |layer: u8, passes: &[Pass]| {
                 let style = Style {
                     fog: lit.fog,
                     group: Some(layer),
+                    shadows: &shadows,
+                    mirror,
                     ..Style::lit(&lit.stage)
                 };
                 for &pass in passes {
@@ -481,6 +533,48 @@ impl ThreeDSource {
     }
 }
 
+impl ThreeDSource {
+    /// What the replay recorded about the stage at `frame`: Fountain of Dreams' platform heights
+    /// (their heights at the start of a match until the first event), Dream Land's winds (replays
+    /// from before Slippi 3.18 record neither) and Pokémon Stadium's transformations.
+    /// Battlefield's changes of background aren't recorded (see [`changes_for`]).
+    fn stage_events(&self, scene: &Scene, game: &GameFrames, frame: Frame) -> StageEvents {
+        use super::twod::stages::{FOD_START_LEFT, FOD_START_RIGHT};
+        let e = &game.stage_events;
+        match game.stage {
+            2 => StageEvents {
+                platforms: vec![
+                    (0, e.fod_height(0, frame).unwrap_or(FOD_START_RIGHT)),
+                    (1, e.fod_height(1, frame).unwrap_or(FOD_START_LEFT)),
+                ],
+                ..StageEvents::default()
+            },
+            28 => StageEvents {
+                whispy: e
+                    .whispy
+                    .iter()
+                    .filter(|w| w.direction != 0)
+                    .map(|w| (w.direction, w.frame))
+                    .collect(),
+                ..StageEvents::default()
+            },
+            31 => StageEvents {
+                backgrounds: changes_for(&scene.stage.file, game.last.unsigned_abs(), game.last),
+                ..StageEvents::default()
+            },
+            3 if !e.stadium.is_empty() => {
+                let events: Vec<_> = e.stadium.iter().map(|s| (s.frame, s.event, s.kind)).collect();
+                StageEvents {
+                    stadium: Some(svr_render3d::stadium::fields_at(&events, frame)),
+                    screen: svr_render3d::stadium::screen_at(&events, frame),
+                    ..StageEvents::default()
+                }
+            }
+            _ => StageEvents::default(),
+        }
+    }
+}
+
 /// Make the GL objects for `scene` (on the GL thread).
 fn upload(gl: &eframe::glow::Context, g: &mut Gpu, scene: &Scene) {
     let made = (|| -> Result<(), String> {
@@ -501,43 +595,6 @@ fn upload(gl: &eframe::glow::Context, g: &mut Gpu, scene: &Scene) {
     })();
     if let Err(e) = made {
         g.failed = Some(e);
-    }
-}
-
-/// What the replay recorded about the stage at `frame`: Fountain of Dreams' platform heights
-/// (their heights at the start of a match until the first event) and Dream Land's latest Whispy
-/// blow (the stage scene plays it out whole; replays from before Slippi 3.18 record neither).
-fn stage_events(game: &GameFrames, frame: Frame) -> StageEvents {
-    use super::twod::stages::{FOD_START_LEFT, FOD_START_RIGHT};
-    let e = &game.stage_events;
-    match game.stage {
-        2 => StageEvents {
-            platforms: vec![
-                (0, e.fod_height(0, frame).unwrap_or(FOD_START_RIGHT)),
-                (1, e.fod_height(1, frame).unwrap_or(FOD_START_LEFT)),
-            ],
-            ..StageEvents::default()
-        },
-        28 if !e.whispy.is_empty() => StageEvents {
-            whispy: Some(
-                e.whispy
-                    .iter()
-                    .take_while(|w| w.frame <= frame)
-                    .filter(|w| w.direction != 0)
-                    .last()
-                    .map_or((0, 0), |w| (w.direction, w.frame)),
-            ),
-            ..StageEvents::default()
-        },
-        3 if !e.stadium.is_empty() => {
-            let events: Vec<_> = e.stadium.iter().map(|s| (s.frame, s.event, s.kind)).collect();
-            StageEvents {
-                stadium: Some(svr_render3d::stadium::fields_at(&events, frame)),
-                screen: svr_render3d::stadium::screen_at(&events, frame),
-                ..StageEvents::default()
-            }
-        }
-        _ => StageEvents::default(),
     }
 }
 

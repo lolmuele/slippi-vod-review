@@ -34,7 +34,7 @@ use svr_render3d::material::Lighting;
 use svr_render3d::model::PreparedModel;
 use svr_render3d::model::{Textures, WorldMesh};
 use svr_render3d::stage::StageFile;
-use svr_render3d::stage_scene::{StageEvents, StageScene, later_phase_parts};
+use svr_render3d::stage_scene::{StageEvents, StageScene};
 use svr_render3d_gl::{Frame, StageRenderer, Style};
 
 struct Args {
@@ -173,6 +173,7 @@ impl eframe::App for App {
                 let frame = Frame {
                     view_proj: self.camera.view_projection(aspect),
                     view: self.camera.view(),
+                    height: 480.0,
                 };
                 let mut label = self.title.clone();
                 if let Some(a) = &self.animated {
@@ -272,9 +273,7 @@ fn main() -> ExitCode {
         StageFile::load(&mut files, &args.file)
             .map_err(|e| e.to_string())
             .and_then(|s| match args.stadium {
-                None => StageScene::new(s)
-                    .map(|sc| sc.without_parts(later_phase_parts(&args.file)))
-                    .map_err(|e| e.to_string()),
+                None => StageScene::new(s).map_err(|e| e.to_string()),
                 Some(_) => {
                     let mut forms = Vec::new();
                     for k in [3, 4, 6, 9] {

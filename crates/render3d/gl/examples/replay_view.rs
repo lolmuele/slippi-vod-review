@@ -252,7 +252,11 @@ impl eframe::App for App {
                     (self.stage.clone(), self.fighters.clone(), self.pending.clone());
                 let cb = egui_glow::CallbackFn::new(move |_info, painter| {
                     let gl = painter.gl();
-                    let frame = Frame { view_proj, view };
+                    let frame = Frame {
+                        view_proj,
+                        view,
+                        height: 480.0,
+                    };
                     let lighting = Lighting::default();
                     let style = Style::lit(&lighting);
                     svr_render3d_gl::clear(gl, [0.08, 0.09, 0.12]);

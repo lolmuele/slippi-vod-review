@@ -22,6 +22,7 @@ use crate::iso::GameFiles;
 use crate::model::{Textures, WorldMesh, world_meshes};
 use crate::pose::bind_pose;
 use glam::{Mat4, Vec3};
+use std::collections::HashSet;
 
 /// The stage file of a (legal) stage id, as replays number stages.
 pub fn stage_file(stage: u16) -> Option<&'static str> {
@@ -52,7 +53,13 @@ pub struct Part {
     pub anims: Vec<Vec<Option<AObj>>>,
     /// Its material animation sets (+0x08): each per joint one MatAnim per DObj.
     pub mat_anims: Vec<Vec<Vec<MatAnim>>>,
+    /// Per animation set: whether it loops (+0x28).
+    pub loops: Vec<bool>,
 }
+
+/// The part number of Fountain of Dreams' stars, which are a model of their own in the file
+/// (`GrdIzumiStar_TopN_joint`), not in `map_head`.
+pub const STARS: usize = 1000;
 
 /// The parts (`map_head` indices) whose lights and whose fog the game uses for the whole stage
 /// (the flags in each stage's callback table), by stage file.
@@ -77,6 +84,8 @@ pub struct SceneLights {
     pub actors: Vec<AnimatedLight>,
     /// The fog; its colour is the background's too (black without one).
     pub fog: Option<Fog>,
+    /// How bright a shadow leaves what it falls on (0..1).
+    pub shade: f32,
 }
 
 /// What a general point marks (HSDLib's `PointType`).
@@ -151,7 +160,8 @@ impl StageFile {
         // (lights that don't read leave the default ones)
         name.clone_into(&mut stage.name);
         let part = lit_by(name);
-        stage.lights = scene_lights(&stage.archive, stage.scale, part).unwrap_or_default();
+        stage.lights =
+            scene_lights(&stage.archive, stage.scale, part, name == "GrIz.dat").unwrap_or_default();
         Ok(stage)
     }
 
@@ -181,14 +191,35 @@ impl StageFile {
                 let entry = arr.saturating_add(i * PART_SIZE);
                 if let Some(root) = archive.ptr(entry)? {
                     archive.bytes(entry, PART_SIZE as usize)?;
+                    let anims = sets(&archive, entry + 0x04, load_anim_joint);
+                    let mat_anims = sets(&archive, entry + 0x08, load_mat_anim_joint);
+                    let loops = match archive.ptr(entry + 0x28)? {
+                        Some(at) => (0..anims.len().max(mat_anims.len()) as u32)
+                            .map(|k| archive.u8(at.saturating_add(k)).is_ok_and(|v| v != 0))
+                            .collect(),
+                        None => Vec::new(),
+                    };
                     parts.push(Part {
                         index: i as usize,
                         tree: load_joint(&archive, root)?,
-                        anims: sets(&archive, entry + 0x04, load_anim_joint),
-                        mat_anims: sets(&archive, entry + 0x08, load_mat_anim_joint),
+                        anims,
+                        mat_anims,
+                        loops,
                     });
                 }
             }
+        }
+        // (decoration: without it when it doesn't read)
+        if let Some(root) = archive.public("GrdIzumiStar_TopN_joint")
+            && let Ok(tree) = load_joint(&archive, root)
+        {
+            parts.push(Part {
+                index: STARS,
+                tree,
+                anims: Vec::new(),
+                mat_anims: Vec::new(),
+                loops: Vec::new(),
+            });
         }
         let points = general_points(&archive, head, scale).unwrap_or_default();
         Ok(StageFile {
@@ -198,7 +229,31 @@ impl StageFile {
             parts,
             points,
             lights: SceneLights::default(),
-        })
+        }
+        .taking_shadows())
+    }
+
+    /// The materials the file lists as taking shadows (`map_head` +0x28, +0x2C) with the render
+    /// mode's bit for it (`grDatFiles_801C6228`).
+    fn taking_shadows(mut self) -> Self {
+        let a = &self.archive;
+        let list = || -> Option<HashSet<u32>> {
+            let head = a.public("map_head")?;
+            a.bytes(head, 0x30).ok()?;
+            let (at, n) = (a.ptr(head + 0x28).ok()??, a.u32(head + 0x2c).ok()?);
+            Some(
+                (0..n.min(4096))
+                    .filter_map(|i| a.ptr(at.checked_add(i * 4)?).ok()?)
+                    .collect(),
+            )
+        };
+        let list = list().unwrap_or_default();
+        for d in self.parts.iter_mut().flat_map(|p| &mut p.tree.dobjs) {
+            if let Some(m) = d.mobj.as_mut().filter(|m| list.contains(&m.offset)) {
+                m.render_mode |= crate::model::rmode::SHADOW;
+            }
+        }
+        self
     }
 
     /// The first point of a kind.
@@ -337,7 +392,12 @@ fn table_bits(a: &Archive, table: Option<u32>, count: u32, key: u32) -> Option<u
 }
 
 /// The scene's lights and fog, with the stage's `(light part, fog part)`.
-fn scene_lights(a: &Archive, scale: f32, parts: Option<(usize, usize)>) -> Result<SceneLights> {
+fn scene_lights(
+    a: &Archive,
+    scale: f32,
+    parts: Option<(usize, usize)>,
+    all_loop: bool,
+) -> Result<SceneLights> {
     let Some(head) = a.public("map_head") else {
         return Ok(SceneLights::default());
     };
@@ -361,12 +421,15 @@ fn scene_lights(a: &Archive, scale: f32, parts: Option<(usize, usize)>) -> Resul
                     return true;
                 }
                 let Some(b) = pick(*desc) else { return false };
-                l.flags &= !(lflag::DIFFUSE | lflag::SPECULAR);
+                l.flags &= !(lflag::DIFFUSE | lflag::SPECULAR | lflag::SHADOW);
                 if b & 0x80 != 0 {
                     l.flags |= lflag::SPECULAR;
                 }
                 if b & 0x40 != 0 {
                     l.flags |= lflag::DIFFUSE;
+                }
+                if b & 0x20 != 0 {
+                    l.flags |= lflag::SHADOW;
                 }
                 true
             });
@@ -388,7 +451,17 @@ fn scene_lights(a: &Archive, scale: f32, parts: Option<(usize, usize)>) -> Resul
             Some(e) => list(a.ptr(e + 0x18)?)?,
             None => Vec::new(),
         },
-        actors: list(a.public("map_plit"))?,
+        actors: {
+            let mut l = list(a.public("map_plit"))?;
+            // Fountain of Dreams makes all of them loop itself (`grIzumi_OnLoad`)
+            l.iter_mut().for_each(|l| l.looping |= all_loop);
+            l
+        },
+        // (kept with 4 bits)
+        shade: match a.public("grGroundParam") {
+            Some(g) => f32::from(a.u16(g + 4)? & 0xf0) / 240.0,
+            None => 8.0 / 15.0,
+        },
         fog: match fog.map(|e| a.ptr(e + 0x1c)) {
             Some(Ok(Some(f))) => load_fog(a, f)?.map(|f| Fog {
                 start: f.start * scale,

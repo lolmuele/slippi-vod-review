@@ -94,6 +94,7 @@ impl eframe::App for App {
                 let frame = Frame {
                     view_proj,
                     view: Mat4::IDENTITY,
+                    height: 480.0,
                 };
                 let (gpu, sprites) = (self.gpu.clone(), self.sprites.clone());
                 let cb = egui_glow::CallbackFn::new(move |_info, painter| {

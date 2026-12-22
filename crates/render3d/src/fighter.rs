@@ -264,6 +264,15 @@ impl FighterData {
         .checked()
     }
 
+    /// How far around the fighter its shadow's picture reaches: 1.2 times the camera box's sixth
+    /// float.
+    pub fn shadow_reach(&self) -> Option<f32> {
+        let a = &self.archive;
+        let p = a.ptr(self.root.checked_add(0x3c)?).ok()??;
+        let v = a.f32(p.checked_add(5 * 4)?).ok()?;
+        (v.is_finite() && v > 0.0 && v < 1000.0).then_some(1.2 * v)
+    }
+
     /// The joint the shield sits on (`SBM_PlayerModelLookupTables` +0x11, HSDLib's `ShieldBone`);
     /// `None` when the file has no tables. It is a part number: the joint's index in the model's
     /// preorder list once the parts the model leaves out are taken out
@@ -454,6 +463,8 @@ pub struct FighterAssets {
     /// The fighter's camera box ([`FighterData::camera_box`]; the common box when the file
     /// doesn't have one).
     pub camera_box: crate::gamecam::SubjectBox,
+    /// [`FighterData::shadow_reach`].
+    pub shadow_reach: f32,
     /// [`FighterData::common_attributes`].
     pub attributes: Vec<f32>,
     /// [`FighterData::special_attributes`].
@@ -468,6 +479,9 @@ const COMMON_ATTRIBUTES_SIZE: u32 = 0x184;
 
 /// How much of a fighter's own attribute block is read (more than any fighter's).
 pub const SPECIAL_ATTRIBUTES_SIZE: u32 = 0x200;
+
+/// The shadow's reach when a data file has none (our own number: it holds any fighter).
+const DEFAULT_SHADOW_REACH: f32 = 30.0;
 
 /// The shield size used when a data file has none (about the cast's middle; our own number).
 pub const DEFAULT_SHIELD_SIZE: f32 = 14.0;
@@ -602,6 +616,7 @@ impl FighterAssets {
         let scripts = crate::script::action_scripts(&data.archive, data.root());
         let trail = crate::trail::TrailDesc::read(&data.archive, data.root(), code);
         let camera_box = data.camera_box().unwrap_or_default();
+        let shadow_reach = data.shadow_reach().unwrap_or(DEFAULT_SHADOW_REACH);
         let attributes = data.common_attributes();
         let special_attributes = data.special_attributes();
         // their bones are part numbers (`fp->parts[bone_idx]`)
@@ -651,6 +666,7 @@ impl FighterAssets {
             state_entries,
             trail,
             camera_box,
+            shadow_reach,
             attributes,
             special_attributes,
             hurtboxes,
@@ -698,6 +714,19 @@ impl FighterAssets {
         self.attributes
             .get(usize::from(offset) / 4)
             .map(|v| v.to_bits() as i32)
+    }
+
+    /// Where the camera sees the fighter with its joints at `joints`: a point (common
+    /// attribute +0x170) on one of its parts (+0x16C).
+    pub fn camera_point(&self, joints: &[Mat4]) -> Option<glam::Vec3> {
+        let part = usize::try_from(self.attribute_int(0x16c)?).ok()?;
+        let joint = match &self.throws.parts {
+            Some(p) => p.joint_of_part(part)?,
+            None => part,
+        };
+        let at = |k: u16| self.attribute(0x170 + 4 * k).unwrap_or(0.0);
+        let p = glam::Vec3::new(at(0), at(1), at(2));
+        Some(joints.get(joint)?.transform_point3(p))
     }
 
     /// The `TransN` joint (see [`trans_n`]).

@@ -5,6 +5,7 @@
 
 use super::super::twod::frames::{GameFrames, Hurtbox, PlayerState, PlayerTrack};
 use super::colors::{self, Colors, Shine};
+use super::shade::Caster;
 use eframe::glow;
 use glam::{Mat4, Vec3};
 use svr_core::Frame;
@@ -94,6 +95,8 @@ pub struct Look {
     pub shine: Option<Shine>,
     pub shield: Option<WorldMesh>,
     pub platform: Option<WorldMesh>,
+    /// Its shadow's camera (`None`: casts none, as Nana).
+    pub caster: Option<Caster>,
 }
 
 /// The recorded state the extras are drawn from; `t` and `i` are its track and frame index.
@@ -267,6 +270,13 @@ pub fn pose(
                 let mix = |c: f32| 0.75 + 0.25 * c;
                 placed(&disc, to, [mix(r), mix(g), mix(b), 1.0])
             });
+            let caster = track.is_some_and(|t| !t.follower).then(|| Caster {
+                at: a
+                    .camera_point(&posed.joints)
+                    .unwrap_or(Vec3::new(s.x, s.y + 8.0, depth)),
+                reach: a.shadow_reach,
+                height: s.y,
+            });
             let shade = track.map_or(0, |t| t.shade);
             let color = colors.get(k).map(|c| c.look).unwrap_or_default();
             Look {
@@ -278,6 +288,7 @@ pub fn pose(
                 shine: colors::light(&color, s.facing),
                 shield,
                 platform,
+                caster,
             }
         })
         .collect()
@@ -327,6 +338,7 @@ impl FighterGpu {
                 shine: look.shine,
                 shield: look.shield.is_some(),
                 on_platform: look.platform.is_some(),
+                caster: look.caster,
             };
             let update = |r: Option<&mut StageRenderer>, m: Option<WorldMesh>| {
                 if let (Some(r), Some(m)) = (r, m) {
@@ -338,6 +350,25 @@ impl FighterGpu {
             }
             update(self.shields.get_mut(k), look.shield);
             update(self.platforms.get_mut(k), look.platform);
+        }
+    }
+
+    /// The fighters shown that cast shadows (each one's place and its shadow's camera).
+    pub fn casters(&self) -> impl Iterator<Item = (usize, Caster)> + '_ {
+        let shown = self.now.iter().enumerate().filter(|(_, n)| n.body);
+        shown.filter_map(|(k, n)| Some((k, n.caster?)))
+    }
+
+    /// Draw a pass of fighter `k` and its platform in `style`'s one colour.
+    pub fn paint_shape(&self, gl: &glow::Context, f: &GlFrame, pass: Pass, style: &Style, k: usize) {
+        if let Some(r) = self.bodies.get(k) {
+            r.paint(gl, f, pass, style);
+        }
+        if let (true, Some(r)) = (
+            self.now.get(k).is_some_and(|n| n.on_platform),
+            self.platforms.get(k),
+        ) {
+            r.paint(gl, f, pass, style);
         }
     }
 
@@ -373,6 +404,7 @@ struct Now {
     shine: Option<Shine>,
     shield: bool,
     on_platform: bool,
+    caster: Option<Caster>,
 }
 
 #[cfg(test)]

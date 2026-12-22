@@ -29,6 +29,7 @@ pub mod shapes;
 pub mod shield;
 pub mod stadium;
 pub mod stage;
+pub mod stage_play;
 pub mod stage_scene;
 pub mod status;
 

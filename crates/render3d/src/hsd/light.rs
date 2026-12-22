@@ -7,7 +7,11 @@
 
 use super::aobj::{AObj, load_aobj, pointer_array};
 use super::archive::{Archive, Result};
-use glam::Vec3;
+use super::scene::{Spline, load_spline};
+use crate::anim::Srt;
+use crate::pose::srt_matrix;
+use crate::stage_scene::spline_point;
+use glam::{Mat4, Vec3};
 
 /// LObj flags.
 pub mod lflag {
@@ -22,6 +26,8 @@ pub mod lflag {
     pub const SPECULAR: u16 = 1 << 3;
     pub const ALPHA: u16 = 1 << 4;
     pub const HIDDEN: u16 = 1 << 5;
+    /// The one the game casts shadows by (its own flag, from the stage's table).
+    pub const SHADOW: u16 = 1 << 10;
 }
 
 const LOBJ_SIZE: usize = 0x1c;
@@ -218,6 +224,8 @@ pub fn load_light(a: &Archive, o: u32) -> Result<Light> {
 
 /// Light track types (HSD's `HSD_A_L_*`).
 mod ltrack {
+    /// (a position's) a share of the way along a curve
+    pub const PATH: u8 = 4;
     pub const COLOR_R: u8 = 9;
     pub const COLOR_B: u8 = 11;
     pub const HIDDEN: u8 = 12;
@@ -231,12 +239,14 @@ pub struct AnimatedLight {
     /// Its colours and visibility.
     look: Option<AObj>,
     position: Option<AObj>,
+    /// The curve its position animation moves it along, if it does, and where its joint puts it.
+    path: Option<(Spline, Mat4)>,
     interest: Option<AObj>,
     /// The offset of its first animation (what a stage's table of looping ones names).
     pub anim: Option<u32>,
     /// Its animations start over at their ends.
     pub looping: bool,
-    /// The stage's scale: its places are in the stage's units.
+    /// The stage's scale: its places are in the stage's units, those of its animations aren't.
     pub scale: f32,
 }
 
@@ -244,11 +254,20 @@ impl AnimatedLight {
     /// The light `t` frames into its animations.
     pub fn at(&self, t: f32) -> Light {
         let mut l = self.light;
+        // the game scales the places once; those the animation sets afterwards stay as they are
+        // (its code for that, `Ground_801C445C`, only ever looks at the first light)
+        l.position = l.position.map(|v| v * self.scale);
+        l.interest = l.interest.map(|p| p.map(|v| v * self.scale));
         let place = |a: &Option<AObj>, to: &mut [f32; 3]| {
             if let Some(a) = a {
                 for (kind, v) in a.values(a.clock(t, self.looping)) {
                     if (5..8).contains(&kind) {
                         to[usize::from(kind - 5)] = v;
+                    } else if kind == ltrack::PATH
+                        && let Some((s, joint)) = &self.path
+                        && let Some(p) = spline_point(s, v)
+                    {
+                        *to = joint.transform_point3(p).to_array();
                     }
                 }
             }
@@ -270,10 +289,22 @@ impl AnimatedLight {
                 }
             }
         }
-        l.position = l.position.map(|v| v * self.scale);
-        l.interest = l.interest.map(|p| p.map(|v| v * self.scale));
         l
     }
+}
+
+/// The curve that is the content of the joint at `joint`, and that joint's matrix.
+fn load_path(a: &Archive, joint: u32) -> Result<Option<(Spline, Mat4)>> {
+    a.bytes(joint, 0x40)?;
+    let Some(content) = a.ptr(joint + 0x10)? else {
+        return Ok(None);
+    };
+    let place = Srt {
+        rot: a.vec3(joint + 0x14)?,
+        scale: a.vec3(joint + 0x20)?,
+        trans: a.vec3(joint + 0x2c)?,
+    };
+    Ok(Some((load_spline(a, content)?, srt_matrix(&place))))
 }
 
 /// A light list (a null-ended array of `{LObj desc *, animations **}`), at most 16 lights, with
@@ -290,10 +321,14 @@ pub fn load_lights(a: &Archive, list: Option<u32>) -> Result<Vec<(u32, AnimatedL
                 let w = of(o).and_then(|at| a.ptr(at).ok().flatten())?;
                 aobj(w)
             };
+            let position = place(8);
             let light = AnimatedLight {
                 light: load_light(a, desc)?,
+                path: position
+                    .as_ref()
+                    .and_then(|p: &AObj| load_path(a, p.object?).ok()?),
                 look: of(4).and_then(aobj),
-                position: place(8),
+                position,
                 interest: place(12),
                 anim,
                 looping: false,

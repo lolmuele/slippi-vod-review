@@ -49,6 +49,7 @@ out vec3 v_ras1;
 out float v_glow;
 out vec2 v_tc[4];
 out float v_depth;
+out vec3 v_pos;
 
 vec3 unit(vec3 v) {
     float l = length(v);
@@ -62,6 +63,7 @@ void main() {
     gl_Position = u_view_proj * at;
     gl_PointSize = u_point_size;
     v_depth = gl_Position.w;
+    v_pos = at.xyz;
 
     vec3 dif = u_mat_ambient * u_ambient;
     vec3 spec = vec3(0.0);
@@ -123,6 +125,7 @@ in vec3 v_ras1;
 in float v_glow;
 in vec2 v_tc[4];
 in float v_depth;
+in vec3 v_pos;
 out vec4 o_color;
 
 // material
@@ -163,6 +166,28 @@ uniform vec4 u_tint;
 uniform vec4 u_glow;
 // one colour instead of the material's (w 1)
 uniform vec4 u_flat;
+// pictures laid over it: how many, world space to each one's coordinates
+uniform int u_projs;
+// how much of the first is mixed in before it is laid over
+uniform float u_mirror;
+uniform mat4 u_proj[6];
+uniform sampler2D u_p0;
+uniform sampler2D u_p1;
+uniform sampler2D u_p2;
+uniform sampler2D u_p3;
+uniform sampler2D u_p4;
+uniform sampler2D u_p5;
+
+vec3 laid_over(int i) {
+    vec4 q = u_proj[i] * vec4(v_pos, 1.0);
+    vec2 at = q.xy / (abs(q.w) > 1e-6 ? q.w : 1e-6);
+    if (i == 0) return texture(u_p0, at).rgb;
+    if (i == 1) return texture(u_p1, at).rgb;
+    if (i == 2) return texture(u_p2, at).rgb;
+    if (i == 3) return texture(u_p3, at).rgb;
+    if (i == 4) return texture(u_p4, at).rgb;
+    return texture(u_p5, at).rgb;
+}
 
 vec4 sample_tex(int i) {
     if (i == 1) return texture(u_s1, v_tc[1]);
@@ -309,6 +334,8 @@ void main() {
         c = vec4(clamp(c.rgb + s.rgb * v_ras1, 0.0, 1.0), s.a);
     }
     c = pass(c, 8, done, tf);
+    if (u_mirror > 0.0) c.rgb = mix(c.rgb, laid_over(0), u_mirror);
+    for (int i = 0; i < u_projs; i++) c.rgb *= laid_over(i);
     c.rgb = clamp(c.rgb + u_glow.rgb * v_glow, 0.0, 1.0);
     c.rgb = mix(c.rgb, u_tint.rgb, u_tint.a);
     if (u_flat.a > 0.5) c.rgb = u_flat.rgb;

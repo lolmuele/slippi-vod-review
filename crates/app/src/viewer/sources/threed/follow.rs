@@ -59,6 +59,8 @@ const KIRBY: u8 = 4;
 pub struct CameraSetup<'a> {
     pub stage: &'a StageCamera,
     pub quakes: &'a QuakeModel,
+    /// When the stage itself shakes the camera, in frames after the match's start.
+    pub shakes: &'a [std::ops::Range<i32>],
     /// Frames from a screen KO's hit to its second shake ([`svr_render3d::gamecam::screen_ko_quake_delay`]).
     pub screen_ko_delay: Option<usize>,
     pub fighters: &'a [Fighter],
@@ -85,7 +87,9 @@ pub fn camera_at(setup: &CameraSetup, game: &GameFrames, i: usize) -> GameCamera
     for k in start..=i {
         quakes.clear();
         let frame = game.first.saturating_add(i32::try_from(k).unwrap_or(i32::MAX));
-        if svr_render3d::stadium::shaking(&stadium, frame) {
+        let age = frame.saturating_sub(svr_render3d::stage_scene::FIRST_FRAME);
+        let shakes = setup.shakes.iter().any(|r| r.contains(&age));
+        if shakes || svr_render3d::stadium::shaking(&stadium, frame) {
             quakes.push(Quake::Loop);
         }
         subjects[n] = match svr_render3d::stadium::screen_at(&stadium, frame) {
@@ -266,6 +270,7 @@ mod tests {
         let setup = CameraSetup {
             stage: &StageCamera::default(),
             quakes: &QuakeModel::default(),
+            shakes: &[],
             screen_ko_delay: Some(43),
             fighters: &[],
         };

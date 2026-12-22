@@ -62,7 +62,7 @@ pub struct Instance {
 }
 
 /// An HSD spline (a joint's curve that a PATH track moves another joint along).
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct Spline {
     /// 0 straight segments, 1 Bezier, 2 B-spline, 3 cardinal.
     pub kind: u8,
@@ -167,6 +167,8 @@ pub struct PeDesc {
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct MObj {
+    /// Its offset (how a stage file names it).
+    pub offset: u32,
     pub render_mode: u32,
     pub tobjs: Vec<TObj>,
     pub ambient: [f32; 4],
@@ -229,7 +231,7 @@ impl JointTree {
     }
 }
 
-fn load_spline(a: &Archive, o: u32) -> Result<Spline> {
+pub(super) fn load_spline(a: &Archive, o: u32) -> Result<Spline> {
     a.bytes(o, SPLINE_SIZE)?;
     let kind = a.u8(o)?;
     let n = a.i16(o + 2)?;
@@ -565,6 +567,7 @@ pub fn load_mobj(a: &Archive, o: u32) -> Result<MObj> {
         None => None,
     };
     Ok(MObj {
+        offset: o,
         render_mode: a.u32(o + 0x04)?,
         tobjs,
         ambient: mat

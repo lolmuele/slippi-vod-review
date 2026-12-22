@@ -34,6 +34,8 @@ pub const PARTS: usize = 0x36;
 
 /// Named part 1, `TransN` (the joint root motion takes its place from).
 pub const TRANS_N: usize = 1;
+/// Named part 2, `XRotN` (what a held fighter hangs by).
+const X_ROT_N: usize = 2;
 
 /// File codes by internal character id (the Slippi spec's internal id list: Mario 0, Fox 1, ...,
 /// Roy 26), which is the order of `PlCo.dat`'s tables.
@@ -237,7 +239,18 @@ impl FighterAssets {
         let f = if len > 0.0 { f.min(len) } else { f };
         let srt = victim_pose(rest_pose(&self.model.tree), parts, a, s.flags, f);
         let place = place * Mat4::from_scale(glam::Vec3::splat(self.scale));
-        let joints = pose(&self.model.tree, &srt, place);
+        let mut joints = pose(&self.model.tree, &srt, place);
+        // the game hangs the victim's XRotN on the thrower's hand and works its position back
+        // from there with their places in the model at rest (`ftCo_800DE508`)
+        if let (Some(t), Some(x)) = (parts.joint(TRANS_N), parts.joint(X_ROT_N)) {
+            let rest = pose(&self.model.tree, &rest_pose(&self.model.tree), Mat4::IDENTITY);
+            let at = |list: &[Mat4], j: usize| list.get(j).map(|m| m.w_axis.truncate());
+            if let (Some(t), Some(r), Some(now)) = (at(&rest, t), at(&rest, x), at(&joints, x)) {
+                let hangs = place.transform_point3(glam::Vec3::new(0.0, r.y - t.y, r.z - t.z));
+                let by = Mat4::from_translation(hangs - now);
+                joints.iter_mut().for_each(|j| *j = by * *j);
+            }
+        }
         Some(self.posed(joints, Some((a.name.clone(), f)), true))
     }
 }
