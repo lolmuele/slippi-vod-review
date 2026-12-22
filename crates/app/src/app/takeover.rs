@@ -9,7 +9,7 @@ use eframe::egui::{self, RichText};
 use std::path::PathBuf;
 use svr_core::Frame;
 use svr_core::consts::format_frame_time;
-use svr_core::msg::{OpenProblem, TakeOver, TakeOverCommand, TakeOverEvent};
+use svr_core::msg::{OpenProblem, TakeOver, TakeOverCommand, TakeOverEvent, ViewSpot};
 use svr_core::settings::Settings;
 use svr_core::types::{TakeOverPoint, TakeOverRole};
 
@@ -133,6 +133,10 @@ pub struct TakeOverWindow {
     choice: Choice,
     picking: bool,
     status: Option<Status>,
+    /// Where the view is, for Dolphin's window.
+    spot: Option<ViewSpot>,
+    /// The same in points, to stay out of its way.
+    pub view: Option<egui::Rect>,
 }
 
 impl TakeOverWindow {
@@ -145,6 +149,15 @@ impl TakeOverWindow {
                 None
             }
         }
+    }
+
+    /// Where the view is now (call every pass). Returns what to tell a take-over that runs.
+    pub fn set_spot(&mut self, spot: Option<ViewSpot>) -> Option<TakeOverCommand> {
+        let moved = spot.filter(|_| spot != self.spot);
+        self.spot = spot;
+        moved
+            .filter(|_| self.status.is_some())
+            .map(TakeOverCommand::Place)
     }
 
     /// Esc. Returns whether there was something to close.
@@ -169,6 +182,7 @@ impl TakeOverWindow {
             },
             dolphin: settings.and_then(|s| s.dolphin_path.clone()),
             iso: settings.and_then(|s| s.iso_path.clone()),
+            spot: self.spot,
         }
     }
 
@@ -331,11 +345,20 @@ impl TakeOverWindow {
         let Some(status) = &self.status else { return };
         let failed = matches!(status.state, State::Failed(_));
         let mut open = true;
+        // The room beside the view, less the window's distance from the edge.
+        let beside = self
+            .view
+            .map_or(0.0, |v| ctx.content_rect().right() - v.right() - 8.0);
+        let width = if beside < 160.0 { 300.0 } else { beside.min(400.0) };
         let mut window = egui::Window::new("Take over")
             .id(control_id("progress"))
+            .default_width(width)
+            .min_width(width)
+            .max_width(width)
             .collapsible(true)
             .resizable(false)
-            .default_width(380.0);
+            // Beside the view, which Dolphin covers.
+            .anchor(egui::Align2::RIGHT_TOP, [-8.0, 64.0]);
         if failed {
             window = window.open(&mut open);
         }
@@ -348,7 +371,8 @@ impl TakeOverWindow {
                 State::Starting => {
                     ui.horizontal(|ui| {
                         ui.spinner();
-                        ui.label("Dolphin is starting and running up to the moment (5 to 30 seconds).");
+                        let text = "Dolphin is starting and running up to the moment (5 to 30 seconds).";
+                        ui.add(egui::Label::new(text).wrap());
                     });
                 }
                 State::Running { again } => {
@@ -541,6 +565,30 @@ mod tests {
         app.here.prepared = Some(point);
         let cmd = app.window.request(&app.here, None).unwrap();
         assert_eq!(started(&[TakeOverAction::Send(cmd)]).roles, point.roles);
+    }
+
+    #[test]
+    fn a_moved_view_is_reported_while_it_runs() {
+        let mut app = App::new(here(&[(0, false), (1, false)]));
+        let spot = |y| ViewSpot {
+            x11_window: Some(7),
+            offset: [0, y],
+            size: [900, 600],
+            screen: None,
+        };
+        assert_eq!(app.window.set_spot(Some(spot(40))), None, "nothing runs");
+        app.window.request(&app.here, None);
+        let actions = app.click("start");
+        assert!(matches!(
+            actions[..],
+            [TakeOverAction::Send(TakeOverCommand::Start { spot: Some(s), .. })] if s == spot(40)
+        ));
+        assert_eq!(app.window.set_spot(Some(spot(40))), None);
+        assert_eq!(app.window.set_spot(None), None, "the library is shown");
+        assert_eq!(
+            app.window.set_spot(Some(spot(80))),
+            Some(TakeOverCommand::Place(spot(80)))
+        );
     }
 
     #[test]

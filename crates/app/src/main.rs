@@ -47,7 +47,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 use svr_core::Frame;
 use svr_core::msg::{
-    Command, DolphinEvent, Event, IndexEvent, SettingsCommand, SettingsEvent, TakeOverEvent,
+    Command, DolphinEvent, Event, IndexEvent, SettingsCommand, SettingsEvent, TakeOverEvent, ViewSpot,
 };
 use svr_core::settings::Settings;
 use viewer::events::EventPrefs;
@@ -323,9 +323,31 @@ impl SvrApp {
         }
     }
 
+    /// Where the view is in our window, for Dolphin's.
+    fn view_spot(&self, ctx: &egui::Context, frame: &eframe::Frame) -> Option<ViewSpot> {
+        use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+        let rect = self.tabs.active_tab()?.view_rect?;
+        let scale = ctx.pixels_per_point();
+        let px = |v: f32| (v * scale).round() as i32;
+        let x11_window = match frame.window_handle().ok()?.as_raw() {
+            RawWindowHandle::Xlib(h) => u32::try_from(h.window).ok(),
+            RawWindowHandle::Xcb(h) => Some(h.window.get()),
+            _ => None,
+        };
+        // In points; unknown on Wayland.
+        let ours = ctx.input(|i| i.viewport().inner_rect);
+        Some(ViewSpot {
+            x11_window,
+            offset: [px(rect.min.x), px(rect.min.y)],
+            size: [px(rect.width()).max(1) as u32, px(rect.height()).max(1) as u32],
+            screen: ours.map(|o| [px(o.min.x + rect.min.x), px(o.min.y + rect.min.y)]),
+        })
+    }
+
     /// The take-over window, over the viewer (also when it fills the screen).
     fn take_over_window(&mut self, ctx: &egui::Context) {
         let here = self.tabs.active_tab().and_then(|v| v.take_over_here());
+        self.takeover.view = self.tabs.active_tab().and_then(|v| v.view_rect);
         for action in self.takeover.show(ctx, self.settings.as_ref(), here.as_ref()) {
             match action {
                 TakeOverAction::Send(c) => {
@@ -882,6 +904,17 @@ impl eframe::App for SvrApp {
                     }
                 }
             });
+        }
+        // After the layout: this pass's place, not the last one's.
+        if self.tabs.active_tab().and_then(|v| v.view_rect) != self.takeover.view {
+            // The take-over window was placed beside the old view.
+            ui.ctx().request_repaint();
+        }
+        let spot = self.view_spot(ui.ctx(), frame);
+        if let Some(cmd) = self.takeover.set_spot(spot)
+            && let Some(services) = &self.services
+        {
+            services.send(Command::TakeOver(cmd));
         }
         self.show_shortcuts(ui.ctx());
         self.sessions.windows(ui.ctx(), &mut self.tabs);

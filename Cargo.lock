@@ -67,6 +67,7 @@ dependencies = [
  "glam",
  "jiff",
  "libmpv2",
+ "raw-window-handle",
  "rfd",
  "serde",
  "serde_json",
@@ -2964,6 +2965,7 @@ dependencies = [
  "svr-dolphin",
  "svr-replay",
  "tempfile",
+ "x11rb",
 ]
 
 [[package]]

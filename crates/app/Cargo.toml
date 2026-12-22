@@ -19,6 +19,7 @@ svr-analysis.workspace = true
 svr-core.workspace = true
 svr-dolphin.workspace = true
 svr-takeover.workspace = true
+raw-window-handle.workspace = true
 svr-indexer.workspace = true
 svr-replay.workspace = true
 svr-render3d.workspace = true

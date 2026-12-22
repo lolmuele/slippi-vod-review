@@ -4,6 +4,7 @@
 
 use std::io;
 use std::path::{Path, PathBuf};
+use svr_core::msg::ViewSpot;
 use svr_dolphin::comm::write_atomic;
 use svr_dolphin::ini;
 use svr_dolphin::userdir::{Profile, UserDir};
@@ -49,6 +50,8 @@ pub struct Controls {
     pub standard: Vec<u8>,
     /// The port our own keyboard controls were put on, when no other is set up.
     pub keyboard: Option<u8>,
+    /// Dolphin's window has no borders, so also no close button.
+    pub borderless: bool,
 }
 
 impl Controls {
@@ -85,6 +88,9 @@ impl Controls {
              one F1 goes back to."
                 .into(),
         );
+        if self.borderless {
+            out.push("Esc in Dolphin's window ends it.".into());
+        }
         out
     }
 }
@@ -114,6 +120,7 @@ fn with_controllers(mut text: String, theirs: &str, mut pads: String) -> (String
         adapter: Vec::new(),
         standard: Vec::new(),
         keyboard: None,
+        borderless: false,
     };
     for port in 0..4u8 {
         // Dolphin's own default is the adapter on every port.
@@ -209,13 +216,14 @@ fn hotkeys(remote: &str) -> String {
 }
 
 /// Set up `user` for a take-over with the codes in `game_settings`. `record_to`: also save what
-/// happens as a replay there.
+/// happens as a replay there. `spot`: where Dolphin's window should open.
 pub fn prepare(
     user: &UserDir,
     from: &Sources,
     game_settings: &str,
     remote: &str,
     record_to: Option<&Path>,
+    spot: Option<&ViewSpot>,
 ) -> io::Result<Controls> {
     user.prepare(Profile::Watch, from.playback.as_deref())?;
     let config = user.root.join("Config");
@@ -230,6 +238,18 @@ pub fn prepare(
         ("Input", "BackgroundInput", "True"),
     ] {
         text = ini::set(&text, section, key, value);
+    }
+    if let Some(spot) = spot {
+        text = ini::set(&text, "Display", "Fullscreen", "False");
+        text = ini::set(&text, "Display", "RenderToMain", "False");
+        text = ini::set(&text, "Display", "RenderWindowAutoSize", "False");
+        let [w, h] = spot.size;
+        text = ini::set(&text, "Display", "RenderWindowWidth", &w.to_string());
+        text = ini::set(&text, "Display", "RenderWindowHeight", &h.to_string());
+        if let Some([x, y]) = spot.screen {
+            text = ini::set(&text, "Display", "RenderWindowXPos", &x.to_string());
+            text = ini::set(&text, "Display", "RenderWindowYPos", &y.to_string());
+        }
     }
     if let Some(dir) = record_to {
         text = ini::set(&text, "Core", "SlippiReplayRegenerateDir", &dir.to_string_lossy());
@@ -317,20 +337,36 @@ mod tests {
         };
         let text = |name: &str| std::fs::read_to_string(user.root.join(name)).unwrap();
 
+        let spot = ViewSpot {
+            x11_window: None,
+            offset: [0, 40],
+            size: [900, 600],
+            screen: Some([100, 140]),
+        };
         let recorded = dir.path().join("rec");
-        prepare(&user, &from, "[Gecko]\n", "Pipe/0/svr", Some(&recorded)).unwrap();
+        prepare(
+            &user,
+            &from,
+            "[Gecko]\n",
+            "Pipe/0/svr",
+            Some(&recorded),
+            Some(&spot),
+        )
+        .unwrap();
         let dolphin = text("Config/Dolphin.ini");
         assert_eq!(ini::get(&dolphin, "Core", "EnableCheats"), Some("True"));
         assert_eq!(
             ini::get(&dolphin, "Core", "SlippiRegenerateReplays"),
             Some("True")
         );
+        assert_eq!(ini::get(&dolphin, "Display", "RenderWindowYPos"), Some("140"));
+        assert_eq!(ini::get(&dolphin, "Display", "RenderWindowWidth"), Some("900"));
         assert_eq!(text("GameSettings/GALE01.ini"), "[Gecko]\n");
         assert!(text("Config/Hotkeys.ini").contains("`Pipe/0/svr:Button A`"));
 
         // The next one starts over: another controller, no recording.
         std::fs::remove_dir_all(&netplay).unwrap();
-        let controls = prepare(&user, &from, "[Gecko]\nx\n", "Pipe/0/svr", None).unwrap();
+        let controls = prepare(&user, &from, "[Gecko]\nx\n", "Pipe/0/svr", None, None).unwrap();
         assert_eq!(controls.keyboard, Some(3));
         let dolphin = text("Config/Dolphin.ini");
         assert_eq!(ini::get(&dolphin, "Core", "SIDevice0"), Some(ADAPTER));

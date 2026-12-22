@@ -274,6 +274,18 @@ pub struct TakeOver {
     pub controller: Option<u8>,
 }
 
+/// Where the view is, for putting Dolphin's window over it. In pixels.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ViewSpot {
+    /// Our window's X11 id, if it is an X11 window.
+    pub x11_window: Option<u32>,
+    /// The view's corner inside our window.
+    pub offset: [i32; 2],
+    pub size: [u32; 2],
+    /// The view's corner on the screen, where that can be known.
+    pub screen: Option<[i32; 2]>,
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub enum TakeOverCommand {
     /// Start it (a take-over still running is closed first). The paths are the settings'
@@ -282,7 +294,11 @@ pub enum TakeOverCommand {
         setup: TakeOver,
         dolphin: Option<PathBuf>,
         iso: Option<PathBuf>,
+        /// Put Dolphin's window here instead of where it opens by itself.
+        spot: Option<ViewSpot>,
     },
+    /// The view moved inside our window or changed size.
+    Place(ViewSpot),
     /// Go back to the start of the lead-in, like the key in Dolphin's window does.
     Again,
     /// Close the take-over's Dolphin.

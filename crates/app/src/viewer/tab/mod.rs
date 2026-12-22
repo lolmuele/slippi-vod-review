@@ -65,6 +65,8 @@ pub struct ViewerTab {
     /// Frame to show first (`--frame`), applied when the replay is loaded.
     start_frame: Option<Frame>,
     side_panel: bool,
+    /// Where the view was drawn last (Dolphin's window goes over it in a take-over).
+    pub view_rect: Option<egui::Rect>,
     timeline: Timeline,
     /// Timeline rows: the stock-loss tracks, then whatever [`ViewerTab::set_track`] added.
     tracks: Vec<Track>,
@@ -133,6 +135,7 @@ impl ViewerTab {
             playback: None,
             start_frame,
             side_panel: true,
+            view_rect: None,
             timeline: Timeline::default(),
             tracks: Vec::new(),
             custom_title: None,
@@ -720,6 +723,7 @@ impl ViewerTab {
         let clicks = viewport
             .show(ui, |ui| {
                 let rect = ui.max_rect();
+                self.view_rect = Some(rect);
                 let view = overlay::geom::fit_box(rect, overlay::geom::VIEW_ASPECT);
                 // In draw mode the pointer belongs to the overlay alone.
                 let response = (!self.overlay.draw_mode())
