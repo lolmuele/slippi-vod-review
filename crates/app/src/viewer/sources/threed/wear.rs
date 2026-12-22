@@ -32,6 +32,8 @@ pub struct Cues {
     needles: Vec<(usize, u32)>,
     /// Whose charge is full ([`svr_render3d::charged`]), from which frame index on.
     full: Vec<(usize, Option<&'static str>)>,
+    /// How far its move is charged ([`Charge::share`]), from which frame index on.
+    shares: Vec<(usize, f32)>,
     /// The frame indices Fox or Falco fire their blaster on.
     shots: Vec<usize>,
     /// The camera shakes its scripts ask for, by frame index.
@@ -92,6 +94,14 @@ impl Cues {
         let from = self.shakes.partition_point(|(n, _)| *n < i);
         let on = self.shakes.iter().skip(from);
         on.take_while(move |(n, _)| *n == i).map(|(_, q)| *q)
+    }
+
+    /// How far its move is charged on frame index `i` (0 to 1).
+    pub fn share(&self, i: usize) -> f32 {
+        let k = self.shares.partition_point(|(n, _)| *n <= i);
+        k.checked_sub(1)
+            .and_then(|k| self.shares.get(k))
+            .map_or(0.0, |s| s.1)
     }
 
     /// Whose charge is full on frame index `i`.
@@ -405,6 +415,10 @@ fn over(
             });
             full = other.or(full);
         }
+        let share = charge.share();
+        if cues.shares.last().map_or(0.0, |(_, s)| *s) != share {
+            cues.shares.push((i, share));
+        }
         if cues.full.last().map_or(full.is_some(), |(_, f)| *f != full) {
             cues.full.push((i, full));
         }
@@ -453,6 +467,7 @@ mod tests {
             vars: vec![(5, 1, 1), (8, 3, 1), (20, 1, 0)],
             needles: vec![(4, 1), (9, 2)],
             full: vec![(7, Some("Sk")), (12, None)],
+            shares: vec![(5, 0.25), (9, 0.0)],
             shots: vec![6, 11],
             shakes: vec![
                 (3, Quake::Small),
@@ -483,6 +498,7 @@ mod tests {
             [6, 7, 11, 12].map(|i| c.full(i)),
             [None, Some("Sk"), Some("Sk"), None]
         );
+        assert_eq!([4, 5, 8, 9].map(|i| c.share(i)), [0.0, 0.25, 0.25, 0.0]);
         assert!(c.fires(11) && !c.fires(7));
         let struck = |i| c.struck(i).map(|(n, b)| (n, b.action));
         assert_eq!(

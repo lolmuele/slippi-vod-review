@@ -173,6 +173,12 @@ impl Charge {
         self.moves.iter().find(|m| m.n >= m.most).map(|m| m.place.of)
     }
 
+    /// How far the first of its moves with a charge is charged (0 to 1).
+    pub fn share(&self) -> f32 {
+        let begun = self.moves.iter().find(|m| m.n > 0);
+        begun.map_or(0.0, |m| (m.n as f32 / m.most as f32).min(1.0))
+    }
+
     /// The fighter is gone (dead).
     pub fn lose(&mut self) {
         self.last = None;

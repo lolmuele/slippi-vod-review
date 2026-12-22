@@ -8,11 +8,14 @@ use std::f32::consts::PI;
 use svr_core::Frame;
 use svr_render3d::rollout;
 use svr_render3d::sound::SoundId;
-use svr_render3d::sound::cues::track;
+use svr_render3d::sound::cues::{id, track};
 
 /// Item kinds: the blasters' shots and the blasters, Sheik's needles flying.
 const SHOTS: [u16; 2] = [0x36, 0x37];
 const NEEDLE: u16 = 0x4F;
+
+/// An egg of Yoshi's breaks.
+pub const EGG_BREAKS: SoundId = 280_088;
 
 /// A blaster's sounds.
 struct Blaster {
@@ -82,6 +85,11 @@ pub fn on_var(code: &str, state: u16, right: bool, idx: u8, value: u32) -> &'sta
 pub fn on_entry(code: &str, before: u16, state: u16) -> &'static [(u8, SoundId)] {
     match (code, state) {
         // out of the Vanish
+        // (their shields are no common ones)
+        ("Ys", 341 | 345) => &[(0, id::SHIELD_UP)],
+        // the hookshot goes out
+        ("Lk", 213) if before == 212 => &[(0, 160_073)],
+        ("Cl", 213) if before == 212 => &[(0, 70_073)],
         ("Sk", 357 | 359) if before + 1 == state => &[(0, 115)],
         ("Gw", 373 | 374) if before != 373 && before != 374 => &[(track::ACTION, 290_066)],
         _ => &[],
@@ -103,8 +111,58 @@ pub fn sounds(who: &Who, game: &GameFrames, state: &impl Fn(Frame) -> Option<Pla
         "Fc" => blaster(&FALCO, who, game, state, out),
         "Sk" => needles(who, game, state, out),
         "Pr" => rolling(who, game, state, out),
+        "Ns" => yo_yo(who, game, state, out),
+        "Kp" => flames(game, state, out),
         _ => {}
     }
+}
+
+/// Ness's down smash: the yo-yo goes out and comes back, at these ages of it.
+const YO_YO: u16 = 345;
+const YO_YO_GOES: [(f32, SoundId); 2] = [(5.0, 210_093), (44.0, 210_096)];
+
+fn yo_yo(who: &Who, game: &GameFrames, state: &impl Fn(Frame) -> Option<PlayerState>, out: &mut List) {
+    for n in game.first..=game.last {
+        let (Some(now), Some(b)) = (state(n), state(n - 1)) else {
+            continue;
+        };
+        if now.state != YO_YO || b.state != YO_YO {
+            continue;
+        }
+        for (age, id) in YO_YO_GOES {
+            if b.state_age < age && now.state_age >= age {
+                who.say(out, n, When::Rest, track::ACTION, id);
+            }
+        }
+    }
+}
+
+/// Bowser breathing fire, on the ground and in the air; so many frames from one sound to the next.
+const BREATHING: [u16; 2] = [342, 345];
+const FLAMES: SoundId = 150_053;
+const FLAMES_EVERY: Frame = 9;
+
+fn flames(game: &GameFrames, state: &impl Fn(Frame) -> Option<PlayerState>, out: &mut List) {
+    let mut since: Option<Frame> = None;
+    for n in game.first..=game.last {
+        if !state(n).is_some_and(|s| BREATHING.contains(&s.state)) {
+            since = None;
+            continue;
+        }
+        let begun = *since.get_or_insert(n);
+        if (n - begun) % FLAMES_EVERY == 0 {
+            out.plain(n, When::Rest, FLAMES);
+        }
+    }
+}
+
+/// Samus gathering her shot, by how far it is charged.
+const GATHERS: u16 = 344;
+
+/// What Samus's charge sounds like once its script asks for it, charged to `share` of the whole.
+pub fn gathering(code: &str, state: u16, idx: u8, value: u32, share: f32) -> Option<SoundId> {
+    let asks = code == "Ss" && state == GATHERS && idx == 2 && value != 0;
+    asks.then(|| 260_006 + 3 * ((5.0 * share) as u32).min(4))
 }
 
 /// Shooting the blaster, on the ground and in the air.

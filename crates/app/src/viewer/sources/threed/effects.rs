@@ -894,6 +894,12 @@ pub(super) fn unmoved(before: &PlayerState, now: &PlayerState) -> bool {
     now.state == before.state && now.state_age >= before.state_age && now.hitlag <= 0.0
 }
 
+/// Whether a throw ends between two frames by putting the one thrown on the floor: it takes no hit
+/// of its own then.
+pub(super) fn into_the_floor(before: &PlayerState, now: &PlayerState) -> bool {
+    THROWN[0].contains(&before.state) && matches!(now.state, 183 | 191)
+}
+
 /// The states of being thrown: the common throws, Donkey Kong's cargo throws, the Falcon Dive,
 /// Bowser's Klaw and Mewtwo's Confusion.
 const THROWN: [std::ops::RangeInclusive<u16>; 5] = [239..=243, 271..=275, 281..=282, 286..=287, 303..=304];

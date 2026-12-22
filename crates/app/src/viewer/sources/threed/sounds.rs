@@ -6,14 +6,14 @@
 mod around;
 mod own;
 
-use super::super::twod::frames::{GameFrames, PlayerState};
+use super::super::twod::frames::{GameFrames, PlayerState, PlayerTrack};
 use super::colors;
 use super::effects::EffectLibrary;
-use super::effects::{field, knockback, shield_hit, state_at, struck_by, unmoved};
+use super::effects::{field, into_the_floor, knockback, shield_hit, state_at, struck_by, unmoved};
 use super::fighters::{Fighter, shown};
 use super::follow::CameraSetup;
 use super::items::Places;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use std::sync::Arc;
 use svr_core::Frame;
@@ -375,6 +375,10 @@ fn one(tables: &Tables, fighters: &[Fighter], places: &Places, game: &GameFrames
                 }
                 Event::Var { idx, value } => {
                     let Some(now) = state(n) else { continue };
+                    let share = usize::try_from(n - 1 - game.first).map_or(0.0, |i| f.cues.share(i));
+                    if let Some(id) = own::gathering(code, now.state, *idx, *value, share) {
+                        who.say(out, n, When::Script, track::ACTION, id);
+                    }
                     for (base, id) in own::on_var(code, now.state, now.facing > 0.0, *idx, *value) {
                         if own::cocks(code, *id) && own::BLASTER.contains(&now.state) {
                             let out_since = |s: Frame| {
@@ -464,6 +468,18 @@ fn one(tables: &Tables, fighters: &[Fighter], places: &Places, game: &GameFrames
                     who.begun(out, n, JUMPS[0], AIR_DODGED[0]);
                 }
             }
+            if b.state == IN_AN_EGG && now.state != IN_AN_EGG {
+                out.plain(n, When::Entering, own::EGG_BREAKS);
+            }
+            // (as one hits the floor; the others off it have been heard with the hit)
+            if OFF_SOMETHING.contains(&now.state) && DAMAGE.contains(&b.state) {
+                let weight = f.assets.attribute(knock::WEIGHT).unwrap_or(100.0);
+                let force = b.velocity[0]
+                    .hypot(b.velocity[1])
+                    .max(b.knockback[0].hypot(b.knockback[1]));
+                let how = tables.limits.hardness(force * weight);
+                out.plain(n, When::Entering, id::KNOCKED_DOWN[how]);
+            }
             if now.state == GUARD_SET_OFF && !GUARDING.contains(&b.state) {
                 out.plain(n, When::Entering, id::SHIELD_UP);
             }
@@ -516,7 +532,9 @@ fn one(tables: &Tables, fighters: &[Fighter], places: &Places, game: &GameFrames
         if shield_hit(&b, &now) == Some(true) {
             out.plain(n, When::Hits, id::SHIELD_STOPS_IT);
         }
-        if hurt && !swallowed(b.state, now.state) {
+        if hurt && into_the_floor(&b, &now) {
+            out.plain(n, When::Hits, id::LAUNCHED);
+        } else if hurt && !swallowed(b.state, now.state) {
             let by = struck_by(fighters, places, game, k, n);
             if let Some(h) = by
                 && let Some(start) = tables.hits.start(h.sound, h.severity, who.port, who.follower)
@@ -577,19 +595,84 @@ fn colour_sounds(
     out
 }
 
-/// What items sound like that go from one state to another (kind, before, now): a turnip thrown
-/// and let fall, the parasol let go.
-const THROWN: [((u16, u8, u8), u32); 3] = [((0x63, 0, 2), 220_073), ((0x63, 0, 3), 220), ((0x67, 2, 1), 247)];
+/// Captured in Yoshi's egg.
+const IN_AN_EGG: u16 = 277;
+/// Bouncing off a wall or a ceiling.
+const OFF_SOMETHING: std::ops::RangeInclusive<u16> = 247..=249;
+/// Two attacks met.
+const REBOUND: u16 = 237;
+
+/// Link's and Young Link's boomerangs: what they sound like in the air (their states then), and
+/// how often when the disc doesn't tell.
+const BOOMERANGS: [(u16, u32); 2] = [(0x3C, 160_091), (0x3D, 70_091)];
+const IN_THE_AIR: std::ops::RangeInclusive<u8> = 1..=3;
+const BOOMERANG_EVERY: i32 = 20;
+
+/// Ness's PK Fire once it burns.
+const PK_FIRE: u16 = 0x43;
+const PK_FIRE_BURNS: u32 = 222;
+
+/// The explosions' sound.
+const EXPLODES: u32 = 116;
+/// What items sound like as they enter a state, from whichever: Link's bombs, Samus's missiles
+/// and bombs, and Yoshi's eggs burst, needles stick in the ground.
+const BECOMES: [((u16, u8), u32); 8] = [
+    ((0x3A, 5), EXPLODES),
+    ((0x3B, 5), EXPLODES),
+    ((0x5F, 2), EXPLODES),
+    ((0x5F, 3), EXPLODES),
+    ((0x5D, 3), EXPLODES),
+    ((0x56, 2), own::EGG_BREAKS),
+    ((0x4F, 2), 270_137),
+    ((0x41, 4), 70_082),
+];
+
+/// What items sound like that go from one state to another (kind, before, now): a turnip or a
+/// bomb thrown and let fall, the parasol let go.
+const THROWN: [((u16, u8, u8), u32); 7] = [
+    ((0x63, 0, 2), 220_073),
+    ((0x63, 0, 3), 220),
+    ((0x67, 2, 1), 247),
+    ((0x3A, 0, 2), 264),
+    ((0x3B, 0, 2), 264),
+    ((0x3A, 0, 3), 220),
+    ((0x3B, 0, 3), 220),
+];
 
 /// The sounds the scripts of the items' states start.
 fn of_items(places: &Places, game: &GameFrames, out: &mut List) {
     let mut there: HashMap<(u16, u32), (u8, u32)> = HashMap::new();
+    // the boomerangs in the air, and since when
+    let mut flying: HashMap<(u16, u32), Frame> = HashMap::new();
     for n in game.first..=game.last {
         let mut now = HashMap::new();
         for it in game.items(n) {
             let key = (it.kind, it.spawn_id);
             now.insert(key, (it.state, it.state_age));
             let before = there.get(&key).filter(|b| b.0 == it.state).map(|b| b.1 as f32);
+            let was = there.get(&key).map(|b| b.0);
+            if was != Some(it.state) {
+                let burst = BECOMES.iter().filter(|(t, _)| *t == (it.kind, it.state));
+                burst.for_each(|(_, id)| out.plain(n, When::Rest, *id));
+                if it.kind == PK_FIRE && was.is_none() {
+                    out.plain(n, When::Rest, PK_FIRE_BURNS);
+                }
+            }
+            if let Some((_, id)) = BOOMERANGS.iter().find(|(k, _)| *k == it.kind) {
+                if !IN_THE_AIR.contains(&it.state) {
+                    flying.remove(&key);
+                } else if let Some(since) = flying.get(&key) {
+                    if (n - since - 1) % BOOMERANG_EVERY == 0 {
+                        out.start(
+                            n,
+                            When::Rest,
+                            Start::of(*id, 127, 64, track::of_item(1, it.spawn_id)),
+                        );
+                    }
+                } else {
+                    flying.insert(key, n);
+                }
+            }
             if let Some((_, id)) = THROWN.iter().find(|(t, _)| {
                 let was = there.get(&key).map(|b| b.0);
                 *t == (it.kind, was.unwrap_or(it.state), it.state) && was.is_some()
@@ -624,6 +707,9 @@ const GO: Frame = -29;
 /// When each of the first two players' entrance is heard.
 const ENTRANCES: [Frame; 2] = [-118, -113];
 
+/// The wind on Dream Land, by the way it blows.
+const WHISPY: [u32; 2] = [470_000, 470_001];
+
 fn announcer(game: &GameFrames, out: &mut List) {
     out.plain(game.first, When::Rest, id::READY);
     for n in ENTRANCES {
@@ -631,6 +717,33 @@ fn announcer(game: &GameFrames, out: &mut List) {
         out.start(n, When::Rest, start);
     }
     out.plain(GO, When::Rest, id::GO);
+    // the last one's end (not when somebody quit)
+    let left = |t: &&PlayerTrack| {
+        let last = t.len().checked_sub(1).and_then(|i| t.at(i));
+        last.is_some_and(|s| s.stocks > 0)
+    };
+    let sides: HashSet<u8> = game.players.iter().filter(left).map(|t| t.port).collect();
+    if sides.len() <= 1 && game.players.len() > 1 {
+        out.plain(game.last, When::Rest, id::GAME);
+    }
+    // Whispy's wind, heard as it begins
+    for w in &game.stage_events.whispy {
+        match w.direction {
+            1 => out.plain(w.frame - 1, When::Rest, WHISPY[0]),
+            2 => out.plain(w.frame - 1, When::Rest, WHISPY[1]),
+            _ => {}
+        }
+    }
+    let states = |n: Frame| {
+        let i = usize::try_from(n - game.first).ok();
+        let all = game.players.iter().filter_map(move |t| t.at(i?));
+        all.map(|s| s.state == REBOUND)
+    };
+    for n in game.first + 1..=game.last {
+        if states(n).zip(states(n - 1)).any(|(now, before)| now && !before) {
+            out.plain(n, When::Rest, id::CLANK);
+        }
+    }
     if let Some(limit) = game.time_limit {
         for (i, id) in id::COUNTDOWN.into_iter().enumerate() {
             let left = 5 - i as i32;

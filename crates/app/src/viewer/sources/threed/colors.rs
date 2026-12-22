@@ -4,7 +4,7 @@
 //! and strength), by powershields and by the invincibility the replay records.
 
 use super::super::twod::frames::{GameFrames, Hurtbox, PlayerState};
-use super::effects::{landing, let_go, shield_hit, state_at, unmoved};
+use super::effects::{into_the_floor, landing, let_go, shield_hit, state_at, unmoved};
 use super::fighters::{Fighter, shown};
 use super::items::Places;
 use super::wear;
@@ -128,7 +128,11 @@ fn one(
         .into_iter()
         .peekable();
     let mut hits = damage_frames(|n| state(n).map(|s| s.percent), from, frame);
-    hits.retain(|&n| !state(n - 1).zip(state(n)).is_some_and(|(b, s)| unmoved(&b, &s)));
+    hits.retain(|&n| {
+        !state(n - 1)
+            .zip(state(n))
+            .is_some_and(|(b, s)| unmoved(&b, &s) || into_the_floor(&b, &s))
+    });
     let mut anim = colanim::Fighter::default();
     let mut body = 0u8;
     let mut out = Colors::default();
