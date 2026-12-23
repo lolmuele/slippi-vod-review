@@ -10,8 +10,8 @@ sessions, and take over a player's position to show the options they had.
 
 ## Installing
 
-Packages are built by the `Package` workflow (`.github/workflows/package.yml`; download them from a
-run's artifacts until releases exist):
+Download a package from the [releases page](https://github.com/lolmuele/slippi-vod-review/releases). So far there are
+test versions only (pre-releases):
 
 - **Linux:** `slippi-vod-review-<version>-x86_64.AppImage`. Make it executable and run it
   (`chmod +x slippi-vod-review-*.AppImage && ./slippi-vod-review-*.AppImage`). It needs glibc 2.36 or
