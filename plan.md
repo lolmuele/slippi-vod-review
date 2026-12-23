@@ -99,7 +99,7 @@ It is written so that independent agents can each pick up one step, finish it, a
 | 9.5 | Neutral and stage control | 5.1 | done |
 | 9.6 | Punish quality and DI | 5.1, 9.3 (soft) | done |
 | 9.7 | Analysis tracks in the viewer + coach confirm/override | 9.2, 5.2, 5.3 | done |
-| 9.8 | Student report across replays | 9.2, 9.4, 9.6 | todo |
+| 9.8 | Student report across replays | 9.2, 9.4, 9.6 | in progress |
 | I.1 | Fix the issues the owner recorded in `issues.txt` (the last step) | every step above | done (until the owner adds new issues) |
 | F.x | Future work (see §11) | — | later |
 
