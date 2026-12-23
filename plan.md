@@ -91,17 +91,17 @@ It is written so that independent agents can each pick up one step, finish it, a
 | 7.5 | Take-over: an opponent that reacts once hit: random DI, tech, recovery (owner's wish) | 7.2 | done |
 | 8.1 | Packaging: Linux AppImage + Windows installer | 0.1 | done (X11 + Mesa tested in CI; Wayland and NVIDIA untested) |
 | 8.2 | Release workflow + first-run setup wizard | 8.1, 6.1 | done (publishing runs on the first `v*` tag; dry run tested) |
-| R4  | Research: mistake taxonomy, signals and labelled ground truth (execution vs decision) ([report](docs/research/R4-mistakes.md)) | 5.1 | in progress (report and labelling sheet done; waiting for the owner's reviews in the app: report §7) |
+| R4  | Research: mistake taxonomy, signals and labelled ground truth (execution vs decision) ([report](docs/research/R4-mistakes.md)) | 5.1 | in progress (report done, 106 punishes reviewed by the owner: report §7; a check on fresh games is to come) |
 | 9.1 | Execution checks (L-cancel, tech, wavedash, ledgedash timing …) | 5.1 | done |
-| 9.2 | Why was this punished? (execution / decision / outplayed) | R4, 9.1, 9.3, 9.4 (soft) | done (how often it agrees with the coach is unmeasured until R4's labels exist) |
+| 9.2 | Why was this punished? (execution / decision / outplayed) | R4, 9.1, 9.3, 9.4 (soft) | done (tuned in 9.10) |
 | 9.3 | Frame data (startup, IASA, landing lag; safety on shield) | R4 (its data source part) | done |
 | 9.4 | Habits and predictability (+ "punished habit" events) | 5.1 | done |
 | 9.5 | Neutral and stage control | 5.1 | done |
 | 9.6 | Punish quality and DI | 5.1, 9.3 (soft) | done |
 | 9.7 | Analysis tracks in the viewer + coach confirm/override | 9.2, 5.2, 5.3 | done |
 | 9.8 | Student report across replays | 9.2, 9.4, 9.6 | done |
-| 9.9 | Measure the verdicts against the coach's reviews | 9.7 | done (the numbers wait for the owner's reviews, R4) |
-| 9.10 | Tune the verdicts on the coach's reviews | 9.9, R4 | in progress |
+| 9.9 | Measure the verdicts against the coach's reviews | 9.7 | done (numbers: R4 §7) |
+| 9.10 | Tune the verdicts on the coach's reviews | 9.9, R4 | done (72 % → 90 % right class on the games it was tuned on; a check on fresh games waits for the owner) |
 | 10.1 | Shareable sessions (was F.1) | 4.2, 9.7 | done (Windows by tests only) |
 | 10.2 | Student profiles (was F.5) | 9.8, 4.1 | done |
 | 11.1 | Easier start: top bar, first-run window, library, one disc for everything | 8.2, 10.2 | done |
@@ -192,6 +192,8 @@ but they aren't tested), live spectating of games in progress.
 | 2026-12-23 | **Frame data counts in the replay's own `state_age`**, and `Move::nth` turns it into the frame players speak of | Analysis can look up a replay's frame directly. The two differ for follow-up jabs, grabs and pummels, whose count begins at 0 |
 | 2026-12-23 | **`svr-analysis` depends on `svr-render3d`** for reading the disc, instead of a shared crate for the readers | It only needs `glam` and has no GL; moving the readers would touch every file of the 3D view for nothing |
 | 2026-12-23 | 9.2 **gives a verdict only when a rule's cause fits, else `unclear`** (about 40 % of all punishes), each with its confidence and the frames that show it | A wrong verdict costs the coach's trust; seven in ten of the unclear ones are hits in the middle of a punish, which R4 leaves to the coach anyway |
+| 2026-12-23 | 9.10 **a move counts as whiffed only if the opponent's attack started after it could have hit**; before that both swung and one won (`beaten-in-neutral`) | The most common wrong verdict in the owner's reviews, and one that blames a player for nothing. It needs the disc; without it the old rule stays |
+| 2026-12-23 | 9.10 **rules are changed only for a reason the replay shows** in several reviews, not to fit single ones; hits in the middle of a player's own punish stay `unclear` | 87 counted reviews are few: rules that fit each of them would be wrong on the next game. The owner gave those hits many different reasons |
 | 2026-12-07 | **Take-over is staged**: research first, then the simplest working approach (savestate / TM CE), then optionally a patched playback Dolphin | Smooth take-over probably needs C++/ASM changes to Slippi; it shouldn't block the rest of the app |
 | 2026-12-07 | Session files reference replays by **path + content hash**, never by path alone | Lets missing replays be relinked, and keeps portable sessions possible later |
 | 2026-12-07 | Internal time unit is the **Slippi frame index** (integer, starts at −123) everywhere: markers, events, drawings, video sync | One unit, no float drift; matches peppi and slippi-js |
@@ -1387,9 +1389,9 @@ Ground rules for every step here:
 ### 9.10 Tune the verdicts on the coach's reviews
 - **Touches:** `crates/analysis/src/attribution/`, `docs/research/R4-mistakes.md`, `docs/guide/mistakes.md`
 - **Do:**
-  - [ ] Measure the owner's reviewed games (9.9) and write the totals into R4: no names, no replays.
-  - [ ] Fix the rules that agree least, each for a reason the replay shows, not to fit single labels.
-  - [ ] Tests for every changed rule; the numbers before and after, and how the verdicts shift over many other games.
+  - [x] Measure the owner's reviewed games (9.9) and write the totals into R4: no names, no replays.
+  - [x] Fix the rules that agree least, each for a reason the replay shows, not to fit single labels.
+  - [x] Tests for every changed rule; the numbers before and after, and how the verdicts shift over many other games.
 - **Done when:** the rules agree more with the reviews than before and R4 says by how much, and on what the rules were tuned.
 
 ---
@@ -3149,3 +3151,9 @@ _(Append here: gotchas, deviations from the plan, things the next agent must kno
   - `app::help::button(ui, Page::…)` is the "?" beside something; `help::open` opens a page from anywhere.
   - Pictures are for GitHub only (the app leaves them out). They show the 2D view and the fixtures: no game graphics, no real players.
   - The guide was read by somebody who didn't know the app (a fresh agent) and checked against the code by another. Not yet by a real new user.
+- **9.10 (tuning the verdicts, 2026-12-23):**
+  - Results and reasons: R4 §7. The 90 % is on the games the rules were tuned on. Fresh reviews go through `examples/agreement.rs`; keep them apart
+    from the first six games, or the check is worth nothing.
+  - `Case::out_at` says from when a move can hit, `None` without the disc: tests with made-up frame data use `FrameData::made_up`.
+  - Known and left alone: a missed L-cancel after a hit on shield that would have been unsafe anyway still says `missed-l-cancel`;
+    self-destructs on purpose are only recognised in a game that was quit.

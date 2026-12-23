@@ -84,11 +84,11 @@ thing more than 60 % of the time.
 
 | Name | What it means |
 |---|---|
-| Whiffed move | A move that hit nothing, punished before they could act again |
+| Whiffed move | A move that hit nothing, and the opponent went for it before they could act again |
 | Unsafe on shield | Hit a shield with a move that left them open |
 | Read option | A roll, dodge, tech or get-up the opponent was ready for |
 | Ran into a hitbox | Moved into an attack that was already out |
-| Held shield too long | Stayed in shield until they were grabbed, hit past the shield, or it broke |
+| Held shield too long | Stayed in shield until they were grabbed, hit past the shield, or it broke, or left it too late |
 | Predictable recovery | Came back the way that was covered. Only you can say this. |
 | Other decision | Anything else. Only you can say this. |
 
@@ -96,9 +96,9 @@ thing more than 60 % of the time.
 
 | Name | What it means |
 |---|---|
-| Beaten in neutral | The opponent's approach or poke won |
+| Beaten in neutral | The opponent's approach or poke won, or both attacked and theirs hit first |
 | Covered mix-up | The opponent was ready for everything they could do, or guessed right. Only you can say this. |
-| Projectile | Hit by a projectile while free to act |
+| Projectile | Hit by a projectile while free to act, or before their own move could hit |
 | Counter hit | Hit back in the middle of their own punish. The app lists these as [events](events.md), but only you can say that it was the reason. |
 
 **Unclear** has one kind of its own: **Intentional**, when it wasn't a real attempt, because somebody quit or it was a

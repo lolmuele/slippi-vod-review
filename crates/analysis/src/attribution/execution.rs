@@ -10,6 +10,12 @@ use crate::stats::state::{ROLL_BACKWARD, ROLL_FORWARD, SPOT_DODGE, TURN, is_dama
 /// Frames after leaving the ground from which a full hop is somewhere a short hop wouldn't be.
 const SHORT_HOP: usize = 12;
 
+/// Frames an air dodge that comes out right costs in landing lag: hit sooner, a clean wavedash would have been
+/// hit as well.
+const WAVEDASH_LAG: usize = 10;
+/// The longest a miss can leave somebody stuck: an air dodge that never reached the ground, its fall and landing.
+const LONGEST: usize = 90;
+
 /// The latest miss that explains the hit.
 pub fn judge(c: &Case) -> Option<Verdict> {
     c.x.attempts
@@ -20,12 +26,14 @@ pub fn judge(c: &Case) -> Option<Verdict> {
 }
 
 fn cause(c: &Case, t: &Attempt, i: usize) -> Option<Verdict> {
-    // lying on the ground takes longer than the window
-    let from = if t.check == checks::TECH {
-        c.h.saturating_sub(usize::try_from(c.cx.t.tech_chase_frames).unwrap_or(0))
-            .min(c.from)
-    } else {
-        c.from
+    // lying on the ground, or falling out of an air dodge, takes longer than the window
+    let from = match t.check.as_str() {
+        checks::TECH => {
+            c.h.saturating_sub(usize::try_from(c.cx.t.tech_chase_frames).unwrap_or(0))
+                .min(c.from)
+        }
+        checks::WAVEDASH | checks::SHIELD_DROP => c.h.saturating_sub(LONGEST).min(c.from),
+        _ => c.from,
     };
     if !(from..c.h).contains(&i) {
         return None;
@@ -55,11 +63,28 @@ fn cause(c: &Case, t: &Attempt, i: usize) -> Option<Verdict> {
                     || matches!(s, states::AIR_DODGE | 0x2b)
                     || (states::SPECIAL_FALL_FIRST..=states::SPECIAL_FALL_LAST).contains(&s)
             };
-            if !c.stuck(i, stuck) {
+            if miss != "air" {
+                if !c.stuck(i, stuck) {
+                    return None;
+                }
+                ("failed-wavedash", sure, "in the jump it left them in")
+            } else if c.h - i <= WAVEDASH_LAG {
+                return None;
+            } else if c.stuck(i, stuck) {
+                (
+                    "failed-wavedash",
+                    Confidence::High,
+                    "in the air dodge or its landing",
+                )
+            } else if c.stuck_or_caught(i, stuck) {
+                (
+                    "failed-wavedash",
+                    Confidence::Medium,
+                    "by a move that started in its lag",
+                )
+            } else {
                 return None;
             }
-            let confidence = if miss == "air" { Confidence::High } else { sure };
-            ("failed-wavedash", confidence, "in the jump it left them in")
         }
         // (no replay at hand has one to check this with)
         checks::LEDGEDASH => ("failed-ledgedash", Confidence::Low, "right after it"),
@@ -73,7 +98,7 @@ fn cause(c: &Case, t: &Attempt, i: usize) -> Option<Verdict> {
             // still in what came out instead
             let stuck = match other {
                 checks::JC_GRAB => c.stuck(i, |s| s == 0x3f || jump(s)),
-                checks::SHIELD_DROP => c.stuck(i, |s| s == SPOT_DODGE),
+                checks::SHIELD_DROP => c.stuck_or_caught(i, |s| s == SPOT_DODGE),
                 checks::DASH_BACK => c.stuck(i, |s| s == TURN),
                 // (a short hop would have been in the air as well at first)
                 checks::HOP => c.h - i >= SHORT_HOP && c.stuck(i, jump),

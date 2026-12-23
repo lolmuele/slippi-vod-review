@@ -2,13 +2,20 @@
 //! coach's labels (R4 §7) once there are any.
 
 use super::*;
-use crate::execution::{HOP, L_CANCEL, TECH as TECH_CHECK, WAVEDASH};
+use crate::execution::{HOP, L_CANCEL, SHIELD_DROP, TECH as TECH_CHECK, WAVEDASH};
+use crate::neutral::Side;
 use crate::stats::{Combo, GameFrame, Player, PlayerFrame, Post};
 use std::collections::BTreeMap;
 use std::path::Path;
 
 const WAIT: u16 = 0x0e;
 const WALK: u16 = 0x0f;
+const DASH: u16 = 0x14;
+const JUMPSQUAT: u16 = 0x18;
+const SPECIAL_LANDING: u16 = 0x2b;
+const SPOT_DODGE: u16 = 0xeb;
+const AIR_DODGE: u16 = 0xec;
+const SPECIAL: u16 = 0x155;
 const JUMP: u16 = 0x19;
 const JAB: u16 = 0x2c;
 const FSMASH: u16 = 0x3c;
@@ -26,6 +33,7 @@ struct Scene {
     game: Game,
     attempts: Vec<Attempt>,
     openings: Vec<Opening>,
+    data: Option<FrameData>,
     /// The frame index of the hit.
     hit: usize,
 }
@@ -74,6 +82,7 @@ fn scene(punished: &[(u16, usize)], other: &[(u16, usize)]) -> Scene {
         },
         attempts: Vec::new(),
         openings: Vec::new(),
+        data: None,
         hit,
     }
 }
@@ -81,6 +90,35 @@ fn scene(punished: &[(u16, usize)], other: &[(u16, usize)]) -> Scene {
 impl Scene {
     fn change(&mut self, i: usize, port: usize, f: impl FnOnce(&mut Post)) {
         f(&mut self.game.frames[i].players[port].as_mut().unwrap().post);
+    }
+
+    /// With Fox's forward smash hitting on 12-21 and Falcon's jab on 3-8.
+    fn with_disc(mut self) -> Scene {
+        self.data = Some(FrameData::made_up(&[(1, FSMASH, 12, 21), (2, JAB, 3, 8)]));
+        self
+    }
+
+    fn opening(mut self, class: &str) -> Scene {
+        let side = Side {
+            position: String::new(),
+            airborne: false,
+        };
+        self.openings.push(Opening {
+            frame: self.hit as Frame,
+            attacker: 1,
+            defender: 0,
+            trade: false,
+            class: class.into(),
+            detail: None,
+            first_move: String::new(),
+            hits: 1,
+            damage: 12.0,
+            kill: false,
+            attacker_side: side.clone(),
+            defender_side: side,
+            reset: String::new(),
+        });
+        self
     }
 
     fn missed(mut self, check: &str, miss: &str, frame: usize) -> Scene {
@@ -123,7 +161,7 @@ impl Scene {
             choices: &[],
             openings: &self.openings,
             quit: None,
-            frame_data: None,
+            frame_data: self.data.as_ref(),
         };
         let mut all = analyze(&x, &EventThresholds::default());
         assert_eq!(all.len(), 1);
@@ -249,6 +287,128 @@ fn shields_and_dodges() {
     );
     let s = scene(&[(WAIT, 10), (ROLL, 25), (HURT, 1)], &[(WAIT, 30), (JAB, 6)]);
     assert_eq!(s.verdict(), is(DECISION, "committal-option-read", 10));
+}
+
+// The next ones come from the owner's reviews (R4 §7).
+
+#[test]
+fn a_whiff_is_punished_after_it_missed() {
+    // the jab starts 5 frames into the smash, which hits from frame 12 on: nobody had seen it miss
+    let early = [(WAIT, 15), (JAB, 16)];
+    let late = [(WAIT, 25), (JAB, 6)];
+    let punished = [(WAIT, 10), (FSMASH, 20), (HURT, 1)];
+    let s = scene(&punished, &early).with_disc();
+    assert_eq!(s.verdict(), is(OUTPLAYED, "beaten-in-neutral", None));
+    let s = scene(&punished, &late).with_disc();
+    assert_eq!(s.verdict(), is(DECISION, "whiffed-move", 10));
+    // without the disc nobody knows when it hits
+    assert_eq!(
+        scene(&punished, &early).verdict(),
+        is(DECISION, "whiffed-move", 10)
+    );
+}
+
+#[test]
+fn projectiles_hit_whoever_is_in_the_way() {
+    let other = [(SPECIAL, 20), (WAIT, 21)];
+    let hit_in = |smash: usize| {
+        scene(&[(WAIT, 40 - smash), (FSMASH, smash), (HURT, 1)], &other)
+            .with_disc()
+            .opening("projectile")
+    };
+    assert_eq!(hit_in(3).verdict(), is(OUTPLAYED, "projectile", None));
+    assert_eq!(hit_in(0).verdict(), is(OUTPLAYED, "projectile", None));
+    // in the lag of a move that had missed
+    assert_ne!(hit_in(30).verdict().1, "projectile");
+}
+
+#[test]
+fn leaving_the_shield_too_late_is_holding_it() {
+    let other = [(WAIT, 34), (JAB, 7)];
+    let caught = |out: u16, n: usize| scene(&[(WAIT, 10), (SHIELD, 30 - n), (out, n), (HURT, 1)], &other);
+    for (out, n) in [(ROLL, 1), (JUMPSQUAT, 3)] {
+        let s = caught(out, n);
+        assert_eq!(s.verdict(), is(DECISION, "held-shield", 10));
+        let text = s.judge(OpeningType::NeutralWin).text;
+        assert!(text.contains("was caught leaving the shield"), "{text}");
+    }
+    // rolled before the opponent moved: that is what they were ready for
+    assert_eq!(
+        caught(ROLL, 15).verdict(),
+        is(DECISION, "committal-option-read", 25)
+    );
+    // a shield that only came up when the attack was on its way
+    let s = scene(&[(WAIT, 39), (SHIELD, 1), (HURT, 1)], &other);
+    assert_ne!(s.verdict().1, "held-shield");
+}
+
+#[test]
+fn a_wavedash_that_worked_is_movement() {
+    let runs = [
+        (WAIT, 10),
+        (JUMPSQUAT, 3),
+        (AIR_DODGE, 1),
+        (SPECIAL_LANDING, 10),
+        (WAIT, 6),
+        (HURT, 1),
+    ];
+    let mut s = scene(&runs, &[(WAIT, 20), (JAB, 11)]).missed(WAVEDASH, "", 14);
+    s.attempts[0].success = true;
+    s.attempts[0].input_frame = Some(13);
+    s.attempts[0].frame_end = Some(23);
+    assert_eq!(s.verdict(), is(OUTPLAYED, "beaten-in-neutral", None));
+    // the same without a wavedash: an air dodge the opponent waited for
+    s.attempts.clear();
+    assert_eq!(s.verdict(), is(DECISION, "committal-option-read", 13));
+}
+
+#[test]
+fn a_failed_wavedash_costs_until_they_can_act_again() {
+    let dodged = |n: usize, free: usize, jab: usize| {
+        let punished = [
+            (WAIT, 10),
+            (AIR_DODGE, n),
+            (SPECIAL_LANDING, 10),
+            (WAIT, free),
+            (HURT, 1),
+        ];
+        scene(&punished, &[(WAIT, 21 + n + free - jab), (JAB, jab)]).missed(WAVEDASH, "air", 10)
+    };
+    // longer ago than the window, but still in its landing
+    assert_eq!(dodged(40, 0, 6).verdict(), is(EXECUTION, "failed-wavedash", 10));
+    // out of it, but the opponent went for its landing
+    assert_eq!(dodged(40, 3, 8).verdict(), is(EXECUTION, "failed-wavedash", 10));
+    // the opponent moved after it was over
+    assert_ne!(dodged(40, 8, 6).verdict().1, "failed-wavedash");
+    // hit at once: a clean one would have been hit as well
+    let s = scene(&[(WAIT, 30), (AIR_DODGE, 1), (HURT, 1)], &[(WAIT, 26), (JAB, 6)]);
+    assert_ne!(s.missed(WAVEDASH, "air", 30).verdict().0, EXECUTION);
+}
+
+#[test]
+fn a_spot_dodge_for_a_shield_drop_counts_when_the_opponent_went_for_it() {
+    let punished = [(SHIELD, 10), (SPOT_DODGE, 32), (SHIELD, 1), (HURT, 1)];
+    let s = scene(&punished, &[(WAIT, 36), (JAB, 8)]).missed(SHIELD_DROP, "spot-dodge", 10);
+    assert_eq!(s.verdict(), is(EXECUTION, "failed-technique", 10));
+}
+
+#[test]
+fn only_who_chose_to_go_there_ran_into_it() {
+    // Falcon's jab hits from its frame 3, for 5 frames when Fox gets there
+    let ran = |dash: usize| {
+        let mut s = scene(
+            &[(WAIT, 40 - dash), (DASH, dash), (HURT, 1)],
+            &[(WAIT, 33), (JAB, 8)],
+        )
+        .with_disc();
+        for i in 0..=s.hit {
+            s.change(i, 1, |p| p.x = 40.0);
+            s.change(i, 0, |p| p.x = i as f32);
+        }
+        s.verdict()
+    };
+    assert_eq!(ran(3).1, "ran-into-hitbox");
+    assert_eq!(ran(12), is(OUTPLAYED, "beaten-in-neutral", None));
 }
 
 #[test]

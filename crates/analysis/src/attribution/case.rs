@@ -3,10 +3,13 @@
 use super::{Attribution, Confidence, Evidence, Inputs, UNCLEAR};
 use crate::events::{Ctx, states};
 use crate::framedata::{Character, Move};
-use crate::neutral::{index, state_start};
+use crate::neutral::{Opening, index, state_start};
 use crate::stats::state::is_punished;
 use crate::stats::{Conversion, OpeningType, Post};
 use svr_core::{Frame, melee};
+
+/// Frames a move without a hitbox of its own (a projectile, the first part of a special) counts as not out yet.
+const NO_HITBOX: u32 = 10;
 
 /// A verdict without the event it is about. Frames are frame indexes into the game.
 pub struct Verdict {
@@ -148,6 +151,26 @@ impl<'a> Case<'a> {
     /// Whether the punished player is in one of these states on every frame from `i` up to the hit.
     pub fn stuck(&self, i: usize, states: impl Fn(u16) -> bool) -> bool {
         i < self.h && (i..self.h).all(|k| self.state(k).is_some_and(&states))
+    }
+
+    /// [`Self::stuck`], or it was until the opponent's move started: they went for it.
+    pub fn stuck_or_caught(&self, i: usize, states: impl Fn(u16) -> bool) -> bool {
+        self.stuck(i, &states) || (i < self.s && (i..self.s).all(|k| self.state(k).is_some_and(&states)))
+    }
+
+    /// How the opponent won neutral, as 9.5 has it.
+    pub fn opening_class(&self) -> Option<&'a str> {
+        let frame = self.cx.frame(self.h);
+        let opening = |o: &&Opening| o.frame == frame && o.defender == self.d;
+        Some(self.x.openings.iter().find(opening)?.class.as_str())
+    }
+
+    /// From which frame index the punished player's move that started at `start` could hit; `None` without
+    /// frame data.
+    pub fn out_at(&self, start: usize) -> Option<usize> {
+        let (m, age) = self.move_at(self.d, start)?;
+        let wait = m.hits.first().map_or(NO_HITBOX, |h| h.first.saturating_sub(age));
+        Some(start + wait as usize)
     }
 
     pub fn name(&self) -> &str {

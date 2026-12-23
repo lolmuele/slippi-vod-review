@@ -53,6 +53,28 @@ impl FrameData {
     pub fn characters(&self) -> impl Iterator<Item = (u8, &Character)> {
         self.characters.iter().map(|(id, c)| (*id, c))
     }
+
+    /// Made up: moves as (character, action state, first and last frame they hit on).
+    #[cfg(test)]
+    pub(crate) fn made_up(moves: &[(u8, u16, u32, u32)]) -> FrameData {
+        let mut data = FrameData::default();
+        for &(character, state, first, last) in moves {
+            let c = data.characters.entry(character).or_default();
+            c.moves.resize(400, None);
+            c.moves[usize::from(state)] = Some(Move {
+                state,
+                starts_at: 1,
+                total: 50,
+                hits: vec![Hit {
+                    first,
+                    last,
+                    boxes: Vec::new(),
+                }],
+                ..Move::default()
+            });
+        }
+        data
+    }
 }
 
 /// One character.
