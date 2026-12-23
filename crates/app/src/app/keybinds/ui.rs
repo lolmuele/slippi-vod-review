@@ -217,14 +217,7 @@ impl ShortcutsWindow {
     /// One command: its name, its key button, and reset/clear buttons. Returns the new key
     /// (`Some(None)` = unbound) when one of the buttons was used.
     fn row(&mut self, ui: &mut Ui, keymap: &Keymap, d: &CommandDef) -> Option<Option<KeyChord>> {
-        let mut label = RichText::new(d.label);
-        if !d.available {
-            label = label.weak();
-        }
-        let r = ui.label(label);
-        if !d.available {
-            r.on_hover_text("Comes in a later version; the key is already reserved.");
-        }
+        ui.label(d.label);
 
         let capturing = self.capturing == Some(d.cmd);
         let text = if capturing {
@@ -323,7 +316,6 @@ pub fn cheat_sheet(ctx: &egui::Context, keymap: &Keymap, open: &mut bool) -> boo
             if ui.button("Change shortcuts…").clicked() {
                 edit = true;
             }
-            ui.weak("Greyed out: comes in a later version.");
         });
     });
     if modal.should_close() || edit {
@@ -340,23 +332,18 @@ fn group_list(ui: &mut Ui, keymap: &Keymap, group: Group) {
         .show(ui, |ui| {
             for d in COMMANDS.iter().filter(|d| d.group == group) {
                 let Some(key) = keymap.label(d.cmd) else { continue };
-                keycap(ui, &key, d.available);
-                let text = RichText::new(d.label);
-                ui.label(if d.available { text } else { text.weak() });
+                keycap(ui, &key);
+                ui.label(d.label);
                 ui.end_row();
             }
         });
 }
 
 /// A key, drawn as a key.
-pub fn keycap(ui: &mut Ui, key: &str, available: bool) {
+pub fn keycap(ui: &mut Ui, key: &str) {
     let visuals = ui.visuals();
     let fill = visuals.widgets.inactive.weak_bg_fill;
-    let text_color = if available {
-        visuals.strong_text_color()
-    } else {
-        visuals.weak_text_color()
-    };
+    let text_color = visuals.strong_text_color();
     egui::Frame::new()
         .fill(fill)
         .stroke(egui::Stroke::new(1.0, Color32::from_gray(90)))

@@ -52,7 +52,7 @@ pub fn section(
     has_marker: &dyn Fn(Frame) -> bool,
 ) -> Vec<EventsAction> {
     let mut out = Vec::new();
-    ui.heading("Events");
+    ui.weak("What happened in the game. Tick what you want on the timeline, or popping up in the view.");
     match &events.detection {
         Detection::Idle | Detection::Waiting(_) => {
             ui.horizontal(|ui| {

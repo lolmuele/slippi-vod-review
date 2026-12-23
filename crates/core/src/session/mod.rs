@@ -13,8 +13,9 @@ pub use crate::types::SessionFile;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
-/// The schema this build writes.
-pub const SCHEMA_VERSION: u32 = 1;
+/// The schema this build writes. 2 (11.2): views and layers can be `threeD`, which version 1 of the
+/// app can't read; nothing in older files changes.
+pub const SCHEMA_VERSION: u32 = 2;
 
 /// File extension of session files (without the dot).
 pub const EXTENSION: &str = "svrsession";

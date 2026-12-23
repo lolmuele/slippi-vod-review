@@ -146,13 +146,15 @@ pub enum MarkerAction {
     SetSpeed { speed: f32 },
 }
 
-/// Which view a layer was drawn over (camera framing differs between 2D and video).
+/// Which view a layer was drawn over (the camera isn't the same in 2D, 3D and the video).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum LayerSource {
     #[default]
     Any,
     TwoD,
+    /// (11.2; layers drawn over the 3D view before that say `TwoD`)
+    ThreeD,
     Video,
 }
 
@@ -244,12 +246,13 @@ fn is_false(b: &bool) -> bool {
     !*b
 }
 
-/// What the viewer shows: the built-in 2D renderer or the pre-rendered HQ video.
+/// What the viewer shows: the built-in 2D or 3D view, or the pre-rendered HQ video.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum SourceKind {
     #[default]
     TwoD,
+    ThreeD,
     Video,
 }
 

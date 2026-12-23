@@ -1305,7 +1305,7 @@ impl Sessions {
             ui.set_max_width(400.0);
             ui.strong("Recover unsaved work?");
             ui.label(format!(
-                "The app stopped without saving {n} tab{}{session}. They were last autosaved on {when}.",
+                "The app stopped without saving {n} tab{}{session}. The last automatic copy is from {when}.",
                 if n == 1 { "" } else { "s" }
             ));
             for t in r.session.tabs.iter().take(8) {

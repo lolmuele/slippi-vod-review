@@ -52,13 +52,25 @@ pub fn target(step: Step, frame: Frame, markers: &[Marker]) -> Option<&Marker> {
 /// percentages).
 pub fn paint_caption(ui: &Ui, view: Rect, text: &str) {
     let size = (view.height() / 22.0).clamp(14.0, 34.0);
+    paint_box(ui, view, text, size, Align2::CENTER_TOP, 0.05);
+}
+
+/// Paint a short note about what a key or button did: smaller, and low in the view, so that it
+/// covers neither a caption nor the evidence at the top.
+pub fn paint_note(ui: &Ui, view: Rect, text: &str) {
+    let size = (view.height() / 32.0).clamp(13.0, 20.0);
+    paint_box(ui, view, text, size, Align2::CENTER_BOTTOM, 0.84);
+}
+
+/// A dark box with `text`, its `anchor` in the middle of `view` at this part of its height.
+fn paint_box(ui: &Ui, view: Rect, text: &str, size: f32, anchor: Align2, height: f32) {
     let wrap = view.width() * 0.8;
     let galley = ui
         .painter()
         .layout(text.to_string(), FontId::proportional(size), Color32::WHITE, wrap);
     let pad = vec2(size * 0.7, size * 0.4);
-    let top = view.top() + view.height() * 0.05;
-    let box_rect = Align2::CENTER_TOP.anchor_size(pos2(view.center().x, top), galley.size() + 2.0 * pad);
+    let at = pos2(view.center().x, view.top() + view.height() * height);
+    let box_rect = anchor.anchor_size(at, galley.size() + 2.0 * pad);
     let painter = ui.painter_at(view);
     painter.rect_filled(box_rect, size * 0.3, Color32::from_black_alpha(190));
     painter.galley(box_rect.min + pad, galley, Color32::WHITE);
