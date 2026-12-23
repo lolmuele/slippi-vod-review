@@ -147,7 +147,7 @@ fn a_student_made_from_the_filter_leads_to_their_games_and_report() {
     h.click("add");
     assert!(h.opened || h.view.is_open());
     assert_eq!(h.student().name, name, "as in the replays");
-    assert_eq!(h.student().players, [code.clone()]);
+    assert_eq!(h.student().players, std::slice::from_ref(&code));
     h.frame(Vec::new());
     let (_, theirs) = games(&h.library, &code);
     assert!(!theirs.is_empty());
