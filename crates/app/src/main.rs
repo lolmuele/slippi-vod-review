@@ -61,6 +61,7 @@ use viewer::sources::video::{GetProcAddress, Sound, VideoGl, VideoPlayer};
 use viewer::tab::ViewerTab;
 
 const APP_NAME: &str = "slippi-vod-review";
+const PROBLEMS_URL: &str = "https://github.com/lolmuele/slippi-vod-review/issues";
 const SMOKE_FRAMES: u64 = 30;
 const SMOKE_TIMEOUT: Duration = Duration::from_secs(15);
 
@@ -392,16 +393,10 @@ impl SvrApp {
         }
     }
 
-    /// The "Open in Dolphin" button (when a replay tab is shown) and its outcome, in the top bar.
-    fn dolphin_buttons(&mut self, ui: &mut egui::Ui) {
+    /// What can be done with the replay shown (when a replay tab is), and how it went.
+    fn replay_buttons(&mut self, ui: &mut egui::Ui) {
         if self.tabs.active_tab().is_some_and(|v| v.shown_frame().is_some()) {
-            if ui
-                .button("Open in Dolphin")
-                .on_hover_text("Show this replay in Slippi's playback Dolphin, from the frame on screen")
-                .clicked()
-            {
-                self.open_in_dolphin();
-            }
+            ui.separator();
             let prepared = self
                 .tabs
                 .active_tab()
@@ -415,14 +410,21 @@ impl SvrApp {
             if ui
                 .button(text)
                 .on_hover_text(format!(
-                    "Play on from this frame yourself, with your controller, in Dolphin{}",
+                    "Play on from this moment yourself, with your controller, in Slippi's playback Dolphin{}",
                     key.map(|k| format!(" ({k})")).unwrap_or_default()
                 ))
                 .clicked()
             {
                 self.take_over();
             }
-            if let Some(m) = self.dolphin.message.clone() {
+            if ui
+                .button("Open in Dolphin")
+                .on_hover_text("Watch this replay in the real game, from the moment on screen, in Slippi's playback Dolphin")
+                .clicked()
+            {
+                self.open_in_dolphin();
+            }
+            if let Some(m) = self.dolphin.message(ui.ctx()) {
                 app::dolphin::tone_label(ui, m);
             }
             let replay = self.tabs.active_tab().map(|v| v.path().to_path_buf());
@@ -432,26 +434,91 @@ impl SvrApp {
             {
                 services.send(Command::Dolphin(cmd));
             }
-        }
-        let active = self.renders.active();
-        let text = if active > 0 {
-            format!("Renders ({active})")
-        } else {
-            "Renders".to_string()
-        };
-        if ui
-            .button(text)
-            .on_hover_text("HQ videos of replays made with playback Dolphin: the queue and the cache")
-            .clicked()
+        } else if self.renders.active() > 0
+            && ui
+                .button(format!("Making HQ videos ({})", self.renders.active()))
+                .clicked()
         {
             self.renders.open = true;
         }
-        if ui
-            .button("Dolphin")
-            .on_hover_text("The playback Dolphin and Melee ISO used for \"Open in Dolphin\"")
-            .clicked()
-        {
-            self.dolphin.open = true;
+    }
+
+    fn settings_menu(&mut self, ui: &mut egui::Ui) {
+        ui.menu_button("Settings", |ui| {
+            let item = |ui: &mut egui::Ui, text: &str, hover: &str, open: &mut bool| {
+                if ui.button(text).on_hover_text(hover).clicked() {
+                    *open = true;
+                    ui.close();
+                }
+            };
+            item(
+                ui,
+                "Replay folders…",
+                "Where the replays in the library come from",
+                &mut self.replay_dirs.open,
+            );
+            item(
+                ui,
+                "Melee disc and Dolphin…",
+                "Your Melee .iso file (3D view, frame data) and Slippi's playback Dolphin (HQ videos, take-over)",
+                &mut self.dolphin.open,
+            );
+            item(
+                ui,
+                "HQ videos…",
+                "The recordings being made, and the space the finished ones take",
+                &mut self.renders.open,
+            );
+            item(
+                ui,
+                "Keyboard shortcuts…",
+                "Every key, and how to change it",
+                &mut self.shortcuts.open,
+            );
+        });
+    }
+
+    fn help_menu(&mut self, ui: &mut egui::Ui) {
+        ui.menu_button("Help", |ui| {
+            let mut keys = egui::Button::new("All keys at a glance");
+            if let Some(k) = self.keymap.label(CommandId::Shortcuts) {
+                keys = keys.shortcut_text(k);
+            }
+            if ui.add(keys).clicked() {
+                self.cheat_sheet = true;
+                ui.close();
+            }
+            if ui
+                .button("First steps…")
+                .on_hover_text(
+                    "The window from the first start: replays, disc and Dolphin, one after the other",
+                )
+                .clicked()
+            {
+                self.setup.open = true;
+                ui.close();
+            }
+            ui.separator();
+            ui.hyperlink_to("Report a problem", PROBLEMS_URL)
+                .on_hover_text("Opens the project's page in your browser");
+            ui.weak(format!("Version {}", env!("CARGO_PKG_VERSION")));
+        });
+    }
+
+    /// Esc closes the app's window that is open, before it does anything in the viewer.
+    fn close_window(&mut self) -> bool {
+        let windows = [
+            &mut self.shortcuts.open,
+            &mut self.dolphin.open,
+            &mut self.renders.open,
+            &mut self.replay_dirs.open,
+        ];
+        match windows.into_iter().find(|w| **w) {
+            Some(open) => {
+                *open = false;
+                true
+            }
+            None => self.setup.dismiss(),
         }
     }
 
@@ -464,6 +531,7 @@ impl SvrApp {
                 CommandId::Shortcuts => self.cheat_sheet = !self.cheat_sheet,
                 CommandId::Back if self.cheat_sheet => self.cheat_sheet = false,
                 CommandId::Back if self.takeover.back() => {}
+                CommandId::Back if self.close_window() => {}
                 CommandId::TakeOver => self.take_over(),
                 _ if self.tabs.command(ctx, cmd) => {}
                 _ if self.sessions.command(ctx, &self.tabs, cmd) => {}
@@ -714,67 +782,28 @@ impl eframe::App for SvrApp {
         if chrome {
             egui::Panel::top("title").show(ui, |ui| {
                 ui.horizontal(|ui| {
-                    ui.heading(APP_NAME);
-                    ui.separator();
                     self.sessions.menu(ui, &mut self.tabs, &self.keymap);
-                    ui.separator();
+                    self.settings_menu(ui);
+                    self.help_menu(ui);
                     match &self.player {
                         Player::Running(p) => {
-                            ui.label(format!("video: {} frames rendered", p.frames_rendered()));
                             ui.separator();
+                            ui.label(format!("video: {} frames rendered", p.frames_rendered()));
                         }
                         Player::Failed(e) => {
-                            ui.colored_label(ui.visuals().error_fg_color, e);
                             ui.separator();
+                            ui.colored_label(ui.visuals().error_fg_color, e);
                         }
                         Player::NotStarted => {}
                     };
-                    match &self.settings {
-                        Some(s) => {
-                            let text = match (s.replay_dirs.len(), self.replay_dirs.total_replays(s)) {
-                                (0, _) => "Add replay folders…".to_string(),
-                                (n, Some(total)) => {
-                                    format!("{} replays in {n} folder(s)", format_count(total))
-                                }
-                                (n, None) => format!("{n} replay folder(s)"),
-                            };
-                            if ui
-                                .button(text)
-                                .on_hover_text("Choose where replays are listed from")
-                                .clicked()
-                            {
-                                self.replay_dirs.open = true;
-                            }
-                        }
-                        None => {
-                            ui.label("loading settings…");
-                        }
+                    self.replay_buttons(ui);
+                    if self.settings.is_none() && self.services.is_some() {
+                        ui.label("loading settings…");
                     }
-                    self.dolphin_buttons(ui);
-                    if ui
-                        .button("Shortcuts")
-                        .on_hover_text(match self.keymap.label(CommandId::Shortcuts) {
-                            Some(k) => format!("Keyboard shortcuts; {k} shows them anywhere"),
-                            None => "Keyboard shortcuts".to_string(),
-                        })
-                        .clicked()
-                    {
-                        self.shortcuts.open = true;
-                    }
-                    ui.separator();
-                    let (replays, damaged, unreadable) = self.library.counts();
-                    let mut text = format!("library: {} replays", format_count(replays as u64));
-                    if damaged > 0 {
-                        text += &format!(", {} incomplete", format_count(damaged as u64));
-                    }
-                    if unreadable > 0 {
-                        text += &format!(", {} unreadable", format_count(unreadable as u64));
-                    }
-                    ui.label(text);
                     if let Some((done, total)) = self.library.progress {
                         ui.spinner();
                         ui.label(format!(
-                            "reading {} / {}",
+                            "Reading replays: {} of {}",
                             format_count(done as u64),
                             format_count(total as u64)
                         ));
@@ -818,8 +847,8 @@ impl eframe::App for SvrApp {
                             services.send(Command::Dolphin(c));
                         }
                     }
-                    SetupAction::OpenDolphinWindow => self.dolphin.open = true,
-                    SetupAction::OpenShortcuts => self.shortcuts.open = true,
+                    SetupAction::ChooseDisc => self.dolphin.choose_disc(ui.ctx()),
+                    SetupAction::ChooseDolphin => self.dolphin.choose_dolphin(ui.ctx()),
                     SetupAction::OpenReplay(path) => self.tabs.open(ui.ctx(), path, None),
                 }
             }
@@ -853,8 +882,22 @@ impl eframe::App for SvrApp {
                         Some(row) => ui
                             .label(row.status_line())
                             .on_hover_text(row.entry.path.display().to_string()),
-                        None => ui.weak("Click a replay to select it; double-click or Enter opens it."),
+                        None => ui.weak("Click a replay for its stats; double-click it (or press Enter) to watch it."),
                     };
+                    let (_, damaged, unreadable) = self.library.counts();
+                    let odd = [(damaged, "incomplete"), (unreadable, "unreadable")];
+                    let odd: Vec<String> = odd
+                        .into_iter()
+                        .filter(|(n, _)| *n > 0)
+                        .map(|(n, what)| format!("{} {what}", format_count(n as u64)))
+                        .collect();
+                    if !odd.is_empty() {
+                        ui.separator();
+                        ui.weak(odd.join(", ")).on_hover_text(
+                            "Incomplete: the recording stops early (a crash, a disconnect, or a game still being played); it can be \
+                             watched up to there. Unreadable: not a Slippi replay the app understands.",
+                        );
+                    }
                     if let Some(s) = &self.status {
                         ui.separator();
                         ui.label(s);

@@ -103,6 +103,9 @@ It is written so that independent agents can each pick up one step, finish it, a
 | 9.9 | Measure the verdicts against the coach's reviews | 9.7 | done (the numbers wait for the owner's reviews, R4) |
 | 10.1 | Shareable sessions (was F.1) | 4.2, 9.7 | done (Windows by tests only) |
 | 10.2 | Student profiles (was F.5) | 9.8, 4.1 | done |
+| 11.1 | Easier start: top bar, first-run window, library, one disc for everything | 8.2, 10.2 | done |
+| 11.2 | Viewer for newcomers: side panel pages, visible view switch, first tips | 11.1 | todo |
+| 11.3 | User guide for brand-new users, on GitHub and in the app | 11.2 | todo |
 | I.1 | Fix the issues the owner recorded in `issues.txt` (the last step) | every step above | done (until the owner adds new issues) |
 | F.x | Future work (see §11) | — | later |
 
@@ -297,6 +300,8 @@ but they aren't tested), live spectating of games in progress.
 | 2026-12-23 | 10.1 new dependency **`zip`** (MIT), deflate only, in pure Rust | A format anybody can look into; every other method is switched off |
 | 2026-12-23 | 10.2 **students are in a file of their own** (`students.json` in the data folder), not in the settings; a damaged one is put aside, never overwritten | Notes can't be made again. The settings are reset when they can't be read |
 | 2026-12-23 | 10.2 **a student is a player filter** (their codes with a vertical bar between), so their games, sessions and report all come from the browser's own matching | One rule for whose game it is; two would disagree sooner or later |
+| 2026-12-23 | One disc for every part of the app: `app::disc::path` (settings, then `SVR_MELEE_ISO`, then Slippi Launcher's) | The 3D view and the frame data ignored a disc that only Slippi Launcher knew, while the Dolphin window said it was found |
+| 2026-12-23 | The top bar has the menus Session, Settings and Help, and beside them only what can be done with the replay shown | Ten buttons in a row said nothing to somebody new; settings are looked for under "Settings" |
 
 ---
 
@@ -1396,6 +1401,42 @@ Ground rules for every step here:
   - [x] A list of students: a name, one or more connect codes, notes. Kept apart from the settings file.
   - [x] A student's page: their replays (the library filtered by their codes), the sessions they appear in, the notes, and their report (9.8).
 - **Done when:** from a student's page, one click each opens their replays, a past session and their report.
+
+---
+
+## 12c. Milestone 11 — For people who haven't seen the app before (owner's wish, 2026-12-23)
+
+What a walk through the app with an empty profile showed: the top bar is a row of buttons whose names only make sense
+to somebody who knows them ("Render HQ", "Renders", "Dolphin"); the 3D view is a checkbox in a side panel three screens long
+with the mistakes and events at its end; the disc is asked for under "Dolphin" and said to be for Dolphin only; nothing explains
+the words the app uses; there is no help.
+
+### 11.1 Easier start
+- **Touches:** `crates/app/src/main.rs`, `crates/app/src/app/`, `crates/app/src/library/`
+- **Do:**
+  - [x] Top bar: "Session", "Settings" and "Help" menus, and beside them only what can be done with the replay shown.
+  - [x] First-run window: what each thing is for, the disc and Dolphin apart and each chosen there, nothing optional in warning colours.
+  - [x] Every part of the app uses the same disc, also one that only Slippi Launcher knows.
+  - [x] Windows open in the middle, and Esc closes them.
+  - [x] Library: every column fits a 1280 px window, headings and results explain themselves, a button opens the selected replay.
+- **Done when:** with an empty profile, somebody gets from the first window to a playing replay without needing a word explained.
+
+### 11.2 Viewer for newcomers
+- **Touches:** `crates/app/src/viewer/tab/`, `crates/app/src/viewer/{analysis,events,markers}/ui.rs`, `crates/core/src/settings.rs`, `crates/core/src/session.rs`
+- **Do:**
+  - [ ] The side panel in pages instead of one long scroll.
+  - [ ] 2D / 3D / HQ video as a switch that is always in view; new tabs open in the view used last (3D when there is a disc).
+  - [ ] A line of first tips until it's dismissed; notes that say what happened (a marker was added) and what's missing.
+  - [ ] Verdict classes, event types and results explained where they are shown.
+- **Done when:** mistakes, events, markers and the 3D view are each one click away, and a click that can't work says why.
+
+### 11.3 User guide
+- **Touches:** `docs/guide/`, `README.md`, `crates/app/src/app/help/`
+- **Do:**
+  - [ ] A guide for somebody who has never seen the app: first steps, then a page per task, every setting, the words used, and what to do when something doesn't work.
+  - [ ] The same pages in the app (F1, the Help menu, and a "?" where a page is about what is shown), without a network.
+  - [ ] Tests keep it true: keys named in it are the default keys, links lead somewhere, every command and event type is in it.
+- **Done when:** a reader who knows Melee but not the app can follow it from the download to a saved session.
 
 ---
 
@@ -3076,3 +3117,9 @@ _(Append here: gotchas, deviations from the plan, things the next agent must kno
   - The report button uses all their games of two, not the filter that was set in the list.
   - `app/fonts.rs`: the normal font falls back to the monospace one, so arrows in tooltips are no longer boxes. Tests with a plain
     `egui::Context` still have egui's own fonts.
+- **11.1 (easier start, 2026-12-23):**
+  - Ask `app::disc::path` for the disc, never `settings.iso_path` directly. New windows go through `app::windows::centred`; add them to
+    `close_window` in `main.rs` so that Esc closes them.
+  - Texts name things by what they do for the reader: "Make HQ video", not "Render HQ"; "Melee disc and Dolphin", not "Dolphin".
+  - A window's top edge stays where it is when it grows. Centred by its middle, the button under the pointer moved away.
+  - Not tried by hand: Windows, and the file dialogs.

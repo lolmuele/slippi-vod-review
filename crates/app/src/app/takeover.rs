@@ -303,9 +303,12 @@ impl TakeOverWindow {
             TakeOverEvent::Failed(problem) => {
                 let why = match problem {
                     OpenProblem::NoDolphin(_) => {
-                        "Slippi's playback Dolphin wasn't found (see the Dolphin window).".into()
+                        "Slippi's playback Dolphin wasn't found (see Settings > Melee disc and Dolphin)."
+                            .into()
                     }
-                    OpenProblem::NoIso(_) => "There is no usable Melee ISO (see the Dolphin window).".into(),
+                    OpenProblem::NoIso(_) => {
+                        "There is no usable Melee disc (see Settings > Melee disc and Dolphin).".into()
+                    }
                     OpenProblem::Failed(e) => e,
                 };
                 self.status = Some(Status {
@@ -347,8 +350,11 @@ impl TakeOverWindow {
         let mut start = false;
         let mut prepare = false;
         let choice = self.choice.fit(&here.players);
+        // In the view's corner: the moment it is about stays visible.
+        let corner = self.view.map_or(ctx.content_rect().min, |v| v.min);
         egui::Window::new("Take over")
             .id(control_id("picker"))
+            .default_pos(corner + egui::vec2(16.0, 16.0))
             .open(&mut open)
             .collapsible(false)
             .resizable(false)

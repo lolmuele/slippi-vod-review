@@ -534,6 +534,21 @@ impl Column {
         }
     }
 
+    /// What the column shows, for somebody new to it.
+    pub fn explained(self) -> &'static str {
+        match self {
+            Column::Date => "When the game was played (grey: when the file was written)",
+            Column::Stage => "The stage",
+            Column::Players => "Character, name and connect code; the winner is green",
+            Column::Result => "Who won, and how the game ended if not by the last stock",
+            Column::Stocks => {
+                "How many stocks the winner had left, less the loser's. With a player filtered: from their side"
+            }
+            Column::Duration => "How long the game took",
+            Column::Folder => "The folder the replay is in",
+        }
+    }
+
     /// Clicking a header sorts this way first: newest, longest and biggest first.
     pub fn descending_first(self) -> bool {
         matches!(

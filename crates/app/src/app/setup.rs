@@ -3,21 +3,22 @@
 //!
 //! 1. **Replays**: the replay folder list (1.1), prefilled from Slippi Launcher's settings on the
 //!    first run (the settings service does that), with Slippi's default folders offered when they exist.
-//! 2. **Dolphin and ISO** (6.1): what was found, for "Open in Dolphin" and HQ videos; optional.
-//! 3. **Shortcuts**: the few keys a review needs, and the full list.
+//! 2. **The disc** (6.1): what it is for and what was found.
+//! 3. **Dolphin** (6.1): the same; optional, so what is missing is said without warning colours.
 //!
 //! It ends with "Open the newest replay", or "Done". Both save `setup_done`, so it isn't shown
-//! again; the same choices stay in the top bar's "Replay folders", "Dolphin" and "Shortcuts".
+//! again by itself; the same choices are in the top bar's "Settings", and "Help" opens it again.
 
-use crate::app::dolphin::{Tone, dolphin_text, iso_text, tone_label};
+use crate::app::dolphin::{DISC_FOR, DOLPHIN_FOR, Tone, dolphin_text, iso_text, tone_label};
 use crate::app::keybinds::Keymap;
 use crate::app::keybinds::commands::CommandId;
+use crate::app::keybinds::ui::keycap;
 use crate::library::Library;
 use crate::library::browser::model::Row;
 use crate::library::settings::ReplayDirsWindow;
 use eframe::egui::{self, RichText};
 use std::path::PathBuf;
-use svr_core::msg::{DolphinCommand, DolphinStatus, SettingsCommand};
+use svr_core::msg::{DolphinCommand, DolphinFound, DolphinStatus, IsoStatus, SettingsCommand};
 use svr_core::settings::Settings;
 
 /// What the app should do after the window was drawn.
@@ -25,28 +26,28 @@ use svr_core::settings::Settings;
 pub enum SetupAction {
     Settings(SettingsCommand),
     Dolphin(DolphinCommand),
-    OpenDolphinWindow,
-    OpenShortcuts,
+    /// Ask for the disc image, or the Dolphin program, with a file dialog.
+    ChooseDisc,
+    ChooseDolphin,
     /// Open this replay in a viewer tab.
     OpenReplay(PathBuf),
 }
 
 /// The keys shown in the window, in this order.
-pub const ESSENTIAL_KEYS: [CommandId; 9] = [
+pub const ESSENTIAL_KEYS: [CommandId; 6] = [
     CommandId::TogglePlay,
     CommandId::StepBack,
     CommandId::StepForward,
-    CommandId::SkipBack,
-    CommandId::SkipForward,
     CommandId::ToggleDrawMode,
     CommandId::AddMarker,
-    CommandId::Fullscreen,
     CommandId::Shortcuts,
 ];
 
 #[derive(Default)]
 pub struct SetupWindow {
     pub open: bool,
+    /// Esc was pressed: closed when next shown.
+    dismissed: bool,
     /// Decided once, from the first settings that arrive.
     decided: bool,
     /// The Dolphin/ISO paths the last check was asked for.
@@ -74,6 +75,12 @@ impl SetupWindow {
         self.open
     }
 
+    /// Close the window as its "Go to the list" does (Esc). Returns whether it was open.
+    pub fn dismiss(&mut self) -> bool {
+        self.dismissed = self.open;
+        self.open
+    }
+
     pub fn show(
         &mut self,
         ctx: &egui::Context,
@@ -96,7 +103,7 @@ impl SetupWindow {
             self.checked_for = Some(wanted);
         }
         let mut open = true;
-        let mut finished = false;
+        let mut finished = std::mem::take(&mut self.dismissed);
         egui::Window::new("Welcome to Slippi VOD Review")
             .open(&mut open)
             .collapsible(false)
@@ -106,12 +113,12 @@ impl SetupWindow {
             .show(ctx, |ui| {
                 // The steps scroll; the way out stays in view below them.
                 egui::ScrollArea::vertical()
-                    .max_height(ctx.content_rect().height() * 0.65)
+                    .max_height(ctx.content_rect().height() * 0.74)
                     .show(ui, |ui| {
                         self.steps(ui, settings, folders, dolphin, keymap, &mut actions);
                     });
                 ui.separator();
-                finished = finish_row(ui, settings, library, &mut actions);
+                finished |= finish_row(ui, settings, library, &mut actions);
             });
         if !open || finished {
             self.open = false;
@@ -132,64 +139,78 @@ impl SetupWindow {
         actions: &mut Vec<SetupAction>,
     ) {
         ui.label(
-            "Three things to check, then open a replay. All of them can be changed later from the top bar.",
+            "Watch your Slippi replays frame by frame, see why each punish happened, draw and take notes on them, and \
+             save it all to go through with somebody.",
         );
         ui.add_space(8.0);
 
-        ui.label(RichText::new("1. Where your replays are").strong());
+        ui.label(RichText::new("1. Your replays").strong());
         actions.extend(
             folders
                 .show_inline(ui, settings)
                 .into_iter()
                 .map(SetupAction::Settings),
         );
-        ui.add_space(10.0);
+        ui.add_space(8.0);
         ui.separator();
 
-        ui.label(RichText::new("2. Slippi's playback Dolphin and your Melee ISO (optional)").strong());
-        ui.weak("Only needed for \"Open in Dolphin\" and HQ videos. The 2D viewer works without them.");
-        egui::Grid::new("setup-dolphin")
-            .num_columns(2)
-            .spacing([12.0, 4.0])
-            .show(ui, |ui| {
-                ui.label("Dolphin");
-                match dolphin {
-                    Some(s) => tone_label(ui, optional(dolphin_text(&s.dolphin))),
-                    None => {
-                        ui.weak("checking…");
-                    }
-                }
-                ui.end_row();
-                ui.label("ISO");
-                match dolphin {
-                    Some(s) => tone_label(ui, optional(iso_text(&s.iso))),
-                    None => {
-                        ui.weak("checking…");
-                    }
-                }
-                ui.end_row();
-            });
-        if ui.button("Choose Dolphin or ISO…").clicked() {
-            actions.push(SetupAction::OpenDolphinWindow);
+        ui.label(RichText::new("2. Your Melee disc (recommended)").strong());
+        ui.label(DISC_FOR);
+        ui.weak(
+            "It is the same .iso file you play Slippi with. Without it you still have the simple 2D view.",
+        );
+        let text = dolphin.map(|s| match &s.iso {
+            IsoStatus::NotSet => (Tone::Normal, "Not chosen yet.".to_string()),
+            iso => iso_text(iso),
+        });
+        if status_row(ui, text) {
+            actions.push(SetupAction::ChooseDisc);
         }
-        ui.add_space(10.0);
+        ui.add_space(8.0);
         ui.separator();
 
-        ui.label(RichText::new("3. Keys for the viewer").strong());
-        egui::Grid::new("setup-keys")
-            .num_columns(2)
-            .spacing([16.0, 2.0])
-            .show(ui, |ui| {
-                for (cmd, key) in essential_keys(keymap) {
-                    ui.label(RichText::new(key).monospace());
-                    ui.label(cmd.def().label);
-                    ui.end_row();
-                }
-            });
-        if ui.button("All shortcuts…").clicked() {
-            actions.push(SetupAction::OpenShortcuts);
+        ui.label(RichText::new("3. Slippi's playback Dolphin (optional)").strong());
+        ui.label(DOLPHIN_FOR);
+        let text = dolphin.map(|s| match &s.dolphin {
+            DolphinFound::NotFound { .. } => (
+                Tone::Normal,
+                "Not found. Install Slippi Launcher and watch any replay with it once: that downloads it."
+                    .to_string(),
+            ),
+            found => dolphin_text(found),
+        });
+        if status_row(ui, text) {
+            actions.push(SetupAction::ChooseDolphin);
+        }
+        ui.add_space(8.0);
+        ui.separator();
+
+        ui.label(RichText::new("Good to know").strong());
+        ui.horizontal_wrapped(|ui| {
+            ui.label("While watching:");
+            for (cmd, key) in essential_keys(keymap) {
+                keycap(ui, &key, true);
+                ui.label(cmd.def().label);
+                ui.add_space(6.0);
+            }
+        });
+        ui.label(
+            "Everything here can be changed later in the top bar's Settings; Help brings this window back.",
+        );
+    }
+}
+
+/// What was found, with a button to choose it. Returns whether that was pressed.
+fn status_row(ui: &mut egui::Ui, text: Option<(Tone, String)>) -> bool {
+    let chosen = matches!(text, Some((Tone::Good | Tone::Warn, _)));
+    match text {
+        Some(t) => tone_label(ui, t),
+        None => {
+            ui.weak("looking…");
         }
     }
+    ui.button(if chosen { "Choose another…" } else { "Choose…" })
+        .clicked()
 }
 
 /// "Open the newest replay" / "Done". Returns true when the user is done.
@@ -211,7 +232,7 @@ fn finish_row(
                 done = true;
             }
             ui.weak(describe(row));
-            if ui.button("Done").clicked() {
+            if ui.button("Go to the list").clicked() {
                 done = true;
             }
         }
@@ -222,7 +243,7 @@ fn finish_row(
                     ui.weak(format!("reading replays: {n} / {total}"));
                 }
                 None if settings.replay_dirs.is_empty() => {
-                    ui.weak("Add a replay folder to see your replays.");
+                    ui.weak("Choose a replay folder above to see your replays.");
                 }
                 None => {
                     ui.weak("No replays found in these folders yet.");
@@ -234,14 +255,6 @@ fn finish_row(
         }
     });
     done
-}
-
-/// Problems with Dolphin or the ISO don't block anything here: shown as warnings, not errors.
-fn optional((tone, text): (Tone, String)) -> (Tone, String) {
-    match tone {
-        Tone::Error => (Tone::Warn, text),
-        t => (t, text),
-    }
 }
 
 /// The keys to show: each essential command that has a key, with the key's label.
@@ -359,6 +372,33 @@ mod tests {
     }
 
     #[test]
+    fn esc_closes_it_and_marks_the_setup_done() {
+        let ctx = egui::Context::default();
+        let mut w = SetupWindow::default();
+        assert!(!w.dismiss(), "nothing to close");
+        w.on_loaded(&Settings::default());
+        assert!(w.dismiss());
+        let (library, keymap) = (Library::new(TimeZone::UTC, None), Keymap::defaults());
+        let mut folders = ReplayDirsWindow::default();
+        let mut actions = Vec::new();
+        let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
+            actions.extend(w.show(
+                ui.ctx(),
+                &Settings::default(),
+                &mut folders,
+                None,
+                &library,
+                &keymap,
+            ));
+        });
+        out.textures_delta.clear();
+        assert!(!w.open);
+        let done =
+            |a: &SetupAction| matches!(a, SetupAction::Settings(SettingsCommand::Update(s)) if s.setup_done);
+        assert!(actions.iter().any(done), "{actions:?}");
+    }
+
+    #[test]
     fn essential_keys_have_default_bindings() {
         let keys = essential_keys(&Keymap::default());
         assert_eq!(keys.len(), ESSENTIAL_KEYS.len(), "{keys:?}");
@@ -376,8 +416,11 @@ mod tests {
             "very-long-folder-name/".repeat(8)
         ));
         let status = DolphinStatus {
-            dolphin: svr_core::msg::DolphinFound::NotFound { searched: vec![long] },
-            iso: svr_core::msg::IsoStatus::NotSet,
+            dolphin: DolphinFound::Invalid {
+                path: long,
+                reason: "it can't be run".into(),
+            },
+            iso: IsoStatus::NotSet,
         };
         let mut setup = SetupWindow::default();
         setup.on_loaded(&Settings::default());
@@ -414,7 +457,7 @@ mod tests {
                 .collect();
         }
         assert!(
-            texts.iter().any(|(t, _)| t.starts_with("Not found in")),
+            texts.iter().any(|(t, _)| t.ends_with("it can't be run")),
             "{texts:?}"
         );
         for (text, rect) in &texts {

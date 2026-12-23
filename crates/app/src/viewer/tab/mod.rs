@@ -111,7 +111,7 @@ type EventTracksKey = (Vec<String>, events::EventLayout, usize, Frame);
 
 /// How long the note for `V` without a render stays up, and what it says.
 const NO_VIDEO_NOTE: std::time::Duration = std::time::Duration::from_millis(2500);
-const NO_VIDEO_TEXT: &str = "No HQ video of this replay yet: \"Render HQ\" in the side panel makes one";
+const NO_VIDEO_TEXT: &str = "No HQ video of this replay yet: \"Make HQ video\" in the top bar makes one";
 
 /// Behind the letterbox bars of the viewport box.
 const LETTERBOX: Color32 = Color32::from_gray(8);
@@ -1301,9 +1301,9 @@ fn video_section(ui: &mut Ui, tab: Id, on: &mut bool, hq: &HqView) -> bool {
                 ui.colored_label(ui.visuals().warn_fg_color, describe(s));
             }
             let text = if matches!(state, Some(RenderState::Failed(_))) {
-                "Render HQ again"
+                "Make HQ video again"
             } else {
-                "Render HQ"
+                "Make HQ video"
             };
             let b = ui.button(text);
             ui.ctx()
@@ -1327,7 +1327,7 @@ fn three_d_switch(ui: &mut Ui, on: &mut bool, three: Option<&ThreeDSource>, iso:
     if threed::iso_path(iso).is_none() {
         ui.colored_label(
             ui.visuals().warn_fg_color,
-            "Choose your Melee 1.02 disc image under \"Dolphin\" in the top bar to see 3D.",
+            "The 3D view needs your Melee disc: choose it in the top bar under Settings > Melee disc and Dolphin.",
         );
     } else if let Some(e) = three.and_then(ThreeDSource::error) {
         ui.colored_label(ui.visuals().error_fg_color, format!("No 3D view: {e}"));

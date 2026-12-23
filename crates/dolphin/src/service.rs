@@ -198,11 +198,11 @@ impl Service<'_> {
                 hidden,
             },
             (DolphinFound::Found { .. }, None) => {
-                let why = "no usable Melee ISO (see the Dolphin window)".to_string();
+                let why = "no usable Melee disc (see Settings > Melee disc and Dolphin)".to_string();
                 return self.render_update(replay, RenderState::Failed(why));
             }
             _ => {
-                let why = "playback Dolphin wasn't found (see the Dolphin window)".to_string();
+                let why = "playback Dolphin wasn't found (see Settings > Melee disc and Dolphin)".to_string();
                 return self.render_update(replay, RenderState::Failed(why));
             }
         };
