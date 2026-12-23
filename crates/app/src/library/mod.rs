@@ -1,8 +1,9 @@
 //! Replay library: folder settings (1.1), the indexed library (1.2), the browser list (1.3),
-//! the details panel (1.4).
+//! the details panel (1.4), and a player's report across replays (9.8).
 
 pub mod browser;
 pub mod details;
+pub mod report;
 pub mod settings;
 
 use browser::model::Row;

@@ -152,6 +152,37 @@ impl Benchmark {
         }
     }
 
+    /// Adds another benchmark's games (made on another thread).
+    pub fn merge(&mut self, other: Benchmark) {
+        self.games += other.games;
+        for x in other.damage {
+            let key = (x.attacker, x.defender, x.from_percent);
+            let known = |c: &&mut DamageCell| (c.attacker, c.defender, c.from_percent) == key;
+            match self.damage.iter_mut().find(known) {
+                Some(c) => {
+                    c.total += x.total;
+                    c.count += x.count;
+                }
+                None => self.damage.push(x),
+            }
+        }
+        for x in other.kills {
+            let key = (x.attacker, x.defender);
+            match self.kills.iter_mut().find(|k| (k.attacker, k.defender) == key) {
+                Some(k) => {
+                    k.percents.extend(x.percents);
+                    for (id, n) in x.moves {
+                        match k.moves.iter_mut().find(|(m, _)| *m == id) {
+                            Some((_, count)) => *count += n,
+                            None => k.moves.push((id, n)),
+                        }
+                    }
+                }
+                None => self.kills.push(x),
+            }
+        }
+    }
+
     /// The damage cell for conversions by `attacker` on `defender` (external character ids) from
     /// `start_percent`.
     pub fn damage(&self, attacker: u8, defender: u8, start_percent: f64) -> Option<&DamageCell> {

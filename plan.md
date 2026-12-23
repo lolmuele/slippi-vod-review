@@ -99,7 +99,7 @@ It is written so that independent agents can each pick up one step, finish it, a
 | 9.5 | Neutral and stage control | 5.1 | done |
 | 9.6 | Punish quality and DI | 5.1, 9.3 (soft) | done |
 | 9.7 | Analysis tracks in the viewer + coach confirm/override | 9.2, 5.2, 5.3 | done |
-| 9.8 | Student report across replays | 9.2, 9.4, 9.6 | todo |
+| 9.8 | Student report across replays | 9.2, 9.4, 9.6 | done |
 | I.1 | Fix the issues the owner recorded in `issues.txt` (the last step) | every step above | done (until the owner adds new issues) |
 | F.x | Future work (see §11) | — | later |
 
@@ -283,6 +283,9 @@ but they aren't tested), live spectating of games in progress.
 | 2026-12-22 | 3D **what the replay leaves out is worked out from the frames before**, in passes over the whole game when it loads (`wear::Cues`) or by looking back a bounded number of frames: charge levels, Kirby's ability, faces and hands, effects still running, hair and capes (90 frames back) | Any frame can be shown without playing up to it; seeking stays immediate |
 | 2026-12-23 | 9.7 **a coach's review is keyed by the punish (its frame and the punished player's port), not by the verdict**, stores the class and subcategory that hold, and is kept in the tab's `reviews` in the session file even when that punish isn't found | The rules and thresholds will change; what the coach said about a punish must not. Older files have no `reviews` and load as before, so the schema version stays |
 | 2026-12-23 | 9.7 **the analysis is not a set of 5.1 events** but has its own rows, section and service | A verdict can be corrected and has a class, evidence and a frame other than the hit's; events are facts and have none of these |
+| 2026-12-23 | 9.8 **a report's games are the library's list as filtered** (player, dates, characters, …), not a picker of its own; games of two only, the newest 500 | The filters already pick by student and date. In doubles nobody can say whose mistake a punish was |
+| 2026-12-23 | 9.8 **"usual" punish damage comes from the other games in the library of the same matchups** (the newest 200), never from the student's own | Compared with themselves everybody is average. With few such games the row is left out |
+| 2026-12-23 | 9.8 **the export is one HTML file**, not a PDF writer or part of a session bundle (F.1 isn't built) | Opens anywhere, needs no dependency, and the browser prints it to PDF. It has no scripts to load and no paths of the coach's computer |
 
 ---
 
@@ -1343,10 +1346,10 @@ Ground rules for every step here:
 ### 9.8 Student report across replays
 - **Touches:** a report view (new), `crates/analysis` aggregation
 - **Do:**
-  - [ ] Pick replays (a student's connect code, a date range, a set from the browser) → aggregate 9.1–9.6: technique
+  - [x] Pick replays (a student's connect code, a date range, a set from the browser) → aggregate 9.1–9.6: technique
         success rates, mistakes per game by class, habit tables, punish quality, trends over time.
-  - [ ] Every number links back to the moments it counts (opens the replay at that frame).
-  - [ ] Export with the session (F.1) or as a standalone page/PDF to send to the student.
+  - [x] Every number links back to the moments it counts (opens the replay at that frame).
+  - [x] Export with the session (F.1) or as a standalone page/PDF to send to the student. (A page; its print view is the PDF.)
 - **Done when:** a report over 20 replays builds in the background in under 30 s and every row opens its examples.
 
 ---
@@ -2991,3 +2994,15 @@ _(Append here: gotchas, deviations from the plan, things the next agent must kno
   - The two rows are there before the analysis is, so the buttons above the timeline do not move when it arrives. **Test harnesses must
     hand a frame's key commands to the first pass only** (egui runs a frame twice when a new `Grid` appears), as the app does.
   - A habit is listed from 9.4's own limits: the situation came up 5 times or more and one option was over 60 % of them.
+- **9.8 (student report, 2026-12-23):**
+  - `svr_analysis::report`: `facts()` for one game (run it in parallel), then `build()` for the whole. A `Report` is sections of rows, and
+    **every row carries the moments it counts** (game and frame); a new number should too, or it can't be opened.
+  - "Earlier to later" is the older half of the games against the newer half, and needs 6 games. The charts show every game and an
+    average of the last five.
+  - A coach's reviews count only from tabs that are open (`OpenTabs::reviews`): session files aren't searched. The report says so.
+  - 71 games with 11 to compare with took 1.7 s on the development PC, on all cores. Replays that can't be read are counted and named.
+  - To look at the page: `SVR_REPORT_PAGE=/tmp/x.html cargo test -p app the_page_stands_alone`. As text:
+    `cargo run --release -p svr-analysis --example report -- <code or P1> <replays>`.
+  - The proportional font has no arrows (they draw as boxes); `the_fonts_have_every_character_of_it` catches that.
+  - `svr-dolphin`'s stand-in Dolphin is stopped with SIGINT, which a job started with `&` in a script ignores: run the tests in the
+    foreground, or `render_queue_with_a_stand_in_dolphin` fails after 30 s.

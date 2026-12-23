@@ -12,7 +12,7 @@ use crate::viewer::sources::twod::camera::CameraMode;
 use eframe::egui;
 use serde_json::{Map, Value};
 use svr_core::consts::FIRST_FRAME;
-use svr_core::types::{ReplayRef, SourceKind, ViewState, ViewerTabState};
+use svr_core::types::{ReplayRef, SourceKind, VerdictReview, ViewState, ViewerTabState};
 use uuid::Uuid;
 
 /// What a tab knows about the session it belongs to.
@@ -122,6 +122,11 @@ impl ViewerTab {
                 ),
             },
         }
+    }
+
+    /// What the coach said about the replay's verdicts (9.7).
+    pub fn reviews(&self) -> &[VerdictReview] {
+        self.analysis.reviews()
     }
 
     /// The tab's id in session files.

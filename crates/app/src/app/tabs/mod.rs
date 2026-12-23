@@ -22,7 +22,7 @@ use eframe::egui::{self, Ui};
 use std::path::PathBuf;
 use svr_core::Frame;
 use svr_core::session::SessionFile;
-use svr_core::types::{ReplayRef, ViewerTabState};
+use svr_core::types::{ReplayRef, VerdictReview, ViewerTabState};
 use uuid::Uuid;
 
 #[derive(Default)]
@@ -101,6 +101,14 @@ impl OpenTabs {
     #[cfg(test)]
     pub fn get(&self, index: usize) -> Option<&ViewerTab> {
         self.tabs.get(index)
+    }
+
+    /// The coach's reviews in the open tabs, by replay (9.8).
+    pub fn reviews(&self) -> Vec<(PathBuf, Vec<VerdictReview>)> {
+        let reviewed = self.tabs.iter().filter(|t| !t.reviews().is_empty());
+        reviewed
+            .map(|t| (t.path().to_path_buf(), t.reviews().to_vec()))
+            .collect()
     }
 
     /// Every tab as a session saves it, and which one is shown.
