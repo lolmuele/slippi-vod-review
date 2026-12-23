@@ -93,7 +93,7 @@ It is written so that independent agents can each pick up one step, finish it, a
 | 8.2 | Release workflow + first-run setup wizard | 8.1, 6.1 | done (publishing runs on the first `v*` tag; dry run tested) |
 | R4  | Research: mistake taxonomy, signals and labelled ground truth (execution vs decision) ([report](docs/research/R4-mistakes.md)) | 5.1 | in progress (report and labelling sheet done; waiting for the owner's labels) |
 | 9.1 | Execution checks (L-cancel, tech, wavedash, ledgedash timing …) | 5.1 | done |
-| 9.2 | Why was this punished? (execution / decision / outplayed) | R4, 9.1, 9.3, 9.4 (soft) | todo |
+| 9.2 | Why was this punished? (execution / decision / outplayed) | R4, 9.1, 9.3, 9.4 (soft) | in progress |
 | 9.3 | Frame data (startup, IASA, landing lag; safety on shield) | R4 (its data source part) | done |
 | 9.4 | Habits and predictability (+ "punished habit" events) | 5.1 | done |
 | 9.5 | Neutral and stage control | 5.1 | done |
