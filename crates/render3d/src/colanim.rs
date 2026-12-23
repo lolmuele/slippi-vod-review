@@ -600,7 +600,12 @@ impl Overlay {
                     }
                     next = p + script::size(10);
                 }
-                0x16 => next = p + script::size(17),
+                0x16 => {
+                    if spawn && let Some(e) = script::sound(a, w, p) {
+                        out.push(e);
+                    }
+                    next = p + script::size(17);
+                }
                 0x17 => next = p + script::size(57),
                 // the generic background flash, and anything unknown: nothing we show
                 2 | 9 => {}

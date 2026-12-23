@@ -28,7 +28,7 @@ jobs:
 
       - name: Install libmpv (Linux)
         if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libmpv-dev
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libmpv-dev libasound2-dev
 
       - name: MSVC tools (Windows)
         if: runner.os == 'Windows'

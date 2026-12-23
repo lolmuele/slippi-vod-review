@@ -21,6 +21,7 @@ use crate::viewer::markers::actions::{self as marker_actions, MarkerRuntime};
 use crate::viewer::markers::{self, Markers, ui::MarkerAction};
 use crate::viewer::overlay::{self, Overlay};
 use crate::viewer::playback::{Clock, PlaybackController};
+use crate::viewer::sources::threed::sounds::follow::Shows;
 use crate::viewer::sources::threed::{self, ThreeDSource};
 use crate::viewer::sources::twod::camera::CameraMode;
 use crate::viewer::sources::twod::paint::port_color;
@@ -612,7 +613,7 @@ impl ViewerTab {
             fullscreen,
             draw_mode: self.overlay.draw_mode(),
             presenting: self.presenting(),
-            sound: self.video_active.then_some(self.sound),
+            sound: (self.video_active || self.has_3d_sound()).then_some(self.sound),
         });
         egui::Panel::bottom(self.id.with("controls")).show(ui, |ui| {
             // The panel's own width: anything wider would run on under the side panel.
@@ -780,6 +781,29 @@ impl ViewerTab {
             ctx.request_repaint();
         }
         self.pause_where_bound();
+        self.play_3d_sounds();
+    }
+
+    /// Whether the 3D view is what is seen and has sounds.
+    fn has_3d_sound(&self) -> bool {
+        let three = self.three.as_ref().filter(|_| self.show_3d && !self.video_active);
+        three.is_some_and(|t| t.error().is_none() && t.has_sound())
+    }
+
+    /// The game's sounds go with the 3D view.
+    fn play_3d_sounds(&mut self) {
+        let seen = self.has_3d_sound();
+        let (Some(t), Some(pb)) = (&mut self.three, &self.playback) else {
+            return;
+        };
+        let now = Shows {
+            frame: pb.frame(),
+            first: pb.first_frame(),
+            last: pb.last_frame(),
+            playing: pb.is_playing() && !pb.is_buffering(),
+            speed: pb.speed(),
+        };
+        t.play_sounds(seen.then_some(now), self.sound);
     }
 
     /// Switch the 3D view on or off.

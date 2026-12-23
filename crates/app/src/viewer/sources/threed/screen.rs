@@ -165,7 +165,12 @@ impl Program {
 }
 
 /// Where fighter `track`'s camera bone is on frame index `i`.
-fn camera_bone(fighters: &[fighters::Fighter], game: &GameFrames, track: usize, i: usize) -> Option<Vec3> {
+pub(super) fn camera_bone(
+    fighters: &[fighters::Fighter],
+    game: &GameFrames,
+    track: usize,
+    i: usize,
+) -> Option<Vec3> {
     let t = game.players.get(track)?;
     let s = t.at(i)?;
     let f = fighters

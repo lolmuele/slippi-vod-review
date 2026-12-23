@@ -77,6 +77,9 @@ pub enum Event {
     HitboxSize { id: u8, size: f32 },
     /// One hitbox taken away (code 15), by its id.
     HitboxOff { id: u8 },
+    /// What a throw does to the one thrown as it lets go (code 34, index 0; index 1 is for those
+    /// it hits on the way): the hit's element.
+    ThrowHit { idx: u8, element: u8 },
     /// Every hitbox taken away (code 16).
     HitboxesOff,
     /// One of the flags a fighter's own code watches for (the game's `throw_flags` bits, set by
@@ -122,7 +125,35 @@ pub enum Event {
         pulse: f32,
         frames: i16,
     },
+    /// A sound (codes 17 and 39, a footstep's 54 and a landing's 55; an item's 16).
+    Sound(ScriptSound),
+    /// One of some sounds, by chance (code 38): the first `of` of these.
+    AnySound { ids: [u32; 6], of: u8, how: ScriptSound },
+    /// What sounds on this of the fighter's tracks stops (code 17).
+    SoundOff { track: u8 },
+    /// One of the fighter's shouts for a smash attack (code 18).
+    SmashVoice,
 }
+
+/// A sound a script starts.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ScriptSound {
+    pub id: u32,
+    /// 127: as loud as the game makes any.
+    pub volume: u8,
+    /// 0 left, 64 middle, 127 right.
+    pub pan: u8,
+    /// Which of the tracks the fighter has for itself, by its first player's number (0: none; see
+    /// [`crate::sound::cues`]). For an item's, 1 or 2.
+    pub track: u8,
+}
+
+/// The fighter's tracks a sound command's ways name (`ftAction_80071B50`: 0 to 6), and those it
+/// stops (10 to 15).
+const TRACKS: [u8; 7] = [0, 0x36, 0x1E, 0x42, 0x4E, 0x5A, 0x2A];
+const STOPPED: [u8; 6] = [0x36, 0x1E, 0x42, 0x4E, 0x5A, 0x2A];
+/// The sound every landing makes.
+const LANDING: u32 = 0x46;
 
 /// A hitbox as the script makes it (code 11, the game's `ftAction_8007121C`).
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -144,6 +175,8 @@ pub struct Hitbox {
     pub element: u8,
     /// The hit sound's strength (0 to 7).
     pub severity: u8,
+    /// What kind of sound a hit makes (see [`crate::sound::cues`]).
+    pub sound: u8,
     pub ignore_scale: bool,
     /// It can meet another attack's hitbox, and stop it or be stopped.
     pub clanks: bool,
@@ -275,6 +308,22 @@ pub fn gfx(a: &Archive, w: u32, at: u32) -> Option<Event> {
     })
 }
 
+/// A sound command (code 17's layout, three words: how, the sound, volume and side) at `at`
+/// whose first word is `w`; colour animations use the same layout for theirs.
+pub fn sound(a: &Archive, w: u32, at: u32) -> Option<Event> {
+    let how = ((w >> 18) & 0xff) as usize;
+    if let Some(track) = how.checked_sub(10).and_then(|i| STOPPED.get(i)) {
+        return Some(Event::SoundOff { track: *track });
+    }
+    let last = a.u32(at + 8).ok()?;
+    Some(Event::Sound(ScriptSound {
+        id: a.u32(at + 4).ok()?,
+        volume: (last >> 8) as u8,
+        pan: last as u8,
+        track: *TRACKS.get(how)?,
+    }))
+}
+
 /// Read the script at `at`.
 pub fn parse(a: &Archive, at: u32) -> Script {
     read(a, at, false)
@@ -401,10 +450,78 @@ impl Run<'_, '_> {
                     if let Some(e) = e {
                         self.script.events.push((self.now, e));
                     }
+                    let sounds = self.sounds(code, w, at);
+                    let now = self.now;
+                    self.script
+                        .events
+                        .extend(sounds.into_iter().flatten().map(|e| (now, e)));
                 }
             }
             self.now = self.now.max(*time);
             at += size;
+        }
+    }
+
+    /// The sounds a command starts or stops.
+    fn sounds(&self, code: usize, w: u32, at: u32) -> [Option<Event>; 2] {
+        let word = |i: u32| self.a.u32(at + i * 4).ok();
+        let sound = || sound(self.a, w, at);
+        match (self.item, code) {
+            // `it_8027978C`: with its own ways
+            (true, 16) => {
+                let how = ((w >> 18) & 0xff) as u8;
+                let own = |e| match e {
+                    Event::Sound(s) if how <= 2 => Some(Event::Sound(ScriptSound { track: how, ..s })),
+                    _ => None,
+                };
+                [sound().and_then(own), None]
+            }
+            (true, _) => [None; 2],
+            (_, 17) => [sound(), None],
+            (_, 18) => [Some(Event::SmashVoice), None],
+            (_, 54) => [sound(), None],
+            (_, 55) => {
+                let landing = Event::Sound(ScriptSound {
+                    id: LANDING,
+                    volume: 127,
+                    pan: 64,
+                    track: 0,
+                });
+                let quiet = w & (1 << 16) != 0;
+                [Some(landing), sound().filter(|_| !quiet)]
+            }
+            (_, 38) => {
+                let any = || {
+                    let mut ids = [0; 6];
+                    for (i, id) in ids.iter_mut().enumerate() {
+                        *id = word(1 + i as u32)?;
+                    }
+                    Some(Event::AnySound {
+                        ids,
+                        of: (w & 0x3f).clamp(1, 6) as u8,
+                        how: ScriptSound {
+                            id: ids[0],
+                            volume: (w >> 18) as u8,
+                            pan: (w >> 10) as u8,
+                            track: *TRACKS.get((w >> 6 & 15) as usize)?,
+                        },
+                    })
+                };
+                [any(), None]
+            }
+            // (it goes from side to side with the fighter; here it stays in the middle)
+            (_, 39) => {
+                let any = || {
+                    Some(Event::Sound(ScriptSound {
+                        id: word(1)?,
+                        volume: 127,
+                        pan: 64,
+                        track: *TRACKS.get((w >> 8 & 0xff) as usize)?,
+                    }))
+                };
+                [any(), None]
+            }
+            _ => [None; 2],
         }
     }
 
@@ -448,6 +565,7 @@ impl Run<'_, '_> {
                     base_knockback: (w4 >> 23) as u16,
                     element: ((w4 >> 18) & 0x1f) as u8,
                     severity: ((w4 >> 6) & 7) as u8,
+                    sound: ((w4 >> 2) & 15) as u8,
                     clanks: w4 & (1 << 17) != 0,
                 })
             }
@@ -507,6 +625,7 @@ impl Run<'_, '_> {
                     base_knockback: (w4 >> 23) as u16,
                     element: ((w4 >> 18) & 0x1f) as u8,
                     severity: ((w4 >> 7) & 7) as u8,
+                    sound: ((w4 >> 2) & 31) as u8,
                     clanks: w3 & (1 << 1) != 0,
                 })
             }
@@ -539,6 +658,11 @@ impl Run<'_, '_> {
             },
             32 => Event::GroupsBack,
             33 => Event::GroupsOff,
+            // (`ftAction_80071E04`)
+            34 => Event::ThrowHit {
+                idx: ((w >> 23) & 7) as u8,
+                element: ((a.u32(at + 8).ok()? >> 19) & 15) as u8,
+            },
             35 => Event::HandShown {
                 on: w & 0x03ff_ffff != 0,
             },
@@ -624,7 +748,11 @@ mod tests {
         b.public("x", at);
         let a = Archive::parse(&b.build()).unwrap();
         let s = parse_item(&a, at);
-        assert_eq!(s.events.len(), 3, "{s:?}");
+        assert_eq!(s.events.len(), 4, "{s:?}");
+        assert!(matches!(
+            s.events[1],
+            (START, Event::Sound(ScriptSound { track: 0, .. }))
+        ));
         let (START, Event::Hitbox(h)) = s.events[0] else {
             panic!("{:?}", s.events[0]);
         };
@@ -633,8 +761,8 @@ mod tests {
             (h.size, h.offset.x, h.angle, h.base_knockback),
             (2.0, 1.0, 361, 30)
         );
-        assert_eq!(s.events[1], (8.0, Event::Var { idx: 1, value: 1 }));
-        assert_eq!(s.events[2], (12.0, Event::HitboxesOff));
+        assert_eq!(s.events[2], (8.0, Event::Var { idx: 1, value: 1 }));
+        assert_eq!(s.events[3], (12.0, Event::HitboxesOff));
     }
 
     #[test]
@@ -780,14 +908,14 @@ mod tests {
         b.public("x", main);
         let a = Archive::parse(&b.build()).unwrap();
         let s = parse(&a, main);
-        let times: Vec<f32> = s.events.iter().map(|e| e.0).collect();
-        assert_eq!(times, vec![4.0, 9.0]);
+        let feet = s.events.iter().filter(|e| matches!(e.1, Event::Footstep { .. }));
+        assert_eq!(feet.map(|e| e.0).collect::<Vec<_>>(), [4.0, 9.0]);
         assert_eq!(s.repeat, Some((12.0, -1.0)));
         // the second time round: 13 + 4 = 17 maps to 4
-        assert_eq!(s.between(Some(16.0), 17.0).len(), 1);
+        assert_eq!(s.between(Some(16.0), 17.0).len(), 2);
         assert_eq!(s.between(Some(10.0), 16.0).len(), 0);
         // across the loop's end: 11 .. 18 holds 4 (as 17)
-        assert_eq!(s.between(Some(11.0), 18.0).len(), 1);
+        assert_eq!(s.between(Some(11.0), 18.0).len(), 2);
     }
 
     #[test]
@@ -805,9 +933,10 @@ mod tests {
         b.public("x", main);
         let a = Archive::parse(&b.build()).unwrap();
         let s = parse(&a, main);
-        assert_eq!((s.events.len(), s.repeat), (1, None));
+        // (its effect and its sound)
+        assert_eq!((s.events.len(), s.repeat), (2, None));
         // (the age starts over with the animation)
-        assert_eq!(s.between(Some(30.0), 6.0).len(), 1);
+        assert_eq!(s.between(Some(30.0), 6.0).len(), 2);
         assert_eq!(s.between(Some(6.0), 30.0).len(), 0);
     }
 
@@ -948,5 +1077,77 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(round.paced(2.0).repeat, Some((8.0, 0.0)));
+    }
+
+    #[test]
+    fn sounds_and_voices() {
+        let mut b = Builder::default();
+        let at = script(
+            &mut b,
+            &[
+                // on the voice's track; it stops; a shout
+                cmd(17, 2 << 18),
+                60_019,
+                127 << 8 | 64,
+                cmd(17, 11 << 18),
+                0,
+                0,
+                cmd(18, 0),
+                // one of the first two at half volume, on no track
+                cmd(38, 60 << 18 | 64 << 10 | 2),
+                1,
+                2,
+                3,
+                4,
+                5,
+                6,
+                // a landing with its own sound, and one without
+                cmd(55, 1031),
+                371,
+                127 << 8 | 64,
+                cmd(55, 1 << 16 | 1031),
+                371,
+                127 << 8 | 64,
+                0,
+            ],
+        );
+        b.public("x", at);
+        let a = Archive::parse(&b.build()).unwrap();
+        let s = parse(&a, at);
+        let plain = |id, track| {
+            Event::Sound(ScriptSound {
+                id,
+                volume: 127,
+                pan: 64,
+                track,
+            })
+        };
+        let all: Vec<Event> = s.events.iter().map(|e| e.1).collect();
+        let half = ScriptSound {
+            id: 1,
+            volume: 60,
+            pan: 64,
+            track: 0,
+        };
+        let any = Event::AnySound {
+            ids: [1, 2, 3, 4, 5, 6],
+            of: 2,
+            how: half,
+        };
+        let effect = Event::SoundGfx { id: 1031 };
+        assert_eq!(
+            all,
+            [
+                plain(60_019, 0x1E),
+                Event::SoundOff { track: 0x1E },
+                Event::SmashVoice,
+                any,
+                effect,
+                plain(LANDING, 0),
+                plain(371, 0),
+                effect,
+                plain(LANDING, 0),
+            ]
+        );
     }
 }

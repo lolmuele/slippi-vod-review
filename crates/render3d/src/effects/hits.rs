@@ -330,6 +330,7 @@ mod tests {
             base_knockback: 0,
             element,
             severity: 1,
+            sound: 0,
             ignore_scale: false,
             clanks: true,
         }

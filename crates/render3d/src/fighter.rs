@@ -513,6 +513,8 @@ pub struct FighterAssets {
     /// Where the fighter can be hit ([`crate::effects::hits::Hurtbox`]; empty when the file
     /// has none).
     pub hurtboxes: Vec<crate::effects::hits::Hurtbox>,
+    /// What it says.
+    pub voices: crate::sound::cues::Voices,
     /// The frames each action-table entry's animation takes to take over
     /// ([`crate::puppet::entry_bytes`]).
     pub blends: Vec<u8>,
@@ -693,6 +695,7 @@ impl FighterAssets {
             });
         }
         let scripts = crate::script::action_scripts(&data.archive, data.root());
+        let voices = crate::sound::cues::Voices::parse(&data.archive, data.root()).unwrap_or_default();
         let trail = crate::trail::TrailDesc::read(&data.archive, data.root(), code);
         let camera_box = data.camera_box().unwrap_or_default();
         let shadow_reach = data.shadow_reach().unwrap_or(DEFAULT_SHADOW_REACH);
@@ -785,6 +788,7 @@ impl FighterAssets {
             attributes,
             special_attributes,
             hurtboxes,
+            voices,
             blends,
             shield_pose,
             chain_poses,

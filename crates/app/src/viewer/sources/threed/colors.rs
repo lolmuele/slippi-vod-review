@@ -4,7 +4,7 @@
 //! and strength), by powershields and by the invincibility the replay records.
 
 use super::super::twod::frames::{GameFrames, Hurtbox, PlayerState};
-use super::effects::{landing, shield_hit, state_at};
+use super::effects::{into_the_floor, landing, let_go, shield_hit, state_at, unmoved};
 use super::fighters::{Fighter, shown};
 use super::items::Places;
 use super::wear;
@@ -33,6 +33,9 @@ const DAMAGE: std::ops::RangeInclusive<u16> = 75..=91;
 /// `DamageIce`.
 const FROZEN: u16 = 325;
 
+/// Coming back on the platform.
+const REBIRTH: u16 = 12;
+
 /// One fighter's colour animations on a frame.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Colors {
@@ -56,15 +59,29 @@ pub fn run(
     frame: Frame,
     effects_from: Frame,
 ) -> Vec<Colors> {
+    run_long(table, fighters, items, game, frame, effects_from, LOOKBACK)
+}
+
+/// [`run`], looking `back` this many frames.
+pub fn run_long(
+    table: Option<&Table>,
+    fighters: &[Fighter],
+    items: &ItemLibrary,
+    game: &GameFrames,
+    frame: Frame,
+    effects_from: Frame,
+    back: i32,
+) -> Vec<Colors> {
     let Some(table) = table else {
         return vec![Colors::default(); fighters.len()];
     };
     let places = &Places::new(items, fighters, game);
     (0..fighters.len())
-        .map(|k| one(table, fighters, places, game, k, frame, effects_from))
+        .map(|k| one(table, fighters, places, game, k, frame, effects_from, back))
         .collect()
 }
 
+#[allow(clippy::too_many_arguments)]
 fn one(
     table: &Table,
     fighters: &[Fighter],
@@ -73,6 +90,7 @@ fn one(
     k: usize,
     frame: Frame,
     effects_from: Frame,
+    back: i32,
 ) -> Colors {
     let f = &fighters[k];
     let Some(track) = game.players.get(f.track) else {
@@ -83,7 +101,7 @@ fn one(
         let s = track.at(usize::try_from(n - game.first).ok()?)?;
         shown(&models, k, s.character).then_some(*s)
     };
-    let mut from = (frame - LOOKBACK).max(game.first);
+    let mut from = (frame - back).max(game.first);
     // the glow of a full charge, while a Kirby has the ability it is of
     let full = |n: Frame| -> Option<u8> {
         let i = usize::try_from(n - game.first).ok()?;
@@ -109,7 +127,12 @@ fn one(
     let mut events = script_events(&f.assets.code, at, |st| f.assets.script(st), from, frame)
         .into_iter()
         .peekable();
-    let hits = damage_frames(|n| state(n).map(|s| s.percent), from, frame);
+    let mut hits = damage_frames(|n| state(n).map(|s| s.percent), from, frame);
+    hits.retain(|&n| {
+        !state(n - 1)
+            .zip(state(n))
+            .is_some_and(|(b, s)| unmoved(&b, &s) || into_the_floor(&b, &s))
+    });
     let mut anim = colanim::Fighter::default();
     let mut body = 0u8;
     let mut out = Colors::default();
@@ -129,6 +152,10 @@ fn one(
             continue;
         };
         let before = state(n - 1);
+        // (a new life starts afresh)
+        if now.state == REBIRTH && before.is_some_and(|b| b.state != REBIRTH) {
+            anim = colanim::Fighter::default();
+        }
         anim.full = full(n);
         if n == from {
             anim.state_changed(table);
@@ -298,7 +325,7 @@ fn one(
             let (elem, knockback) = match landing(fighters, places, game, k, n) {
                 Some((_, l)) => (l.element, l.knockback),
                 None => (
-                    element::NORMAL,
+                    let_go(fighters, game, k, n).unwrap_or(element::NORMAL),
                     super::effects::knockback(f, &now, usize::try_from(n - game.first).ok()),
                 ),
             };

@@ -41,6 +41,18 @@ pub fn form_file(kind: u16) -> Option<&'static str> {
     })
 }
 
+/// The field a group of the stage's floors comes up with (`None`: with the normal one, or part of
+/// what stays; those have only ordinary floors).
+pub fn field_of(group: u32) -> Option<u16> {
+    Some(match group {
+        1 | 2 => 3,
+        3 => 4,
+        5 => 6,
+        7 => 9,
+        _ => return None,
+    })
+}
+
 /// A recorded transformation event: `(frame, event, type)`.
 pub type Event = (i32, u16, u16);
 

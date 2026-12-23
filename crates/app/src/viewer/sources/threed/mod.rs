@@ -22,12 +22,15 @@ mod items;
 mod puppets;
 mod screen;
 mod shade;
+pub mod sounds;
 mod wear;
 
 use super::twod::frames::GameFrames;
+use super::video::Sound;
 use crossbeam_channel::{Receiver, TryRecvError};
 use eframe::egui::{self, Align2, Color32, FontId, Painter, Rect, Sense, Ui};
 use eframe::egui_glow;
+use sounds::follow::Shows;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use svr_core::Frame;
@@ -66,6 +69,8 @@ pub struct Scene {
     screen: Option<screen::Program>,
     /// The game's HUD (`None`: the disc has none we can show).
     hud: Option<hud::Program>,
+    /// What the match sounds like (`None`: the disc has no sounds we can play).
+    sounds: Option<sounds::Sounds>,
 }
 
 impl Scene {
@@ -140,7 +145,35 @@ pub fn load(iso: &Path, stage: u16, cast: &Cast) -> Result<Scene, String> {
         winds: Default::default(),
         screen: None,
         hud: None,
+        sounds: None,
     })
+}
+
+/// Read all of `game` (runs on the loader thread).
+fn load_all(iso: &Path, game: &GameFrames) -> Result<Scene, String> {
+    let kinds = items::kinds(game);
+    let frames = wear::Frames::of(game);
+    let stars = copying::stars(game);
+    let air = hang::Air::of(game);
+    let mut s = load(iso, game.stage, &fighters::cast(game))?;
+    s.items = items::load(iso, &kinds);
+    wear::fit(&mut s.fighters, &s.items, &frames);
+    copying::fit(&mut s.fighters, &frames.players, &stars);
+    s.winds = hang::Winds::new(&s.fighters, &frames.players, air, &s.stage.file);
+    let codes: Vec<&str> = s.fighters.iter().map(|f| f.assets.code.as_str()).collect();
+    s.effects = effects::load(iso, &codes, &kinds, &s.items);
+    s.effects.add_particles(&s.stage.file);
+    let blows = s.effects.blows(&s.fighters, &s.items, game);
+    for (f, struck) in s.fighters.iter_mut().zip(blows) {
+        f.cues.struck = struck;
+    }
+    if game.stage == 3 {
+        s.plan_screen(iso, game);
+    }
+    s.plan_hud(iso, game);
+    let sounds = sounds::load(iso, &s.camera(), &s.stage.file, &s.effects, game);
+    s.sounds = sounds;
+    Ok(s)
 }
 
 /// Pokémon Stadium with its transformation fields (see `svr_render3d::stadium`).
@@ -213,6 +246,7 @@ pub struct ThreeDSource {
     yaw: f32,
     pitch: f32,
     zoom: f32,
+    playing: sounds::follow::Playing,
 }
 
 impl Drop for ThreeDSource {
@@ -255,36 +289,13 @@ impl ThreeDSource {
     /// Start reading `iso` for `game`'s stage and characters on a background thread; `wake` is
     /// called when it's done.
     pub fn open(iso: PathBuf, game: &GameFrames, wake: impl Fn() + Send + 'static) -> Self {
-        let cast = fighters::cast(game);
-        let stage = game.stage;
-        let kinds = items::kinds(game);
-        let frames = wear::Frames::of(game);
-        let stars = copying::stars(game);
-        let air = hang::Air::of(game);
         let game = game.clone();
         let (tx, rx) = crossbeam_channel::bounded(1);
         let path = iso.clone();
         let spawned = std::thread::Builder::new()
             .name("threed-load".into())
             .spawn(move || {
-                let scene = load(&path, stage, &cast).map(|mut s| {
-                    s.items = items::load(&path, &kinds);
-                    wear::fit(&mut s.fighters, &s.items, &frames);
-                    copying::fit(&mut s.fighters, &frames.players, &stars);
-                    s.winds = hang::Winds::new(&s.fighters, &frames.players, air, &s.stage.file);
-                    let codes: Vec<&str> = s.fighters.iter().map(|f| f.assets.code.as_str()).collect();
-                    s.effects = effects::load(&path, &codes, &kinds, &s.items);
-                    s.effects.add_particles(&s.stage.file);
-                    let blows = s.effects.blows(&s.fighters, &s.items, &game);
-                    for (f, struck) in s.fighters.iter_mut().zip(blows) {
-                        f.cues.struck = struck;
-                    }
-                    if stage == 3 {
-                        s.plan_screen(&path, &game);
-                    }
-                    s.plan_hud(&path, &game);
-                    s
-                });
+                let scene = load_all(&path, &game);
                 let _ = tx.send(scene);
                 wake();
             });
@@ -313,6 +324,22 @@ impl ThreeDSource {
             yaw: 0.0,
             pitch: 0.0,
             zoom: 1.0,
+            playing: Default::default(),
+        }
+    }
+
+    /// Whether there is something to hear.
+    pub fn has_sound(&self) -> bool {
+        matches!(&self.load, Load::Ready(s) if s.sounds.is_some())
+    }
+
+    /// Play the match's sounds along with the player, which shows `now` (`None`: this view isn't
+    /// seen). To be called with every picture.
+    pub fn play_sounds(&mut self, now: Option<Shows>, sound: Sound) {
+        if let Load::Ready(scene) = &self.load
+            && let Some(sounds) = &scene.sounds
+        {
+            self.playing.follow(sounds, now, sound);
         }
     }
 

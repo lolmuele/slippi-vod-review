@@ -1,5 +1,5 @@
 //! The transport bar under the viewport: skip, step, play/pause, speed, the frame/time display,
-//! the HQ video's sound, and the side-panel and fullscreen toggles.
+//! the sound, and the side-panel and fullscreen toggles.
 //!
 //! Widgets only report [`TransportAction`]s; [`apply`] turns them into playback commands, so
 //! buttons, the viewport and keybindings ([`for_command`]) all go through the same code.
@@ -41,9 +41,9 @@ pub enum TransportAction {
     ToggleDrawMode,
     /// Enter or leave presentation mode (3.5).
     TogglePresentation,
-    /// Mute or unmute the HQ video (I.1).
+    /// Mute or unmute the HQ video (I.1) and the 3D view (6.8).
     ToggleMute,
-    /// The HQ video's volume in percent; also unmutes.
+    /// Their volume in percent; also unmutes.
     SetVolume(u8),
 }
 
@@ -126,7 +126,7 @@ pub struct BarState {
     pub fullscreen: bool,
     pub draw_mode: bool,
     pub presenting: bool,
-    /// The HQ video's sound, while the video is shown (the 2D and 3D views have none).
+    /// The sound, while the HQ video or the 3D view with its sounds is shown (the 2D view has none).
     pub sound: Option<Sound>,
 }
 
@@ -286,9 +286,9 @@ fn left_group(
 /// A speaker button that mutes and unmutes, and a volume slider.
 fn sound_controls(ui: &mut Ui, tab: Id, sound: Sound, keys: &Keymap, actions: &mut Vec<TransportAction>) {
     let (icon, text) = if sound.muted {
-        (Icon::Muted, "Unmute the HQ video")
+        (Icon::Muted, "Unmute")
     } else {
-        (Icon::Speaker, "Mute the HQ video")
+        (Icon::Speaker, "Mute")
     };
     if icon_button(ui, button_id(tab, TransportAction::ToggleMute), icon, None)
         .on_hover_text(tip(keys, text, CommandId::ToggleMute))
@@ -310,7 +310,7 @@ fn sound_controls(ui: &mut Ui, tab: Id, sound: Sound, keys: &Keymap, actions: &m
         actions.push(TransportAction::SetVolume(volume));
     }
     r.on_hover_text(format!(
-        "HQ video volume: {}",
+        "Volume: {}",
         if sound.muted {
             "muted".to_string()
         } else {

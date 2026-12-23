@@ -128,6 +128,7 @@ mod tests {
             base_knockback: base,
             element: 0,
             severity: 0,
+            sound: 0,
             ignore_scale: false,
             clanks: true,
         }
