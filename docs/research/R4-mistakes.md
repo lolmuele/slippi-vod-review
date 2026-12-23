@@ -264,6 +264,26 @@ players quitting (`unclear/intentional`), which is exactly the intent problem of
 7. Optional but valuable: a week later, relabel ~20 rows without looking. Your agreement with yourself is the
    ceiling for 9.2.
 
+### Labelling in the app instead (the owner's choice, 2026-12-23)
+
+Quicker than the sheet, on games you know, and nothing leaves your computer:
+
+1. Open 4–6 whole 1v1 games in tabs, ideally of different matchups. About 100 punishes in all is enough.
+2. In the side panel's "Mistakes" section, choose **"Every punish"** instead of "Mistakes": the ones the app calls
+   outplayed or unclear are where it may have missed something.
+3. Go through **every** entry of a game with Next. **Confirm** it, or pick what it was under "It was something else…".
+   "Dismiss" says it isn't worth mentioning, not that it's wrong, so it isn't counted. If you can't say, choose unclear.
+   To be swayed less, decide what you think before reading the app's reason.
+4. Save the session, then run (with the disc the app uses):
+
+```sh
+SVR_MELEE_ISO=<melee.iso> cargo run --release -p svr-analysis --example agreement -- "<your session>.svrsession"
+```
+
+It prints how often class and subcategory agree, by what the app said and by how sure it was, what it mistook for what,
+and how much of each class you looked at. The app's answer was on screen, so expect the numbers to flatter it. The sheet
+stays the stricter test.
+
 ### Getting to ~100 rows
 
 The fixtures give 33, Jigglypuff-heavy, with almost no tech chases, shield pressure or trades. Add 4–6

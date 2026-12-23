@@ -91,7 +91,7 @@ It is written so that independent agents can each pick up one step, finish it, a
 | 7.5 | Take-over: an opponent that reacts once hit: random DI, tech, recovery (owner's wish) | 7.2 | done |
 | 8.1 | Packaging: Linux AppImage + Windows installer | 0.1 | done (X11 + Mesa tested in CI; Wayland and NVIDIA untested) |
 | 8.2 | Release workflow + first-run setup wizard | 8.1, 6.1 | done (publishing runs on the first `v*` tag; dry run tested) |
-| R4  | Research: mistake taxonomy, signals and labelled ground truth (execution vs decision) ([report](docs/research/R4-mistakes.md)) | 5.1 | in progress (report and labelling sheet done; waiting for the owner's labels) |
+| R4  | Research: mistake taxonomy, signals and labelled ground truth (execution vs decision) ([report](docs/research/R4-mistakes.md)) | 5.1 | in progress (report and labelling sheet done; waiting for the owner's reviews in the app: report §7) |
 | 9.1 | Execution checks (L-cancel, tech, wavedash, ledgedash timing …) | 5.1 | done |
 | 9.2 | Why was this punished? (execution / decision / outplayed) | R4, 9.1, 9.3, 9.4 (soft) | done (how often it agrees with the coach is unmeasured until R4's labels exist) |
 | 9.3 | Frame data (startup, IASA, landing lag; safety on shield) | R4 (its data source part) | done |
@@ -100,7 +100,7 @@ It is written so that independent agents can each pick up one step, finish it, a
 | 9.6 | Punish quality and DI | 5.1, 9.3 (soft) | done |
 | 9.7 | Analysis tracks in the viewer + coach confirm/override | 9.2, 5.2, 5.3 | done |
 | 9.8 | Student report across replays | 9.2, 9.4, 9.6 | done |
-| 9.9 | Measure the verdicts against the coach's reviews | 9.7 | in progress |
+| 9.9 | Measure the verdicts against the coach's reviews | 9.7 | done (the numbers wait for the owner's reviews, R4) |
 | 10.1 | Shareable sessions (was F.1) | 4.2, 9.7 | todo |
 | 10.2 | Student profiles (was F.5) | 9.8, 4.1 | todo |
 | I.1 | Fix the issues the owner recorded in `issues.txt` (the last step) | every step above | done (until the owner adds new issues) |
@@ -1364,10 +1364,10 @@ Ground rules for every step here:
 - **Touches:** `crates/analysis/src/attribution/` (comparison only, no new rules), an example or test tool in `crates/app`,
   `docs/research/R4-mistakes.md`
 - **Do** (the owner, 2026-12-23: labels are given in the app, by reviewing real games, not in the sheet):
-  - [ ] Read session files the owner names, run the analysis on their replays, and compare every reviewed punish with what the
+  - [x] Read session files the owner names, run the analysis on their replays, and compare every reviewed punish with what the
         app found: agreement per class and subcategory, which class was mistaken for which, and how sure the app was.
-  - [ ] Say what the numbers can't: how many were reviewed, and that the coach saw the app's answer first.
-  - [ ] R4 §7 explains how to label this way. Nothing from the owner's games (names, replays) goes into the repo, only totals.
+  - [x] Say what the numbers can't: how many were reviewed, and that the coach saw the app's answer first.
+  - [x] R4 §7 explains how to label this way. Nothing from the owner's games (names, replays) goes into the repo, only totals.
 - **Done when:** one command prints the agreement for a saved session. The numbers themselves wait for the owner's reviews (R4).
 
 ---
@@ -3046,3 +3046,9 @@ _(Append here: gotchas, deviations from the plan, things the next agent must kno
   - The proportional font has no arrows (they draw as boxes); `the_fonts_have_every_character_of_it` catches that.
   - `svr-dolphin`'s stand-in Dolphin is stopped with SIGINT, which a job started with `&` in a script ignores: run the tests in the
     foreground, or `render_queue_with_a_stand_in_dolphin` fails after 30 s.
+- **9.9 (agreement with the coach, 2026-12-23):**
+  - `svr_analysis::attribution::agreement::Agreement::add(verdicts, reviews)` per game, then print it. The command is
+    `examples/agreement.rs`; R4 §7 has the instructions for the owner.
+  - Verdicts are worked out again with today's rules, so after changing a rule the same session shows whether it got better.
+    Reviews whose punish is no longer found are counted apart. It uses the default event thresholds, not the user's.
+  - Dismissed reviews and those the coach left unclear are neither right nor wrong; the app's own `unclear` is "undecided".
