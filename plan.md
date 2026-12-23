@@ -83,7 +83,7 @@ It is written so that independent agents can each pick up one step, finish it, a
 | 6.5 | HQ 3D render backend (melee-3d-viewer in a headless browser → video) | R2, 6.2 | todo |
 | 6.6 | Live 3D view (Rust port of melee-3d-viewer's renderer) | R2, 2.3 | done (first version; open work in 6.7) |
 | 6.7 | 3D view polish and missing pieces (follow-ups to 6.6) | 6.6 | done (parts 1–2 merged: replay reading, shield draw order, status tints, stage backgrounds; part 3: particles, hit sparks, dust, sword trails, Fox/Falco shine and Firebird, game-like follow camera; part 4: the game's camera ported from the decompilation; part 5: Pokémon Stadium's screen, stage and hit quakes, script effects and launch smoke from the decompilation; part 6: element hit effects and the special moves' own effects from the decompilation, Firefox's body turn; part 7: the game's colour animations, shields, shield hits and breaks, the KO blast's colours, Illusion/Phantasm afterimages and more fighters' move effects, all from the decompilation; part 8: every remaining effect, items, held items, props, poses, hair and capes, stages' own logic, lighting, Kirby's copies and the game's HUD, cross-checked with the decompilation; what is left is listed in the step) |
-| 6.8 | 3D view: the game's sound (owner's wish) | 6.7 | in progress |
+| 6.8 | 3D view: the game's sound (owner's wish) | 6.7 | done (Linux; not yet heard on Windows; no music) |
 | 7.1 | Take-over (Gecko codes in our own playback Dolphin folder; what R3 called stage B) | R3, 6.1 | done |
 | 7.2 | Take-over UX in the viewer | 7.1, 2.3 | done |
 | 7.3 | Take-over stage B: patched playback Dolphin (optional) | 7.2 | not needed (7.1 does it without a fork) |
@@ -180,6 +180,8 @@ but they aren't tested), live spectating of games in progress.
 | 2026-12-22 | **Going back = a Dolphin save state** made by the app at the start of the lead-in (a hotkey bound to a named pipe), loaded with F1; Dolphin's other hotkeys are off in this folder | A retry takes 0.4 s instead of a restart. Playback Dolphin seeks with the arrow keys and pauses with Space, which collides with playing on the keyboard |
 | 2026-12-22 | **Dolphin's window is put over the view from outside, through the X11 window manager** (`x11rb`, pure Rust): no borders, transient for our window, moved after ours; its main window is withdrawn. Elsewhere only Dolphin's own position settings are used | Dolphin has settings for the window's place but none for its borders. Embedding (reparenting) would break its keyboard focus, and Windows would need `unsafe` |
 | 2026-12-22 | **An opponent that reacts is part of the *restore* code** (`crates/takeover/src/react.rs`): we write its inputs while it is hit, and switch the game's own CPU player on for recovery and "fights back". Its dice are thrown with everything the controllers did | Real inputs go through the game's own DI and tech rules, and the game can already recover with every character. A save state brings back the game's dice, so every try would go the same way with those |
+| 2026-12-23 | **The 3D view's sounds are worked out from the replay** and mixed by our own port of the game's sound engine (`crates/render3d/src/sound/`): sound programs, voices, pan, reverb and delay at the game's 32 kHz and 5 ms ticks | A replay holds no sounds. The same rules as the game's (state scripts, hits, surfaces, items) give 97% of the game's own sounds, nearly all on the exact frame, at any place and speed, without Dolphin. Nothing of the game is shipped: samples, scripts and tables are read from the user's disc |
+| 2026-12-23 | **`cpal` plays them** (Apache-2.0; ALSA on Linux, WASAPI on Windows), on a thread of its own that opens the device when something plays and closes it after 8 s of silence | Pure Rust for us and small. libmpv can't take sounds that are made as we go. Building on Linux now needs ALSA's headers; the library itself is part of every desktop, so the AppImage doesn't carry it |
 | 2026-12-07 | **Take-over is staged**: research first, then the simplest working approach (savestate / TM CE), then optionally a patched playback Dolphin | Smooth take-over probably needs C++/ASM changes to Slippi; it shouldn't block the rest of the app |
 | 2026-12-07 | Session files reference replays by **path + content hash**, never by path alone | Lets missing replays be relinked, and keeps portable sessions possible later |
 | 2026-12-07 | Internal time unit is the **Slippi frame index** (integer, starts at −123) everywhere: markers, events, drawings, video sync | One unit, no float drift; matches peppi and slippi-js |
@@ -1073,12 +1075,12 @@ Goal: at frame N of a replay, hand control of port X to a real controller with t
 - **Touches:** `crates/render3d/` (new `sound/`), `crates/app/src/viewer/sources/threed/`, the viewer tab's sound controls, the audio
   output (new `crates/app/src/audio.rs`), `Cargo.toml`/CI/packaging for its library.
 - **Do** (the owner, 2026-12-20: "is it hard to add sounds to the 3d player? that'd be nice too", 2026-12-22: "sure, add sound"):
-  - [ ] Read the sounds and their scripts from the user's disc and mix them as the game does.
-  - [ ] What a match sounds like, worked out from the replay: the moves' own sounds, hits, shields, voices, jumps, landings, KOs,
+  - [x] Read the sounds and their scripts from the user's disc and mix them as the game does.
+  - [x] What a match sounds like, worked out from the replay: the moves' own sounds, hits, shields, voices, jumps, landings, KOs,
         items, the announcer.
-  - [ ] It follows the player: silent when paused, no burst of old sounds after a jump; the volume and mute already there for the
+  - [x] It follows the player: silent when paused, no burst of old sounds after a jump; the volume and mute already there for the
         HQ video work for it.
-  - [ ] Works without a sound device, on Linux and Windows.
+  - [x] Works without a sound device, on Linux and Windows.
 - **Same rules as 6.7:** the decompilation may be used for the logic, no game data in the repo, never TM-CE's source.
 - **Music is left out** for now (it would be off by default).
 - **Done when:** a replay in the 3D view sounds like the same replay in Dolphin.
@@ -2926,3 +2928,20 @@ _(Append here: gotchas, deviations from the plan, things the next agent must kno
   - Nana goes on by herself once Popo reacts.
   - Tried in Dolphin with a bot that reads the game's memory and attacks: Puff on FD (all DI and tech choices, throws, recovery,
     respawn, F1), Ice Climbers on Battlefield. Not tried: other characters' recoveries, doubles, a person at a controller.
+- **2026-12-23 · 6.8 the 3D view's sound** (`crates/render3d/src/sound/`, `threed/sounds.rs` and `threed/sounds/`, `crates/app/src/audio.rs`):
+  - In `render3d`: `library.rs` and `bank.rs` read the disc, `program.rs` and `mixer.rs` play the sound programs, `reverb.rs` the
+    effects, `cues.rs`, `crowd.rs` and `floors.rs` the tables that pick a sound. In the app: `sounds.rs` lists all sounds of a match once
+    (`own.rs` = characters' own, `around.rs` = stages, items, crowd, announcer), `follow.rs` hands them to `audio.rs` as the player goes.
+  - A sound's id is group × 10000 + index. 540000 is "none", 540001 stops the one on its track.
+  - **Checked against Dolphin** with a log of every sound the game starts, 19 matches: 30239 the same, 1073 missing, 608 too many. Many of
+    those are only another pick of a random voice. Our mix of the game's own list has the level (+5%) and the tone (within 1 dB from band to
+    band) of Dolphin's audio dump.
+  - **Checked in the app** on a hidden display with a sound server of its own: play, pause, step, jump, slower, mute, no sound server.
+    Not heard on Windows (it builds there in CI).
+  - Known gaps: music; the burning crackle when nothing visible set it off; a landing and a hit on one frame; clanks and phantom hits; PK
+    Thunder's loop; which voice of several is picked; when the crowd starts chanting. The mixer has no 64-voice limit and leaves out the
+    tiny delay between the ears.
+  - `cargo run --release -p svr-render3d --example mix -- <iso> <list> <out.wav>` mixes a list of `frame id volume pan track` lines.
+  - Volume and mute are the HQ video's (Shift+M). At other speeds sounds keep their pitch and only start sooner or later.
+  - Testing sound without making any: a private PipeWire (`XDG_RUNTIME_DIR` of its own, a null sink) with WirePlumber and its hardware
+    monitors taken out, on a D-Bus of its own. Without WirePlumber streams get no ports.
