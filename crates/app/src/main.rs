@@ -38,6 +38,8 @@ use eframe::egui;
 use library::Library;
 use library::browser::{Browser, BrowserAction};
 use library::details::{DetailsAction, DetailsPanel};
+use library::report::worker::Extras;
+use library::report::{ReportAction, ReportView};
 use library::settings::{ReplayDirsWindow, format_count};
 use services::{ServiceConfig, Services};
 use session::manager::Sessions;
@@ -186,6 +188,7 @@ struct SvrApp {
     library: Library,
     browser: Browser,
     details: DetailsPanel,
+    report: ReportView,
     /// Short-lived message in the status bar.
     status: Option<String>,
     /// The open replays (viewer tabs) and which tab is shown.
@@ -906,6 +909,12 @@ impl eframe::App for SvrApp {
             }
         } else {
             egui::CentralPanel::default().show(ui, |ui| {
+                if self.report.is_open() {
+                    if let Some(ReportAction::Open { path, frame }) = self.report.show(ui) {
+                        self.tabs.open(ui.ctx(), path, Some(frame));
+                    }
+                    return;
+                }
                 for action in self.browser.show(ui, &self.library, self.settings.as_ref()) {
                     match action {
                         BrowserAction::Open(path) => self.tabs.open(ui.ctx(), path, None),
@@ -915,6 +924,15 @@ impl eframe::App for SvrApp {
                             }
                         }
                         BrowserAction::EditFolders => self.replay_dirs.open = true,
+                        BrowserAction::Report(job) => {
+                            let prefs = self.settings.as_ref().map(Prefs::from_settings);
+                            let extras = Extras {
+                                prefs: prefs.unwrap_or_default(),
+                                reviews: self.tabs.reviews(),
+                            };
+                            self.report.start(ui.ctx(), *job, extras);
+                        }
+                        BrowserAction::NoReport(why) => self.report.refuse(why),
                     }
                 }
             });
@@ -1068,6 +1086,7 @@ fn main() -> std::process::ExitCode {
                 library: Library::default(),
                 browser: Browser::default(),
                 details: DetailsPanel::default(),
+                report: ReportView::default(),
                 status: None,
                 tabs,
                 sessions,

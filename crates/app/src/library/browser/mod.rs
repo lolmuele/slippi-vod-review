@@ -6,6 +6,7 @@
 pub mod model;
 
 use crate::library::Library;
+use crate::library::report::{self, worker::Job};
 use crate::library::settings::format_count;
 use eframe::egui::{self, Align, Color32, Key, Modifiers, RichText, Sense, TextEdit, Ui};
 use egui_extras::{Column as TableColumn, TableBuilder};
@@ -28,6 +29,10 @@ pub enum BrowserAction {
     SaveSettings(Box<Settings>),
     /// Show the replay folders window.
     EditFolders,
+    /// Make the filtered player's report over the listed games (9.8).
+    Report(Box<Job>),
+    /// It can't be made, and why.
+    NoReport(String),
 }
 
 #[derive(Clone, PartialEq)]
@@ -264,6 +269,7 @@ impl Browser {
                 });
             }
             ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
+                self.report_button(ui, library, actions);
                 let total = library.rows().len();
                 let text = if self.view.len() == total {
                     format!("{} replays", format_count(total as u64))
@@ -277,6 +283,23 @@ impl Browser {
                 ui.label(text);
             });
         });
+    }
+
+    /// "Report…": how the filtered player does over the listed games (9.8).
+    fn report_button(&self, ui: &mut Ui, library: &Library, actions: &mut Vec<BrowserAction>) {
+        let named = !self.filter.player.trim().is_empty();
+        let r = ui
+            .add_enabled(named, egui::Button::new("Report…"))
+            .on_hover_text("How this player does over the listed games: mistakes, technique, neutral, punishes, DI and habits, each with its moments. The filters above choose the games.")
+            .on_disabled_hover_text("Type the student's name or connect code under \"Player\" first; the other filters choose the games.");
+        ui.ctx()
+            .data_mut(|d| d.insert_temp(egui::Id::unique("browser-report"), r.rect));
+        if r.clicked() {
+            match report::job(library.rows(), &self.view, &self.filter.player) {
+                Ok(job) => actions.push(BrowserAction::Report(Box::new(job))),
+                Err(why) => actions.push(BrowserAction::NoReport(why)),
+            }
+        }
     }
 
     fn keyboard(&mut self, ui: &mut Ui, library: &Library, actions: &mut Vec<BrowserAction>) {

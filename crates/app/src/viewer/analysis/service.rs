@@ -109,20 +109,26 @@ fn analyse(r: &Request) -> Outcome {
 /// Analyse a replay that has been read (on a background thread).
 pub fn analyse_replay(replay: &svr_replay::Replay, prefs: &Prefs) -> Result<GameAnalysis, String> {
     catch_unwind(AssertUnwindSafe(|| {
-        let data = prefs
-            .iso
-            .as_deref()
-            .map(|iso| frame_data(iso, &model::characters(replay)));
-        let (data, problem) = match data {
-            Some(Ok(d)) => (Some(d), None),
-            Some(Err(e)) => (None, Some(e)),
-            None => (None, None),
-        };
+        let (data, problem) = frame_data_for(prefs, replay);
         let mut found = model::compute(replay, &prefs.thresholds, data.as_deref());
         found.no_frame_data = problem;
         found
     }))
     .map_err(|_| "the analysis failed on this replay".to_string())
+}
+
+/// The disc's frame data of a replay's characters, or why there is none (neither without a disc).
+pub fn frame_data_for(
+    prefs: &Prefs,
+    replay: &svr_replay::Replay,
+) -> (Option<Arc<FrameData>>, Option<String>) {
+    match &prefs.iso {
+        Some(iso) => match frame_data(iso, &model::characters(replay)) {
+            Ok(d) => (Some(d), None),
+            Err(e) => (None, Some(e)),
+        },
+        None => (None, None),
+    }
 }
 
 /// The frame data read so far, and the disc it is from.
