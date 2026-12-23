@@ -26,7 +26,7 @@
 //! ```
 
 mod control;
-mod opening;
+pub(crate) mod opening;
 mod situation;
 #[cfg(test)]
 mod tests;
