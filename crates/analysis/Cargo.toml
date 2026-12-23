@@ -12,6 +12,7 @@ serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
 svr-core.workspace = true
+svr-render3d.workspace = true
 svr-replay.workspace = true
 
 [lints]

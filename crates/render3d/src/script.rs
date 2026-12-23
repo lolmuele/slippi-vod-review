@@ -82,6 +82,8 @@ pub enum Event {
     ThrowHit { idx: u8, element: u8 },
     /// Every hitbox taken away (code 16).
     HitboxesOff,
+    /// From here on any other action can cut this one short (code 23, "allow interrupt").
+    Interrupt,
     /// One of the flags a fighter's own code watches for (the game's `throw_flags` bits, set by
     /// codes 20 to 24 and cleared every frame): the bit number.
     Flag { bit: u8 },
@@ -180,6 +182,11 @@ pub struct Hitbox {
     pub ignore_scale: bool,
     /// It can meet another attack's hitbox, and stop it or be stopped.
     pub clanks: bool,
+    /// What a shield loses on top of the damage.
+    pub shield_damage: i8,
+    /// Whether it hits someone on the ground, and someone in the air.
+    pub hits_ground: bool,
+    pub hits_air: bool,
 }
 
 /// A script run out as a timeline.
@@ -567,6 +574,9 @@ impl Run<'_, '_> {
                     severity: ((w4 >> 6) & 7) as u8,
                     sound: ((w4 >> 2) & 15) as u8,
                     clanks: w4 & (1 << 17) != 0,
+                    shield_damage: (w4 >> 9) as u8 as i8,
+                    hits_ground: w4 & 2 != 0,
+                    hits_air: w4 & 1 != 0,
                 })
             }
             12 | 13 => Self::hitbox_change(code, w)?,
@@ -627,6 +637,9 @@ impl Run<'_, '_> {
                     severity: ((w4 >> 7) & 7) as u8,
                     sound: ((w4 >> 2) & 31) as u8,
                     clanks: w3 & (1 << 1) != 0,
+                    shield_damage: (w4 >> 10) as u8 as i8,
+                    hits_ground: w4 & 2 != 0,
+                    hits_air: w4 & 1 != 0,
                 })
             }
             12 | 13 => Self::hitbox_change(code, w)?,
@@ -648,6 +661,7 @@ impl Run<'_, '_> {
             },
             21 => Event::Flag { bit: 1 },
             22 => Event::Flag { bit: 2 },
+            23 => Event::Interrupt,
             24 => Event::Flag { bit: 0 },
             // the bit fields as the game's `set_dobj_flags`, `set_tex_anim`, `part_anim` and
             // `smash_charge_0`, `_1`

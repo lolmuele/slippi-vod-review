@@ -94,7 +94,7 @@ It is written so that independent agents can each pick up one step, finish it, a
 | R4  | Research: mistake taxonomy, signals and labelled ground truth (execution vs decision) ([report](docs/research/R4-mistakes.md)) | 5.1 | in progress (report and labelling sheet done; waiting for the owner's labels) |
 | 9.1 | Execution checks (L-cancel, tech, wavedash, ledgedash timing …) | 5.1 | done |
 | 9.2 | Why was this punished? (execution / decision / outplayed) | R4, 9.1, 9.3, 9.4 (soft) | todo |
-| 9.3 | Frame data (startup, IASA, landing lag; safety on shield) | R4 | todo |
+| 9.3 | Frame data (startup, IASA, landing lag; safety on shield) | R4 (its data source part) | done |
 | 9.4 | Habits and predictability (+ "punished habit" events) | 5.1 | done |
 | 9.5 | Neutral and stage control | 5.1 | done |
 | 9.6 | Punish quality and DI | 5.1, 9.3 (soft) | done |
@@ -182,6 +182,8 @@ but they aren't tested), live spectating of games in progress.
 | 2026-12-22 | **An opponent that reacts is part of the *restore* code** (`crates/takeover/src/react.rs`): we write its inputs while it is hit, and switch the game's own CPU player on for recovery and "fights back". Its dice are thrown with everything the controllers did | Real inputs go through the game's own DI and tech rules, and the game can already recover with every character. A save state brings back the game's dice, so every try would go the same way with those |
 | 2026-12-23 | **The 3D view's sounds are worked out from the replay** and mixed by our own port of the game's sound engine (`crates/render3d/src/sound/`): sound programs, voices, pan, reverb and delay at the game's 32 kHz and 5 ms ticks | A replay holds no sounds. The same rules as the game's (state scripts, hits, surfaces, items) give 97% of the game's own sounds, nearly all on the exact frame, at any place and speed, without Dolphin. Nothing of the game is shipped: samples, scripts and tables are read from the user's disc |
 | 2026-12-23 | **`cpal` plays them** (Apache-2.0; ALSA on Linux, WASAPI on Windows), on a thread of its own that opens the device when something plays and closes it after 8 s of silence | Pure Rust for us and small. libmpv can't take sounds that are made as we go. Building on Linux now needs ALSA's headers; the library itself is part of every desktop, so the AppImage doesn't carry it |
+| 2026-12-23 | **Frame data counts in the replay's own `state_age`**, and `Move::nth` turns it into the frame players speak of | Analysis can look up a replay's frame directly. The two differ for follow-up jabs, grabs and pummels, whose count begins at 0 |
+| 2026-12-23 | **`svr-analysis` depends on `svr-render3d`** for reading the disc, instead of a shared crate for the readers | It only needs `glam` and has no GL; moving the readers would touch every file of the 3D view for nothing |
 | 2026-12-07 | **Take-over is staged**: research first, then the simplest working approach (savestate / TM CE), then optionally a patched playback Dolphin | Smooth take-over probably needs C++/ASM changes to Slippi; it shouldn't block the rest of the app |
 | 2026-12-07 | Session files reference replays by **path + content hash**, never by path alone | Lets missing replays be relinked, and keeps portable sessions possible later |
 | 2026-12-07 | Internal time unit is the **Slippi frame index** (integer, starts at −123) everywhere: markers, events, drawings, video sync | One unit, no float drift; matches peppi and slippi-js |
@@ -1277,9 +1279,9 @@ Ground rules for every step here:
 - **Touches:** `crates/analysis/src/framedata/`; reads the ISO with `svr-render3d`'s readers (`iso`, `hsd`, `motion`,
   `actions`, `anim`, `script`: R4 §5), extended to keep hitbox, IASA and auto-cancel commands
 - **Do:**
-  - [ ] Per character and move: startup, active frames, total length / IASA, landing lag (normal and L-cancelled),
+  - [x] Per character and move: startup, active frames, total length / IASA, landing lag (normal and L-cancelled),
         auto-cancel windows, from R4's source.
-  - [ ] Derived checks: frame advantage on shield for a hit (shieldstun from the damage vs the attacker's remaining
+  - [x] Derived checks: frame advantage on shield for a hit (shieldstun from the damage vs the attacker's remaining
         lag), "could the defender have punished this?" given their fastest out-of-shield option.
 - **Done when:** spot checks against a published frame data table agree for ≥ 20 moves across 5 characters.
 
@@ -2945,3 +2947,16 @@ _(Append here: gotchas, deviations from the plan, things the next agent must kno
   - Volume and mute are the HQ video's (Shift+M). At other speeds sounds keep their pitch and only start sooner or later.
   - Testing sound without making any: a private PipeWire (`XDG_RUNTIME_DIR` of its own, a null sink) with WirePlumber and its hardware
     monitors taken out, on a D-Bus of its own. Without WirePlumber streams get no ports.
+- **2026-12-23 · 9.3 frame data** (`crates/analysis/src/framedata/`):
+  - `FrameData::load(&mut GameFiles)` reads all 27 characters in about a second (release build): not on the UI thread. **Nothing in the app
+    calls it yet**; 9.2 should take an `Option<&FrameData>` and the app load it once when a disc is set.
+  - `data.get(internal id)?.state(action state)?` is a `Move`: `hit_at(age)`, `active()`, `startup()`, `free()` (IASA or the end),
+    `lands_with_lag(age)`, `invulnerable`, `charge`. `framedata::shield` has `advantage`, `best`, `from_shield`, `punish`.
+  - Print a character's: `cargo run --release -p svr-analysis --example framedata -- <iso> <internal id>`.
+  - **Checked against the owner's replays** (60 to 150 games): 952 of 952 hits on a frame with a hitbox; moves nobody cut short end on
+    `total`; 24274 of 24588 jumpsquats, 4910 of 4921 landing lags and 11727 of 11728 "lands with lag or not"; 480 of 497 blocked hits free
+    the defender on the computed frame. **And against libmelee's table:** 415 of 466 normals and grabs are the same; in the others its
+    recording stopped early or counts from another frame, but for tether grabs, whose reach the game ends sooner than the script.
+  - Landing lag counts by the frame the move *would* have been at next, not its last one in the air.
+  - Not in it: reach and pushback, light shields, stale moves, projectiles, throws' damage, and how long the parts of a multi-part special take
+    together (each state is a move of its own; `from_shield` only knows up and down specials whose first part hits).
