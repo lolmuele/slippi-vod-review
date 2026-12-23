@@ -103,6 +103,9 @@ It is written so that independent agents can each pick up one step, finish it, a
 | 9.9 | Measure the verdicts against the coach's reviews | 9.7 | done (the numbers wait for the owner's reviews, R4) |
 | 10.1 | Shareable sessions (was F.1) | 4.2, 9.7 | done (Windows by tests only) |
 | 10.2 | Student profiles (was F.5) | 9.8, 4.1 | done |
+| 11.1 | Easier start: top bar, first-run window, library, one disc for everything | 8.2, 10.2 | in progress |
+| 11.2 | Viewer for newcomers: side panel pages, visible view switch, first tips | 11.1 | todo |
+| 11.3 | User guide for brand-new users, on GitHub and in the app | 11.2 | todo |
 | I.1 | Fix the issues the owner recorded in `issues.txt` (the last step) | every step above | done (until the owner adds new issues) |
 | F.x | Future work (see §11) | — | later |
 
@@ -1396,6 +1399,42 @@ Ground rules for every step here:
   - [x] A list of students: a name, one or more connect codes, notes. Kept apart from the settings file.
   - [x] A student's page: their replays (the library filtered by their codes), the sessions they appear in, the notes, and their report (9.8).
 - **Done when:** from a student's page, one click each opens their replays, a past session and their report.
+
+---
+
+## 12c. Milestone 11 — For people who haven't seen the app before (owner's wish, 2026-12-23)
+
+What a walk through the app with an empty profile showed: the top bar is a row of buttons whose names only make sense
+to somebody who knows them ("Render HQ", "Renders", "Dolphin"); the 3D view is a checkbox in a side panel three screens long
+with the mistakes and events at its end; the disc is asked for under "Dolphin" and said to be for Dolphin only; nothing explains
+the words the app uses; there is no help.
+
+### 11.1 Easier start
+- **Touches:** `crates/app/src/main.rs`, `crates/app/src/app/`, `crates/app/src/library/`
+- **Do:**
+  - [ ] Top bar: "Session", "Settings" and "Help" menus, and beside them only what can be done with the replay shown.
+  - [ ] First-run window: what each thing is for, the disc and Dolphin apart and each chosen there, nothing optional in warning colours.
+  - [ ] Every part of the app uses the same disc, also one that only Slippi Launcher knows.
+  - [ ] Windows open in the middle, and Esc closes them.
+  - [ ] Library: every column fits a 1280 px window, headings and results explain themselves, a button opens the selected replay.
+- **Done when:** with an empty profile, somebody gets from the first window to a playing replay without needing a word explained.
+
+### 11.2 Viewer for newcomers
+- **Touches:** `crates/app/src/viewer/tab/`, `crates/app/src/viewer/{analysis,events,markers}/ui.rs`, `crates/core/src/settings.rs`, `crates/core/src/session.rs`
+- **Do:**
+  - [ ] The side panel in pages instead of one long scroll.
+  - [ ] 2D / 3D / HQ video as a switch that is always in view; new tabs open in the view used last (3D when there is a disc).
+  - [ ] A line of first tips until it's dismissed; notes that say what happened (a marker was added) and what's missing.
+  - [ ] Verdict classes, event types and results explained where they are shown.
+- **Done when:** mistakes, events, markers and the 3D view are each one click away, and a click that can't work says why.
+
+### 11.3 User guide
+- **Touches:** `docs/guide/`, `README.md`, `crates/app/src/app/help/`
+- **Do:**
+  - [ ] A guide for somebody who has never seen the app: first steps, then a page per task, every setting, the words used, and what to do when something doesn't work.
+  - [ ] The same pages in the app (F1, the Help menu, and a "?" where a page is about what is shown), without a network.
+  - [ ] Tests keep it true: keys named in it are the default keys, links lead somewhere, every command and event type is in it.
+- **Done when:** a reader who knows Melee but not the app can follow it from the download to a saved session.
 
 ---
 
