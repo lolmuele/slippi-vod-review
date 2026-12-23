@@ -101,7 +101,7 @@ It is written so that independent agents can each pick up one step, finish it, a
 | 9.7 | Analysis tracks in the viewer + coach confirm/override | 9.2, 5.2, 5.3 | done |
 | 9.8 | Student report across replays | 9.2, 9.4, 9.6 | done |
 | 9.9 | Measure the verdicts against the coach's reviews | 9.7 | done (the numbers wait for the owner's reviews, R4) |
-| 10.1 | Shareable sessions (was F.1) | 4.2, 9.7 | todo |
+| 10.1 | Shareable sessions (was F.1) | 4.2, 9.7 | in progress |
 | 10.2 | Student profiles (was F.5) | 9.8, 4.1 | todo |
 | I.1 | Fix the issues the owner recorded in `issues.txt` (the last step) | every step above | done (until the owner adds new issues) |
 | F.x | Future work (see §11) | — | later |
