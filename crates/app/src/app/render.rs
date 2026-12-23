@@ -1,4 +1,4 @@
-//! HQ renders (6.2): the "Render HQ" button's state and the Renders window (the queue with
+//! HQ renders (6.2): the "Make HQ video" button's state and the "HQ videos" window (the queue with
 //! progress, cancel and retry, "render all open tabs", and the cache's size with "Clear cache").
 //! The renders themselves run in the Dolphin service (`svr_dolphin::render`).
 
@@ -152,7 +152,7 @@ impl Renders {
         render_command(settings, replay, self.hidden)
     }
 
-    /// The top bar's button for the shown tab's replay: "Render HQ", its progress, or done.
+    /// The top bar's button for the shown tab's replay: "Make HQ video", its progress, or done.
     /// Returns a command when a render is asked for.
     pub fn button(
         &mut self,
@@ -170,15 +170,17 @@ impl Renders {
         let (text, hover) = match &state {
             Some(s) if in_progress(s) => (
                 match progress(s) {
-                    Some(p) => format!("Rendering {:.0} %", p * 100.0),
-                    None => "Rendering…".into(),
+                    Some(p) => format!("Making the HQ video: {:.0} %", p * 100.0),
+                    None => "Making the HQ video…".into(),
                 },
                 describe(s),
             ),
-            Some(RenderState::Done { .. }) => ("HQ video ready".into(), "Rendered; see Renders".into()),
+            Some(RenderState::Done { .. }) => ("HQ video ready".into(), "Shown with the \"HQ video\" switch below the view. Click for the list of videos.".into()),
             _ => (
-                "Render HQ".into(),
-                "Make a video of this game with Slippi's playback Dolphin (takes as long as the game)".into(),
+                "Make HQ video".into(),
+                "Record this game as the real game shows it, with Slippi's playback Dolphin. It is made once, in the background, \
+                 and takes up to as long as the game did."
+                    .into(),
             ),
         };
         let clicked = ui.button(text).on_hover_text(hover).clicked();
@@ -196,7 +198,7 @@ impl Renders {
         }
     }
 
-    /// The Renders window. `tabs` are the open tabs' replays (for "Render all open tabs").
+    /// The "HQ videos" window. `tabs` are the open tabs' replays (for "Make videos of all open tabs").
     pub fn show(
         &mut self,
         ctx: &egui::Context,
@@ -212,7 +214,7 @@ impl Renders {
             return commands;
         }
         let mut open = true;
-        egui::Window::new("Renders")
+        crate::app::windows::centred(ctx, egui::Window::new("HQ videos"))
             .open(&mut open)
             .collapsible(false)
             .default_width(560.0)
@@ -233,11 +235,11 @@ impl Renders {
             ui.ctx().data_mut(|d| d.insert_temp(key, r.rect))
         };
         ui.label(
-            "A render plays the game in Slippi's playback Dolphin and saves it as a video, so it takes as long \
-             as the game. One renders at a time.",
+            "An HQ video shows a replay exactly as the game does. Slippi's playback Dolphin plays the game through once while \
+             it is recorded, one replay at a time; keep working meanwhile.",
         );
         if svr_dolphin::render::display::available() {
-            ui.checkbox(&mut self.hidden, "Hide Dolphin while rendering")
+            ui.checkbox(&mut self.hidden, "Hide Dolphin meanwhile")
                 .on_hover_text("Dolphin draws on a virtual screen (Xvfb) instead of a window; much slower than real time");
         }
         ui.add_space(4.0);
@@ -247,7 +249,7 @@ impl Renders {
             .collect();
         let b = ui.add_enabled(
             !todo.is_empty(),
-            egui::Button::new(format!("Render all open tabs ({})", todo.len())),
+            egui::Button::new(format!("Make videos of all open tabs ({})", todo.len())),
         );
         store(ui, id.with("all"), &b);
         if b.clicked() {
@@ -258,7 +260,9 @@ impl Renders {
         }
         ui.separator();
         if self.jobs.is_empty() {
-            ui.weak("Nothing rendered yet. \"Render HQ\" in the top bar renders the shown tab's replay.");
+            ui.weak(
+                "None made since the app started. Open a replay and press \"Make HQ video\" in the top bar.",
+            );
         }
         let mut remove = None;
         egui::ScrollArea::vertical().max_height(320.0).show(ui, |ui| {
@@ -287,7 +291,7 @@ impl Renders {
                                 remove = Some(i);
                             }
                             if matches!(state, RenderState::Failed(_) | RenderState::Cancelled) {
-                                let b = ui.button("Retry");
+                                let b = ui.button("Try again");
                                 store(ui, id.with(("retry", i)), &b);
                                 if b.clicked() {
                                     commands.push(render_command(settings, replay, self.hidden));
@@ -322,7 +326,7 @@ impl Renders {
             match &self.usage {
                 Some(u) => {
                     ui.label(format!(
-                        "Cache: {} {}, {}",
+                        "Stored: {} {}, {}",
                         u.videos,
                         if u.videos == 1 { "video" } else { "videos" },
                         megabytes(u.bytes)
@@ -336,7 +340,7 @@ impl Renders {
                 }
             }
             if self.confirm_clear {
-                ui.label("Delete every rendered video?");
+                ui.label("Delete every HQ video? They can be made again.");
                 let yes = ui.button("Delete");
                 store(ui, id.with("clear-yes"), &yes);
                 if yes.clicked() {
@@ -352,7 +356,7 @@ impl Renders {
             } else {
                 let b = ui.add_enabled(
                     self.usage.as_ref().is_some_and(|u| u.bytes > 0),
-                    egui::Button::new("Clear cache…"),
+                    egui::Button::new("Delete all…"),
                 );
                 store(ui, id.with("clear"), &b);
                 if b.clicked() {
@@ -468,18 +472,20 @@ mod tests {
         );
     }
 
+    fn screen() -> egui::RawInput {
+        let size = egui::vec2(1280.0, 800.0);
+        egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, size)),
+            ..Default::default()
+        }
+    }
+
     fn click(ctx: &egui::Context, r: &mut Renders, key: egui::Id, tabs: &[PathBuf]) -> Vec<DolphinCommand> {
         let rect: egui::Rect = ctx.data(|d| d.get_temp(key)).expect("button drawn");
         let pos = rect.center();
         let mut commands = Vec::new();
         for pressed in [None, Some(true), Some(false)] {
-            let mut raw = egui::RawInput {
-                screen_rect: Some(egui::Rect::from_min_size(
-                    egui::Pos2::ZERO,
-                    egui::vec2(1280.0, 800.0),
-                )),
-                ..Default::default()
-            };
+            let mut raw = screen();
             raw.events.push(egui::Event::PointerMoved(pos));
             if let Some(pressed) = pressed {
                 raw.events.push(egui::Event::PointerButton {
@@ -505,9 +511,7 @@ mod tests {
         let tabs = [PathBuf::from("/r/a.slp"), PathBuf::from("/r/b.slp")];
         let frame = |r: &mut Renders| {
             let mut commands = Vec::new();
-            let mut out = ctx.run_ui(Default::default(), |ui| {
-                commands.extend(r.show(ui.ctx(), None, &tabs))
-            });
+            let mut out = ctx.run_ui(screen(), |ui| commands.extend(r.show(ui.ctx(), None, &tabs)));
             out.textures_delta.clear();
             commands
         };

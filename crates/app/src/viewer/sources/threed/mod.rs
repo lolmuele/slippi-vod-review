@@ -831,13 +831,9 @@ fn message(painter: &Painter, rect: Rect, text: &str, color: Color32) {
     );
 }
 
-/// The disc image for the 3D view: the one in the settings (the same as "Open in Dolphin"
-/// uses), else `SVR_MELEE_ISO`.
+/// The disc image for the 3D view: the one every part of the app uses.
 pub fn iso_path(setting: Option<&Path>) -> Option<PathBuf> {
-    setting
-        .filter(|p| !p.as_os_str().is_empty())
-        .map(Path::to_path_buf)
-        .or_else(svr_render3d::iso::env_iso)
+    crate::app::disc::path(setting)
 }
 
 #[cfg(test)]

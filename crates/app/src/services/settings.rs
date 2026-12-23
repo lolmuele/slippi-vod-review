@@ -6,7 +6,9 @@ use crossbeam_channel::{Receiver, Sender};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use svr_core::msg::{Event, IndexCommand, SettingsCommand, SettingsEvent};
-use svr_core::settings::{MigrateError, ReplayDir, Settings, migrate, parse_launcher_settings};
+use svr_core::settings::{
+    LauncherSettings, MigrateError, ReplayDir, Settings, migrate, parse_launcher_settings,
+};
 
 pub struct SettingsStore {
     path: PathBuf,
@@ -73,15 +75,16 @@ impl SettingsStore {
         }
     }
 
+    /// Slippi Launcher's settings, if it's installed.
+    fn launcher(&self) -> Option<LauncherSettings> {
+        let text = std::fs::read_to_string(self.launcher_path.as_deref()?).ok()?;
+        parse_launcher_settings(&text)
+    }
+
     /// No settings file yet: defaults, prefilled from Slippi Launcher, saved right away.
     fn first_run(&mut self) -> (Settings, Vec<String>) {
         let mut settings = Settings::default();
-        let launcher = self
-            .launcher_path
-            .as_deref()
-            .and_then(|p| std::fs::read_to_string(p).ok())
-            .and_then(|t| parse_launcher_settings(&t));
-        if let Some(l) = launcher {
+        if let Some(l) = self.launcher() {
             settings.prefill_from_launcher(&l);
         }
         let warnings = match self.save(&settings) {
@@ -161,6 +164,8 @@ pub fn run(
         }
         if let Some(settings) = &current {
             let warnings = std::mem::take(&mut pending_warnings);
+            // Read each time: the disc may have been set in the Launcher since.
+            crate::app::disc::remember_launchers(store.launcher().and_then(|l| l.iso_path));
             sink.send(Event::Settings(SettingsEvent::Loaded {
                 settings: settings.clone(),
                 warnings,

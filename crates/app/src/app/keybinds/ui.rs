@@ -348,7 +348,8 @@ fn group_list(ui: &mut Ui, keymap: &Keymap, group: Group) {
         });
 }
 
-fn keycap(ui: &mut Ui, key: &str, available: bool) {
+/// A key, drawn as a key.
+pub fn keycap(ui: &mut Ui, key: &str, available: bool) {
     let visuals = ui.visuals();
     let fill = visuals.widgets.inactive.weak_bg_fill;
     let text_color = if available {

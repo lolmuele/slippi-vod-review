@@ -954,6 +954,8 @@ impl Sessions {
         let unsaved = self.unsaved(tabs);
         let label = if unsaved {
             format!("Session: {} •", self.name())
+        } else if self.path.is_none() && tabs.uuids().is_empty() {
+            "Session".to_string()
         } else {
             format!("Session: {}", self.name())
         };
@@ -1030,7 +1032,9 @@ impl Sessions {
         });
         let mut hover = match &self.path {
             Some(p) => p.display().to_string(),
-            None => "The open tabs aren't saved in a session file yet".to_string(),
+            None => "A session is the open replays with everything you added to them: markers, drawings, notes, reviews. Not \
+                     saved in a file yet."
+                .to_string(),
         };
         if unsaved {
             hover += "\nUnsaved changes";
@@ -1110,7 +1114,7 @@ impl Sessions {
                     }
                 });
                 if self.recent.is_empty() {
-                    ui.weak("Sessions you save or open are listed here.");
+                    ui.weak("Save the open replays with your notes and drawings as a session (Ctrl+S): it is listed here.");
                 }
                 if let Some(path) = self.recent_rows(ui) {
                     self.open(&ctx, tabs, path);

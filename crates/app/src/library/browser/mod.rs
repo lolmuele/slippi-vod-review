@@ -15,7 +15,7 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 use svr_core::melee::{CHARACTERS, VERSUS_STAGES, stage_name};
 use svr_core::settings::Settings;
-use svr_core::types::DamageKind;
+use svr_core::types::{DamageKind, GameEndKind};
 
 /// How often the list follows the library while the indexer is still reading.
 const LIVE_REFRESH: Duration = Duration::from_millis(300);
@@ -136,12 +136,16 @@ impl Browser {
                     ui.spinner();
                     ui.label("Reading replays…");
                 } else if settings.is_some_and(|s| s.replay_dirs.is_empty()) {
-                    ui.label("No replay folders yet.");
-                    if ui.button("Add replay folders…").clicked() {
+                    ui.label(crate::library::settings::USUAL_PLACE);
+                    ui.add_space(8.0);
+                    if ui.button("Choose replay folders…").clicked() {
                         actions.push(BrowserAction::EditFolders);
                     }
                 } else {
-                    ui.label("No replays found in the replay folders.");
+                    ui.label("There are no replays (.slp files) in your replay folders.");
+                    if ui.button("Check the replay folders…").clicked() {
+                        actions.push(BrowserAction::EditFolders);
+                    }
                 }
             });
             return actions;
@@ -155,9 +159,10 @@ impl Browser {
         ui.horizontal_wrapped(|ui| {
             ui.add(
                 TextEdit::singleline(&mut self.filter.search)
-                    .hint_text("Search names, codes, characters, stages, results, files")
-                    .desired_width(260.0),
-            );
+                    .hint_text("Search")
+                    .desired_width(190.0),
+            )
+            .on_hover_text("Finds games by names, connect codes, characters, stages, results and file names: \"fox battlefield\"");
             ui.separator();
             ui.label("Player");
             ui.add(
@@ -172,7 +177,7 @@ impl Browser {
             });
             if ui
                 .add_enabled(can_pin, egui::Button::new("Pin"))
-                .on_hover_text("Pin this player for one-click filtering")
+                .on_hover_text("Keep this player as a button below, for one-click filtering")
                 .clicked()
                 && let Some(s) = settings
             {
@@ -212,24 +217,28 @@ impl Browser {
                         }
                     }
                 });
-            ui.separator();
+        });
+        ui.horizontal_wrapped(|ui| {
             let err = ui.visuals().error_fg_color;
             for (label, text, bad) in [
-                ("From", &mut self.filter.from, self.date_errors.from),
+                ("Played from", &mut self.filter.from, self.date_errors.from),
                 ("to", &mut self.filter.to, self.date_errors.to),
             ] {
                 ui.label(label);
-                let mut edit = TextEdit::singleline(text).hint_text("YYYY-MM-DD").desired_width(86.0);
+                let mut edit = TextEdit::singleline(text)
+                    .hint_text("YYYY-MM-DD")
+                    .desired_width(100.0);
                 if bad {
                     edit = edit.text_color(err);
                 }
-                ui.add(edit)
-                    .on_hover_text("A day (2025-12-01), a month (2025-12) or a year (2025); both ends included");
+                ui.add(edit).on_hover_text(
+                    "A day (2025-12-01), a month (2025-12) or a year (2025); both ends included",
+                );
             }
             ui.checkbox(&mut self.filter.hide_short, "Hide < 30 s")
                 .on_hover_text("Hide games shorter than 30 seconds (handwarmers, quick quits)");
             if ui
-                .add_enabled(!self.filter.is_empty(), egui::Button::new("Clear"))
+                .add_enabled(!self.filter.is_empty(), egui::Button::new("Clear filters"))
                 .clicked()
             {
                 self.filter = Filter::default();
@@ -289,9 +298,9 @@ impl Browser {
     fn report_button(&self, ui: &mut Ui, library: &Library, actions: &mut Vec<BrowserAction>) {
         let named = !self.filter.player.trim().is_empty();
         let r = ui
-            .add_enabled(named, egui::Button::new("Report…"))
+            .add_enabled(named, egui::Button::new("Player report…"))
             .on_hover_text("How this player does over the listed games: mistakes, technique, neutral, punishes, DI and habits, each with its moments. The filters above choose the games.")
-            .on_disabled_hover_text("Type the student's name or connect code under \"Player\" first; the other filters choose the games.");
+            .on_disabled_hover_text("Type a player's name or connect code under \"Player\" first. The report then says how they do over all the games listed.");
         ui.ctx()
             .data_mut(|d| d.insert_temp(egui::Id::unique("browser-report"), r.rect));
         if r.clicked() {
@@ -344,7 +353,12 @@ impl Browser {
     fn table(&mut self, ui: &mut Ui, library: &Library, actions: &mut Vec<BrowserAction>) {
         if self.view.is_empty() {
             ui.add_space(24.0);
-            ui.vertical_centered(|ui| ui.label("No replays match the filters."));
+            ui.vertical_centered(|ui| {
+                ui.label("No replays match the filters.");
+                if ui.button("Clear filters").clicked() {
+                    self.filter = Filter::default();
+                }
+            });
             return;
         }
         let rows = library.rows();
@@ -352,6 +366,8 @@ impl Browser {
         // A row is clicked as a whole: selectable text would take the clicks on it (a
         // double-click on a name selected the word instead of opening the replay).
         ui.style_mut().interaction.selectable_labels = false;
+        // What the other columns leave, so every one of them is in view at first.
+        let players_w = (ui.available_width() - 640.0).clamp(220.0, 460.0);
         let mut table = TableBuilder::new(ui)
             .id_salt("replay-browser")
             .striped(true)
@@ -360,10 +376,10 @@ impl Browser {
             .cell_layout(egui::Layout::left_to_right(Align::Center))
             .column(TableColumn::initial(124.0).at_least(80.0).clip(true))
             .column(TableColumn::initial(90.0).at_least(40.0).clip(true))
-            .column(TableColumn::initial(420.0).at_least(120.0).clip(true))
+            .column(TableColumn::initial(players_w).at_least(120.0).clip(true))
             .column(TableColumn::initial(150.0).at_least(60.0).clip(true))
-            .column(TableColumn::initial(54.0).at_least(40.0))
-            .column(TableColumn::initial(54.0).at_least(40.0))
+            .column(TableColumn::initial(58.0).at_least(40.0))
+            .column(TableColumn::initial(58.0).at_least(40.0))
             .column(TableColumn::remainder().at_least(60.0).clip(true));
         if let Some(t) = self.scroll_to.take() {
             table = table.scroll_to_row(t, None);
@@ -374,8 +390,9 @@ impl Browser {
             .header(row_height, |mut header| {
                 for column in Column::ALL {
                     header.col(|ui| {
-                        let r =
-                            ui.add(egui::Button::new(RichText::new(column.title()).strong()).frame(false));
+                        let r = ui
+                            .add(egui::Button::new(RichText::new(column.title()).strong()).frame(false))
+                            .on_hover_text(format!("{}\nClick to sort by it", column.explained()));
                         if self.sort.column == column {
                             sort_arrow(ui, self.sort.descending);
                         }
@@ -500,8 +517,15 @@ fn row_cells(table_row: &mut egui_extras::TableRow<'_, '_>, row: &Row, focus: Op
                 .on_hover_text(why);
         }
         let r = ui.label(rich);
-        if let Err(e) = &row.entry.replay {
-            r.on_hover_text(e);
+        match &row.entry.replay {
+            Err(e) => {
+                r.on_hover_text(e);
+            }
+            Ok(s) => {
+                if let Some(how) = end_explained(&s.end) {
+                    r.on_hover_text(how);
+                }
+            }
         }
     });
     table_row.col(|ui| {
@@ -526,6 +550,17 @@ fn row_cells(table_row: &mut egui_extras::TableRow<'_, '_>, row: &Row, focus: Op
         ui.label(&row.folder)
             .on_hover_text(row.entry.path.display().to_string());
     });
+}
+
+/// How a game ended, in words, when it wasn't the usual way.
+fn end_explained(end: &GameEndKind) -> Option<&'static str> {
+    Some(match end {
+        GameEndKind::Ko => return None,
+        GameEndKind::Time => "The 8 minutes ran out: more stocks, then less percent, wins.",
+        GameEndKind::Quit { .. } => "LRAS: a player quit with L + R + A + Start.",
+        GameEndKind::Unfinished => "The recording has no end: the winner is who was ahead when it stopped.",
+        GameEndKind::Other { .. } => "The game ended in a way the app doesn't know.",
+    })
 }
 
 fn players_cell(ui: &mut Ui, row: &Row, focus: Option<u8>) {
@@ -593,6 +628,7 @@ mod click_tests {
     }
 
     struct Harness {
+        width: f32,
         ctx: egui::Context,
         browser: Browser,
         library: Library,
@@ -605,7 +641,7 @@ mod click_tests {
             self.time += 1.0 / 60.0;
             let raw = RawInput {
                 time: Some(self.time),
-                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1280.0, 600.0))),
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(self.width, 600.0))),
                 events,
                 ..Default::default()
             };
@@ -653,6 +689,7 @@ mod click_tests {
     #[test]
     fn clicking_a_rows_text_selects_it_and_a_double_click_opens_it() {
         let mut h = Harness {
+            width: 1280.0,
             ctx: egui::Context::default(),
             browser: Browser::default(),
             library: library(),
@@ -676,5 +713,22 @@ mod click_tests {
         assert_eq!(h.browser.selected(), Some(first.as_path()));
         actions.extend(h.click(stage));
         assert_eq!(actions, vec![BrowserAction::Open(first)]);
+    }
+
+    #[test]
+    fn every_column_is_in_view_beside_the_details_in_a_1280_px_window() {
+        let mut h = Harness {
+            width: 1280.0 - 360.0,
+            ctx: egui::Context::default(),
+            browser: Browser::default(),
+            library: library(),
+            time: 0.0,
+        };
+        h.frame(Vec::new());
+        let (_, texts) = h.frame(Vec::new());
+        for c in Column::ALL {
+            let (_, rect) = texts.iter().find(|(t, _)| t == c.title()).expect("a heading");
+            assert!(rect.right() < h.width, "{} ends at {}", c.title(), rect.right());
+        }
     }
 }

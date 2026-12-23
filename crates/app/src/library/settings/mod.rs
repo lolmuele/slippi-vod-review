@@ -26,6 +26,11 @@ fn default_slippi_dirs() -> Vec<PathBuf> {
     dirs
 }
 
+/// Where Slippi saves replays unless told otherwise, for somebody who never looked.
+pub const USUAL_PLACE: &str = "No replay folder yet. Slippi saves every game you play; unless you changed it, the folder is \
+     called \"Slippi\" and is in your Documents folder (Windows) or your home folder (Linux). Slippi Launcher shows it \
+     under Settings > Replays (\"Root SLP Folder\").";
+
 /// A typed path as the user meant it: whitespace and surrounding quotes removed (pasting from a
 /// file manager often adds them), `~` expanded to the home folder.
 pub fn expand_typed_path(text: &str, home: Option<&Path>) -> PathBuf {
@@ -144,19 +149,6 @@ impl ReplayDirsWindow {
         self.statuses.insert((dir.path, dir.recursive), status);
     }
 
-    /// Total replays over all folders whose count is known (for the top bar).
-    pub fn total_replays(&self, settings: &Settings) -> Option<u64> {
-        let mut total = 0;
-        for d in &settings.replay_dirs {
-            match self.statuses.get(&(d.path.clone(), d.recursive)) {
-                Some(ReplayDirStatus::Ok { replays, .. }) => total += replays,
-                Some(_) => {}
-                None => return None,
-            }
-        }
-        Some(total)
-    }
-
     /// Draw the window. Returns the commands to send to the settings service.
     pub fn show(&mut self, ctx: &egui::Context, settings: &Settings) -> Vec<SettingsCommand> {
         let mut commands = Vec::new();
@@ -171,7 +163,7 @@ impl ReplayDirsWindow {
         self.poll_jobs(settings, &mut commands);
 
         let mut open = self.open;
-        egui::Window::new("Replay folders")
+        crate::app::windows::centred(ctx, egui::Window::new("Replay folders"))
             .open(&mut open)
             .collapsible(false)
             .default_width(620.0)
@@ -244,11 +236,11 @@ impl ReplayDirsWindow {
     }
 
     fn contents(&mut self, ui: &mut egui::Ui, settings: &Settings, commands: &mut Vec<SettingsCommand>) {
-        ui.label("Replays are listed from these folders. Slippi saves one subfolder per month, so subfolders are included by default.");
+        ui.label("The app lists the replays (.slp files) in these folders and keeps watching them for new games. It never changes or deletes a replay.");
         ui.add_space(6.0);
 
         if settings.replay_dirs.is_empty() {
-            ui.weak("No replay folders yet. Add the folder Slippi saves replays to.");
+            ui.label(USUAL_PLACE);
         } else {
             let mut changed: Option<Settings> = None;
             egui::Grid::new("replay-dirs")
@@ -260,8 +252,8 @@ impl ReplayDirsWindow {
                         ui.label(dir.path.display().to_string());
                         let mut recursive = dir.recursive;
                         if ui
-                            .checkbox(&mut recursive, "subfolders")
-                            .on_hover_text("Also list replays in folders inside this one")
+                            .checkbox(&mut recursive, "with subfolders")
+                            .on_hover_text("Also list the replays in folders inside this one. Slippi can save each month in a folder of its own.")
                             .changed()
                         {
                             let mut new = settings.clone();
@@ -293,12 +285,32 @@ impl ReplayDirsWindow {
             }
         }
 
+        let suggestions: Vec<_> = self
+            .suggestions
+            .iter()
+            .filter(|(p, _)| !settings.replay_dirs.iter().any(|d| d.covers(p)))
+            .cloned()
+            .collect();
+        if !suggestions.is_empty() {
+            ui.add_space(6.0);
+            ui.label("Found on this computer:");
+            for (path, status) in suggestions {
+                ui.horizontal(|ui| {
+                    ui.label(path.display().to_string());
+                    ui.weak(status_text(Some(&status)).1);
+                    if ui.button("Use this folder").clicked() {
+                        self.add(settings, path.clone(), commands);
+                    }
+                });
+            }
+        }
+
         ui.add_space(8.0);
         ui.horizontal(|ui| {
             let picking = self.picker.is_some();
             if ui
-                .add_enabled(!picking, egui::Button::new("Browse…"))
-                .on_hover_text("Choose a folder")
+                .add_enabled(!picking, egui::Button::new("Choose a folder…"))
+                .on_hover_text("Pick the folder with your replays")
                 .clicked()
             {
                 let start = settings
@@ -317,11 +329,15 @@ impl ReplayDirsWindow {
             if picking {
                 ui.spinner();
             }
-            ui.label("or path:");
+            ui.label("or type its path:");
             let edit = ui.add(
                 egui::TextEdit::singleline(&mut self.typed_path)
-                    .hint_text("/path/to/replays")
-                    .desired_width(300.0),
+                    .hint_text(if cfg!(windows) {
+                        r"C:\Users\you\Documents\Slippi"
+                    } else {
+                        "~/Slippi"
+                    })
+                    .desired_width(260.0),
             );
             let enter = edit.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
             if (ui.button("Add").clicked() || enter) && !self.typed_path.trim().is_empty() {
@@ -331,32 +347,13 @@ impl ReplayDirsWindow {
             }
         });
 
-        let suggestions: Vec<_> = self
-            .suggestions
-            .iter()
-            .filter(|(p, _)| !settings.replay_dirs.iter().any(|d| d.covers(p)))
-            .cloned()
-            .collect();
-        if !suggestions.is_empty() {
-            ui.add_space(6.0);
-            ui.label("Slippi's default folder:");
-            for (path, status) in suggestions {
-                ui.horizontal(|ui| {
-                    ui.label(path.display().to_string());
-                    ui.weak(status_text(Some(&status)).1);
-                    if ui.button("Add").clicked() {
-                        self.add(settings, path.clone(), commands);
-                    }
-                });
-            }
-        }
-
         ui.add_space(8.0);
         ui.horizontal(|ui| {
-            if ui
-                .button("Recount")
-                .on_hover_text("Count the replays in every folder again")
-                .clicked()
+            if !settings.replay_dirs.is_empty()
+                && ui
+                    .button("Count again")
+                    .on_hover_text("Count the replays in every folder again")
+                    .clicked()
             {
                 commands.push(SettingsCommand::CheckReplayDirs);
             }
@@ -416,43 +413,6 @@ mod tests {
             (Tone::Warn, "3 replays, 2 subfolders unreadable".into())
         );
         assert_eq!(status_text(Some(&ReplayDirStatus::Missing)).0, Tone::Error);
-    }
-
-    #[test]
-    fn total_waits_for_every_folder() {
-        let mut w = ReplayDirsWindow::default();
-        let s = Settings {
-            replay_dirs: vec![
-                ReplayDir {
-                    path: "/a".into(),
-                    recursive: true,
-                },
-                ReplayDir {
-                    path: "/b".into(),
-                    recursive: false,
-                },
-            ],
-            ..Default::default()
-        };
-        assert_eq!(w.total_replays(&s), None);
-        w.on_checked(
-            s.replay_dirs[0].clone(),
-            ReplayDirStatus::Ok {
-                replays: 10,
-                unreadable_subdirs: 0,
-            },
-        );
-        // A result for the other recursive setting doesn't count.
-        w.on_checked(
-            ReplayDir {
-                path: "/b".into(),
-                recursive: true,
-            },
-            ReplayDirStatus::Missing,
-        );
-        assert_eq!(w.total_replays(&s), None);
-        w.on_checked(s.replay_dirs[1].clone(), ReplayDirStatus::Missing);
-        assert_eq!(w.total_replays(&s), Some(10));
     }
 
     #[test]

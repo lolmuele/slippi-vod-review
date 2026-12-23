@@ -1,4 +1,4 @@
-//! "Dolphin" window (plan step 6.1): which playback Dolphin and Melee ISO the app uses, found
+//! The "Melee disc and Dolphin" window (plan step 6.1): which playback Dolphin and Melee ISO the app uses, found
 //! from Slippi Launcher or chosen by the user, and the result of "Open in Dolphin".
 //!
 //! Everything slow runs in the Dolphin service (`svr_dolphin::run`); the window sends it
@@ -9,6 +9,7 @@ use crate::library::settings::background;
 use crossbeam_channel::{Receiver, TryRecvError};
 use eframe::egui::{self, RichText};
 use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 use svr_core::Frame;
 use svr_core::consts::format_frame_time;
 use svr_core::msg::{DolphinCommand, DolphinEvent, DolphinFound, DolphinStatus, IsoStatus, OpenProblem};
@@ -36,6 +37,19 @@ pub enum Tone {
     Error,
 }
 
+/// The window's title (messages elsewhere say "Settings > Melee disc and Dolphin").
+const WINDOW: &str = "Melee disc and Dolphin";
+
+/// What the disc is for.
+pub const DISC_FOR: &str = "For the 3D view with the game's sounds, a more certain mistake analysis, and everything that \
+     runs Dolphin. The app only reads it.";
+/// What Dolphin is for.
+pub const DOLPHIN_FOR: &str = "For HQ videos, \"Open in Dolphin\" and taking over a player. It comes with Slippi Launcher and \
+     runs with a settings folder of its own, so your Dolphin settings stay as they are.";
+
+/// How long the outcome of "Open in Dolphin" stays in the top bar.
+const MESSAGE_FOR: Duration = Duration::from_secs(8);
+
 #[derive(Default)]
 pub struct DolphinWindow {
     pub open: bool,
@@ -45,7 +59,9 @@ pub struct DolphinWindow {
     /// Why the window opened by itself (e.g. no ISO when "Open in Dolphin" was clicked).
     note: Option<String>,
     /// The outcome of the last "Open in Dolphin", shown next to the button.
-    pub message: Option<(Tone, String)>,
+    message: Option<(Tone, String)>,
+    /// The message on screen, and since when.
+    shown: (Option<(Tone, String)>, Option<Instant>),
     /// A replay waiting for an ISO to be chosen, opened once there is one.
     retry: Option<(PathBuf, Frame)>,
     picker: Option<(Pick, Receiver<Option<PathBuf>>)>,
@@ -74,9 +90,9 @@ pub fn dolphin_text(found: &DolphinFound) -> (Tone, String) {
                 None => String::new(),
             };
             (
-                Tone::Error,
+                Tone::Warn,
                 format!(
-                    "Not found{place}. Install Slippi Launcher and open a replay with it once, or choose the program."
+                    "Not found{place}. Install Slippi Launcher and watch any replay with it once: that downloads it. Or choose the program."
                 ),
             )
         }
@@ -87,8 +103,8 @@ pub fn dolphin_text(found: &DolphinFound) -> (Tone, String) {
 pub fn iso_text(iso: &IsoStatus) -> (Tone, String) {
     match iso {
         IsoStatus::NotSet => (
-            Tone::Error,
-            "Not set, and Slippi Launcher's settings name none. Choose your Melee NTSC 1.02 ISO.".into(),
+            Tone::Warn,
+            "Not chosen yet, and Slippi Launcher doesn't know one either.".into(),
         ),
         IsoStatus::Unreadable { path, reason } => (Tone::Error, format!("{}: {reason}", path.display())),
         IsoStatus::Wrong { path, found } => (
@@ -156,7 +172,7 @@ impl DolphinWindow {
                         self.message = Some((Tone::Error, "No playback Dolphin".into()));
                     }
                     OpenProblem::NoIso(_) => {
-                        self.message = Some((Tone::Error, "No Melee ISO".into()));
+                        self.message = Some((Tone::Error, "No Melee disc".into()));
                     }
                     OpenProblem::Failed(e) => {
                         self.retry = None;
@@ -175,14 +191,10 @@ impl DolphinWindow {
     /// Open the window if what's missing (Dolphin, the ISO) can be chosen there.
     pub fn explain(&mut self, problem: &OpenProblem) {
         self.note = Some(match problem {
-            OpenProblem::NoDolphin(found) => format!(
-                "Can't open the replay in Dolphin: no playback Dolphin. {}",
-                dolphin_text(found).1
-            ),
-            OpenProblem::NoIso(iso) => format!(
-                "Choose your Melee ISO to open replays in Dolphin. {}",
-                iso_text(iso).1
-            ),
+            OpenProblem::NoDolphin(found) => {
+                format!("This needs Slippi's playback Dolphin. {}", dolphin_text(found).1)
+            }
+            OpenProblem::NoIso(iso) => format!("This needs your Melee disc. {}", iso_text(iso).1),
             OpenProblem::Failed(_) => return,
         });
         self.open = true;
@@ -217,7 +229,8 @@ impl DolphinWindow {
             self.checked_for = Some(wanted);
         }
         let mut open = self.open;
-        egui::Window::new("Dolphin")
+        crate::app::windows::centred(ctx, egui::Window::new(WINDOW))
+            .collapsible(false)
             .open(&mut open)
             .default_width(560.0)
             .show(ctx, |ui| self.contents(ui, settings, &mut actions));
@@ -233,13 +246,12 @@ impl DolphinWindow {
             ui.colored_label(ui.visuals().warn_fg_color, note);
             ui.separator();
         }
-        ui.label(
-            "Replays open in Slippi's playback Dolphin, with its own settings folder, so your Dolphin settings stay as they are.",
-        );
-        ui.add_space(6.0);
         let picking = self.picker.is_some();
+        self.disc(ui, settings, picking, actions);
+        ui.add_space(10.0);
 
-        ui.label(RichText::new("Playback Dolphin").strong());
+        ui.label(RichText::new("Slippi's playback Dolphin").strong());
+        ui.weak(DOLPHIN_FOR);
         match &self.status {
             Some(s) => tone_label(ui, dolphin_text(&s.dolphin)),
             None => {
@@ -249,7 +261,9 @@ impl DolphinWindow {
         ui.horizontal(|ui| {
             if ui
                 .add_enabled(!picking, egui::Button::new("Choose…"))
-                .on_hover_text("Choose the playback Dolphin program")
+                .on_hover_text(
+                    "Choose the program itself. Not needed when Slippi Launcher is installed the usual way.",
+                )
                 .clicked()
             {
                 self.pick(ui.ctx(), Pick::Dolphin);
@@ -260,9 +274,17 @@ impl DolphinWindow {
                 actions.push(DolphinAction::Save(Box::new(s)));
             }
         });
-        ui.add_space(6.0);
+    }
 
-        ui.label(RichText::new("Melee ISO").strong());
+    fn disc(
+        &mut self,
+        ui: &mut egui::Ui,
+        settings: &Settings,
+        picking: bool,
+        actions: &mut Vec<DolphinAction>,
+    ) {
+        ui.label(RichText::new("Melee disc (ISO)").strong());
+        ui.weak(DISC_FOR);
         match &self.status {
             Some(s) => {
                 tone_label(ui, iso_text(&s.iso));
@@ -280,7 +302,7 @@ impl DolphinWindow {
         ui.horizontal(|ui| {
             if ui
                 .add_enabled(!picking, egui::Button::new("Choose…"))
-                .on_hover_text("Choose your Super Smash Bros. Melee NTSC 1.02 disc image")
+                .on_hover_text("Choose your copy of Super Smash Bros. Melee: the North American version 1.02, as an .iso file")
                 .clicked()
             {
                 self.pick(ui.ctx(), Pick::Iso);
@@ -291,6 +313,33 @@ impl DolphinWindow {
                 actions.push(DolphinAction::Save(Box::new(s)));
             }
         });
+    }
+
+    /// Ask for the disc image with a file dialog (also from the first-run window).
+    pub fn choose_disc(&mut self, ctx: &egui::Context) {
+        if self.picker.is_none() {
+            self.pick(ctx, Pick::Iso);
+        }
+    }
+
+    /// Ask for the Dolphin program with a file dialog.
+    pub fn choose_dolphin(&mut self, ctx: &egui::Context) {
+        if self.picker.is_none() {
+            self.pick(ctx, Pick::Dolphin);
+        }
+    }
+
+    /// What came of the last "Open in Dolphin", for a while.
+    pub fn message(&mut self, ctx: &egui::Context) -> Option<(Tone, String)> {
+        if self.message != self.shown.0 {
+            self.shown = (self.message.clone(), Some(Instant::now()));
+        }
+        let left = MESSAGE_FOR.saturating_sub(self.shown.1?.elapsed());
+        if left.is_zero() {
+            return None;
+        }
+        ctx.request_repaint_after(left);
+        self.message.clone()
     }
 
     fn pick(&mut self, ctx: &egui::Context, what: Pick) {
@@ -374,7 +423,7 @@ mod tests {
         let (tone, t) = dolphin_text(&DolphinFound::NotFound {
             searched: vec!["/c/Slippi Launcher/playback".into()],
         });
-        assert_eq!(tone, Tone::Error);
+        assert_eq!(tone, Tone::Warn);
         assert!(t.contains("/c/Slippi Launcher/playback"), "{t}");
         let (tone, t) = iso_text(&IsoStatus::Wrong {
             path: "/m.iso".into(),
@@ -411,7 +460,12 @@ mod tests {
             Some(&settings),
         );
         assert!(w.open);
-        assert!(w.note.as_deref().unwrap().starts_with("Choose your Melee ISO"));
+        assert!(
+            w.note
+                .as_deref()
+                .unwrap()
+                .starts_with("This needs your Melee disc")
+        );
         assert_eq!(w.message.as_ref().unwrap().0, Tone::Error);
 
         // The window asks the service to check, with the current settings.

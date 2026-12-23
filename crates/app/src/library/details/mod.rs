@@ -50,6 +50,7 @@ struct Computed {
     details: Arc<Details>,
     /// Why each punish happened, habits and punish quality (9.7), or why there is none.
     analysis: Result<Arc<GameAnalysis>, String>,
+    #[cfg_attr(not(test), allow(dead_code))] // (a test holds it to a second)
     took: Duration,
 }
 
@@ -180,11 +181,20 @@ impl DetailsPanel {
         let mut action = None;
         let Some(row) = row else {
             ui.add_space(8.0);
-            ui.weak("Select a replay to see its stats and the stocks lost in it.");
+            ui.weak("Click a replay in the list to see its stats here: how each stock was lost, the mistakes, and the numbers.");
             return None;
         };
         egui::ScrollArea::vertical().show(ui, |ui| {
             header(ui, row);
+            if row.entry.replay.is_ok() {
+                let b = ui.button(RichText::new("Watch this replay").strong());
+                if b.on_hover_text("Or double-click it in the list").clicked() {
+                    action = Some(DetailsAction::Open {
+                        path: row.entry.path.clone(),
+                        frame: svr_core::consts::FIRST_FRAME,
+                    });
+                }
+            }
             ui.separator();
             if let Err(e) = &row.entry.replay {
                 ui.label(format!("Can't read this replay: {e}"));
@@ -202,9 +212,7 @@ impl DetailsPanel {
                 }
                 Some(Ok(c)) => {
                     let c = c.clone();
-                    action = body(ui, row, &c);
-                    ui.add_space(8.0);
-                    ui.weak(format!("Computed in {} ms", c.took.as_millis()));
+                    action = body(ui, row, &c).or(action.take());
                 }
             }
         });
@@ -264,7 +272,8 @@ fn body(ui: &mut Ui, row: &Row, c: &Computed) -> Option<DetailsAction> {
     }
     let mut action = None;
     if d.singles {
-        ui.label(RichText::new("Stocks lost").strong());
+        ui.label(RichText::new("Stocks lost").strong())
+            .on_hover_text("Click one to watch how it happened");
         if d.stock_losses.is_empty() {
             ui.weak("None.");
         }
