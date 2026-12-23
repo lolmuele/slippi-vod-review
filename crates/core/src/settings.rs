@@ -128,6 +128,8 @@ pub struct EventThresholds {
     pub tech_chase_frames: i32,
     /// Hits on a shield in a row (each within half a second of the last) that count as shield pressure.
     pub shield_pressure_min_hits: u32,
+    /// Frames before a hit in which a mistake can be what caused it (9.2).
+    pub attribution_frames: i32,
 }
 
 impl Default for EventThresholds {
@@ -138,6 +140,7 @@ impl Default for EventThresholds {
             event_lead_in_frames: 60,
             tech_chase_frames: 60,
             shield_pressure_min_hits: 3,
+            attribution_frames: 30,
         }
     }
 }
@@ -198,6 +201,11 @@ impl Settings {
                 field: "tech_chase_frames",
             });
         }
+        if !(5..=300).contains(&e.attribution_frames) {
+            issues.push(SettingsIssue::ThresholdOutOfRange {
+                field: "attribution_frames",
+            });
+        }
         if !(1..=100).contains(&e.shield_pressure_min_hits) {
             issues.push(SettingsIssue::ThresholdOutOfRange {
                 field: "shield_pressure_min_hits",
@@ -242,6 +250,7 @@ impl Settings {
                         self.events.long_punish_min_percent = def.long_punish_min_percent;
                     }
                     "tech_chase_frames" => self.events.tech_chase_frames = def.tech_chase_frames,
+                    "attribution_frames" => self.events.attribution_frames = def.attribution_frames,
                     "shield_pressure_min_hits" => {
                         self.events.shield_pressure_min_hits = def.shield_pressure_min_hits;
                     }

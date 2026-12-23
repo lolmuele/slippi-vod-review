@@ -39,6 +39,8 @@ mod tech;
 mod tests;
 mod wavedash;
 
+pub(crate) use edge_cancel::aerial as landing_aerial;
+
 use crate::stats::{Game, Post, Pre};
 use input::View;
 use serde::{Deserialize, Serialize};

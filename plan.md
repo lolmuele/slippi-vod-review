@@ -93,7 +93,7 @@ It is written so that independent agents can each pick up one step, finish it, a
 | 8.2 | Release workflow + first-run setup wizard | 8.1, 6.1 | done (publishing runs on the first `v*` tag; dry run tested) |
 | R4  | Research: mistake taxonomy, signals and labelled ground truth (execution vs decision) ([report](docs/research/R4-mistakes.md)) | 5.1 | in progress (report and labelling sheet done; waiting for the owner's labels) |
 | 9.1 | Execution checks (L-cancel, tech, wavedash, ledgedash timing …) | 5.1 | done |
-| 9.2 | Why was this punished? (execution / decision / outplayed) | R4, 9.1, 9.3, 9.4 (soft) | todo |
+| 9.2 | Why was this punished? (execution / decision / outplayed) | R4, 9.1, 9.3, 9.4 (soft) | done (how often it agrees with the coach is unmeasured until R4's labels exist) |
 | 9.3 | Frame data (startup, IASA, landing lag; safety on shield) | R4 (its data source part) | done |
 | 9.4 | Habits and predictability (+ "punished habit" events) | 5.1 | done |
 | 9.5 | Neutral and stage control | 5.1 | done |
@@ -184,6 +184,7 @@ but they aren't tested), live spectating of games in progress.
 | 2026-12-23 | **`cpal` plays them** (Apache-2.0; ALSA on Linux, WASAPI on Windows), on a thread of its own that opens the device when something plays and closes it after 8 s of silence | Pure Rust for us and small. libmpv can't take sounds that are made as we go. Building on Linux now needs ALSA's headers; the library itself is part of every desktop, so the AppImage doesn't carry it |
 | 2026-12-23 | **Frame data counts in the replay's own `state_age`**, and `Move::nth` turns it into the frame players speak of | Analysis can look up a replay's frame directly. The two differ for follow-up jabs, grabs and pummels, whose count begins at 0 |
 | 2026-12-23 | **`svr-analysis` depends on `svr-render3d`** for reading the disc, instead of a shared crate for the readers | It only needs `glam` and has no GL; moving the readers would touch every file of the 3D view for nothing |
+| 2026-12-23 | 9.2 **gives a verdict only when a rule's cause fits, else `unclear`** (about 40 % of all punishes), each with its confidence and the frames that show it | A wrong verdict costs the coach's trust; seven in ten of the unclear ones are hits in the middle of a punish, which R4 leaves to the coach anyway |
 | 2026-12-07 | **Take-over is staged**: research first, then the simplest working approach (savestate / TM CE), then optionally a patched playback Dolphin | Smooth take-over probably needs C++/ASM changes to Slippi; it shouldn't block the rest of the app |
 | 2026-12-07 | Session files reference replays by **path + content hash**, never by path alone | Lets missing replays be relinked, and keeps portable sessions possible later |
 | 2026-12-07 | Internal time unit is the **Slippi frame index** (integer, starts at −123) everywhere: markers, events, drawings, video sync | One unit, no float drift; matches peppi and slippi-js |
@@ -1258,21 +1259,22 @@ Ground rules for every step here:
 ### 9.2 Why was this punished? (opening attribution)
 - **Touches:** `crates/analysis/src/attribution/`, `crates/core/src/types.rs` (additive)
 - **Do:**
-  - [ ] For every conversion (and every stock lost), look back from its first hit over a window (default 30 frames,
+  - [x] For every conversion (and every stock lost), look back from its first hit over a window (default 30 frames,
         a setting) at the punished player: what were they doing, and did they do it cleanly?
-  - [ ] **Execution:** punished in the lag of a failed technique from 9.1 (missed L-cancel landing lag, tech lockout,
+  - [x] **Execution:** punished in the lag of a failed technique from 9.1 (missed L-cancel landing lag, tech lockout,
         failed wavedash, failed ledgedash, accidental roll), or a self-destruct caused by an input error.
-  - [ ] **Decision:** the action was executed cleanly but was the wrong one:
+  - [x] **Decision:** the action was executed cleanly but was the wrong one:
         a **whiffed** move punished in its end lag; a move **unsafe on shield** (hit shield, then punished before
         they could act, from 9.3's frame data); a **committal option read** (roll, spot dodge, get-up attack,
         ledge option, tech direction) that the opponent waited for; **ran into** an active hitbox
         (dashing/jumping into it); **held shield** until it was poked or broken; **burned the double jump** or
         recovered on a predictable route offstage.
-  - [ ] **Outplayed:** no mistake found on their side (e.g. hit during a safe action by a well-timed move, or a
+  - [x] **Outplayed:** no mistake found on their side (e.g. hit during a safe action by a well-timed move, or a
         mix-up they had covered at the time). **Trade:** both hit.
-  - [ ] Output: `Attribution { event, class, subcategory, mistake_frame, evidence_frames, confidence, text }`, linked to the 5.1 event.
+  - [x] Output: `Attribution { event, class, subcategory, mistake_frame, evidence_frames, confidence, text }`, linked to the 5.1 event.
         Class and subcategory are strings with a registry, like 5.1's types.
-  - [ ] Measured against R4's labelled set: agreement per class in a test that prints a confusion table.
+  - [ ] Measured against R4's labelled set: agreement per class in a test that prints a confusion table. _The test
+        is there (`agreement_with_the_labels`) and holds both classes to 80 % once 20 rows of one are labelled; the sheet is still empty._
 - **Done when:** agreement with the labels meets R4's target for the classes R4 called reliable, and the others come out as `unclear` rather than wrong.
 
 ### 9.3 Frame data
@@ -2960,3 +2962,16 @@ _(Append here: gotchas, deviations from the plan, things the next agent must kno
   - Landing lag counts by the frame the move *would* have been at next, not its last one in the air.
   - Not in it: reach and pushback, light shields, stale moves, projectiles, throws' damage, and how long the parts of a multi-part special take
     together (each state is a move of its own; `from_shield` only knows up and down specials whose first part hits).
+- **2026-12-23 · 9.2 why was this punished?** (`crates/analysis/src/attribution/`; `EventThresholds::attribution_frames` in core's settings,
+  30 frames, no UI yet):
+  - `analyze_replay(&replay, &thresholds, Option<&FrameData>)`, or `analyze(&Inputs, …)` with what the app has already worked out. One
+    `Attribution` per conversion and per stock lost without one, 1v1 only. `event` + `frame` + `port` name the 5.1 event it belongs to
+    (for a self-destruct `frame` is the death). `CLASSES` and `SUBCATEGORIES` are the registry; `automatic: false` ones only a coach can give.
+  - `cargo run -p svr-analysis --example attribution -- <replays>` prints them, `--count` how often each comes up. Over 300 of the owner's
+    games: 42 % unclear, 30 % a decision (whiffed moves alone 18 %), 14 % beaten in neutral, 8 % execution (missed L-cancels 6 %).
+  - **Not known: how often it is right.** The labelling sheet is still empty; the sentences were only read through and a handful of
+    fixture frames checked by hand.
+  - `missed-tech` almost never comes up: whoever is hit after a missed tech is still in the same conversion for 5.0, so there's no new
+    opening to explain. 5.1's `tech-chase` and 9.1's tech check show those.
+  - Without a disc: no `ran-into-hitbox`, no "how many frames earlier", and a move that was hit before it came out counts as whiffed
+    (medium confidence).

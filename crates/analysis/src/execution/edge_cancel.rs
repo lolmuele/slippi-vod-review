@@ -20,7 +20,7 @@ use crate::stats::state::{FALL, TEETER};
 /// Units from the ledge within which a landing can be edge-cancelled.
 pub const RANGE: f32 = 10.0;
 
-pub(super) fn aerial(state: u16) -> Option<(Aerial, &'static str)> {
+pub(crate) fn aerial(state: u16) -> Option<(Aerial, &'static str)> {
     Some(match state {
         0x46 => (Aerial::Nair, "nair"),
         0x47 => (Aerial::Fair, "fair"),
