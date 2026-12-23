@@ -30,7 +30,7 @@ How the packages are made: [packaging/README.md](packaging/README.md).
 
 Rust (the version in `rust-toolchain.toml`) and libmpv are needed:
 
-- **Linux:** install libmpv's development package (`libmpv-dev` on Debian/Ubuntu, `mpv` on Arch).
+- **Linux:** install the development packages of libmpv and ALSA (`libmpv-dev libasound2-dev` on Debian/Ubuntu, `mpv alsa-lib` on Arch).
 - **Windows (MSVC):** download a libmpv dev build (e.g. shinchiro's `mpv-dev-x86_64-*.7z`), create
   `mpv.lib` from `libmpv-2.dll` (see `.github/workflows/ci.yml`), add its folder to `LIB` and `PATH`.
 

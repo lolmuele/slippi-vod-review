@@ -406,7 +406,8 @@ mod tests {
             return;
         };
         let h = HitSounds::from_dol(&files.read_dol().unwrap()).unwrap();
-        assert!(h.all().all(|id| id < 600 || id == NONE), "{h:?}");
+        assert!(h.all().all(|id| is_sound(id) || id == NONE), "{h:?}");
+        assert!(h.all().any(|id| (84..=90).contains(&id)), "{h:?}");
         let a = Archive::parse(&files.read("PlCo.dat").unwrap()).unwrap();
         let l = Limits::parse(&a).unwrap();
         assert!(l.launched_far > l.launched && l.launched > 0.0, "{l:?}");

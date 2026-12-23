@@ -29,7 +29,7 @@ pub struct VideoGl {
     pub gpa: GetProcAddress,
 }
 
-/// The HQ video's sound (I.1), kept in the settings for every tab.
+/// The sound of the HQ video (I.1) and of the 3D view (6.8), kept in the settings for every tab.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Sound {
     /// Percent, 0–100.

@@ -43,7 +43,7 @@ jobs:
           apt-get update
           DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
             ca-certificates curl git build-essential pkg-config file \
-            libmpv-dev ffmpeg libxkbcommon-x11-0
+            libmpv-dev libasound2-dev ffmpeg libxkbcommon-x11-0
 
       - uses: actions/checkout@v4
 

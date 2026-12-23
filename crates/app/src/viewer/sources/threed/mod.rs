@@ -22,13 +22,15 @@ mod items;
 mod puppets;
 mod screen;
 mod shade;
-mod sounds;
+pub mod sounds;
 mod wear;
 
 use super::twod::frames::GameFrames;
+use super::video::Sound;
 use crossbeam_channel::{Receiver, TryRecvError};
 use eframe::egui::{self, Align2, Color32, FontId, Painter, Rect, Sense, Ui};
 use eframe::egui_glow;
+use sounds::follow::Shows;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use svr_core::Frame;
@@ -244,6 +246,7 @@ pub struct ThreeDSource {
     yaw: f32,
     pitch: f32,
     zoom: f32,
+    playing: sounds::follow::Playing,
 }
 
 impl Drop for ThreeDSource {
@@ -321,6 +324,22 @@ impl ThreeDSource {
             yaw: 0.0,
             pitch: 0.0,
             zoom: 1.0,
+            playing: Default::default(),
+        }
+    }
+
+    /// Whether there is something to hear.
+    pub fn has_sound(&self) -> bool {
+        matches!(&self.load, Load::Ready(s) if s.sounds.is_some())
+    }
+
+    /// Play the match's sounds along with the player, which shows `now` (`None`: this view isn't
+    /// seen). To be called with every picture.
+    pub fn play_sounds(&mut self, now: Option<Shows>, sound: Sound) {
+        if let Load::Ready(scene) = &self.load
+            && let Some(sounds) = &scene.sounds
+        {
+            self.playing.follow(sounds, now, sound);
         }
     }
 

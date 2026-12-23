@@ -10,12 +10,18 @@ use svr_render3d::sound::library::Library;
 use svr_render3d::sound::mixer::{Mixer, Start};
 
 fn main() {
+    if let Err(e) = run() {
+        eprintln!("{e}");
+    }
+}
+
+fn run() -> Result<(), Box<dyn std::error::Error>> {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let [iso, list, out] = &args[..] else {
         eprintln!("usage: mix <iso> <list> <out.wav>");
-        return;
+        return Ok(());
     };
-    let text = std::fs::read_to_string(list).expect("the list");
+    let text = std::fs::read_to_string(list)?;
     let mut starts: Vec<(i64, Start)> = Vec::new();
     for line in text.lines() {
         let v: Vec<i64> = line.split_whitespace().map_while(|w| w.parse().ok()).collect();
@@ -30,8 +36,8 @@ fn main() {
             starts.push((frame, start));
         }
     }
-    let mut files = GameFiles::open_iso(Path::new(iso)).expect("the disc");
-    let library = Library::load(&mut files, starts.iter().map(|s| s.1.id)).expect("the sounds");
+    let mut files = GameFiles::open_iso(Path::new(iso))?;
+    let library = Library::load(&mut files, starts.iter().map(|s| s.1.id))?;
     let mut mixer = Mixer::new(Arc::new(library));
     let first = starts.first().map_or(0, |s| s.0);
     let last = starts.last().map_or(0, |s| s.0) + 180;
@@ -58,5 +64,6 @@ fn main() {
     wav.extend(b"data");
     wav.extend((pcm.len() as u32).to_le_bytes());
     wav.extend(pcm);
-    std::fs::write(out, wav).expect("the WAV file");
+    std::fs::write(out, wav)?;
+    Ok(())
 }

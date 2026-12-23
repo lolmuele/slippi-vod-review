@@ -244,9 +244,8 @@ pub fn crowd(files: &mut GameFiles, fighters: &[Fighter], game: &GameFrames, out
             if flying[k] > 0.0 {
                 let lands = b.airborne && !s.airborne;
                 let holds = s.state == LEDGE && b.state != LEDGE;
-                if s.state <= 10 {
-                    flying[k] = 0.0;
-                } else if (lands || holds) && crowd.back(k, s.x, flying[k])
+                if s.state <= 10
+                    || (lands || holds) && crowd.back(k, s.x, flying[k])
                     || !DAMAGE.contains(&s.state) && !crowd.in_danger(s.x)
                 {
                     flying[k] = 0.0;

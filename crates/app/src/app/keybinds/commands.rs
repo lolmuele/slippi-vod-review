@@ -174,7 +174,7 @@ pub const COMMANDS: &[CommandDef] = &[
     def(C::Slower, "viewer.slower", "Slower", G::Playback, S::Viewer, key(Key::OpenBracket)),
     def(C::Faster, "viewer.faster", "Faster", G::Playback, S::Viewer, key(Key::CloseBracket)),
     def(C::NormalSpeed, "viewer.normalSpeed", "Normal speed (1×)", G::Playback, S::Viewer, key(Key::Backslash)),
-    def(C::ToggleMute, "viewer.toggleMute", "Mute / unmute the HQ video", G::Playback, S::Viewer, shift(Key::M)),
+    def(C::ToggleMute, "viewer.toggleMute", "Mute / unmute the sound", G::Playback, S::Viewer, shift(Key::M)),
     def(C::Fullscreen, "viewer.fullscreen", "Fullscreen", G::View, S::Viewer, key(Key::F)),
     def(C::SidePanel, "viewer.sidePanel", "Show / hide the side panel", G::View, S::Viewer, None),
     def(C::SwitchSource, "viewer.switchSource", "Switch 2D / HQ video", G::View, S::Viewer, key(Key::V)),

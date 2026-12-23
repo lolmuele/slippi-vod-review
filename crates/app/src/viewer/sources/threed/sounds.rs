@@ -4,6 +4,7 @@
 //! what the replay shows happening.
 
 mod around;
+pub mod follow;
 mod own;
 
 use super::super::twod::frames::{GameFrames, PlayerState, PlayerTrack};
@@ -551,16 +552,16 @@ fn one(tables: &Tables, fighters: &[Fighter], places: &Places, game: &GameFrames
                 flying = Some((n + later, force * HITSTUN + (1 - later) as f32));
             }
         }
-        if let Some((_, far)) = flying.take_if(|(at, _)| *at <= n) {
-            if far >= tables.limits.launched {
-                let (id, shouts) = if far >= tables.limits.launched_far {
-                    (id::LAUNCHED_FAR, &voices.hurt_badly)
-                } else {
-                    (id::LAUNCHED, &voices.hurt)
-                };
-                out.plain(n, When::Moving, id);
-                who.say(out, n, When::Moving, track::VOICE, cues::any(shouts, who.dice(n)));
-            }
+        if let Some((_, far)) = flying.take_if(|(at, _)| *at <= n)
+            && far >= tables.limits.launched
+        {
+            let (id, shouts) = if far >= tables.limits.launched_far {
+                (id::LAUNCHED_FAR, &voices.hurt_badly)
+            } else {
+                (id::LAUNCHED, &voices.hurt)
+            };
+            out.plain(n, When::Moving, id);
+            who.say(out, n, When::Moving, track::VOICE, cues::any(shouts, who.dice(n)));
         }
     }
 }
