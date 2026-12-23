@@ -10,6 +10,7 @@
 //! again by itself; the same choices are in the top bar's "Settings", and "Help" opens it again.
 
 use crate::app::dolphin::{DISC_FOR, DOLPHIN_FOR, Tone, dolphin_text, iso_text, tone_label};
+use crate::app::help;
 use crate::app::keybinds::Keymap;
 use crate::app::keybinds::commands::CommandId;
 use crate::app::keybinds::ui::keycap;
@@ -34,13 +35,14 @@ pub enum SetupAction {
 }
 
 /// The keys shown in the window, in this order.
-pub const ESSENTIAL_KEYS: [CommandId; 6] = [
+pub const ESSENTIAL_KEYS: [CommandId; 7] = [
     CommandId::TogglePlay,
     CommandId::StepBack,
     CommandId::StepForward,
     CommandId::ToggleDrawMode,
     CommandId::AddMarker,
     CommandId::Shortcuts,
+    CommandId::Help,
 ];
 
 #[derive(Default)]
@@ -197,6 +199,15 @@ impl SetupWindow {
         ui.label(
             "Everything here can be changed later in the top bar's Settings; Help brings this window back.",
         );
+        if ui
+            .button("Read the first steps")
+            .on_hover_text(
+                "The guide's first page: from here to your first saved review, in about ten minutes",
+            )
+            .clicked()
+        {
+            help::open(ui.ctx(), help::Page::FirstSteps);
+        }
     }
 }
 

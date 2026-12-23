@@ -81,7 +81,10 @@ pub fn list(
                 }
                 let edit = ui.small_button("Edit");
                 remember(ui, row_id(id, m.id, "edit"), &edit);
-                if edit.on_hover_text("Edit label, colour and note").clicked() {
+                if edit
+                    .on_hover_text("Change its name, colour and note, and what happens there")
+                    .clicked()
+                {
                     out.push(MarkerAction::Edit(m.id));
                 }
             });
@@ -119,7 +122,7 @@ pub fn editor(
             egui::Grid::new(id.with("editor-grid"))
                 .num_columns(2)
                 .show(ui, |ui| {
-                    ui.label("Label");
+                    ui.label("Name");
                     ui.add(egui::TextEdit::singleline(&mut m.label).id(id.with("editor-label")));
                     ui.end_row();
                     ui.label("Colour");

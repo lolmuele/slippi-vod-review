@@ -53,6 +53,7 @@ pub enum CommandId {
     NextTab,
     PreviousTab,
     CloseTab,
+    Help,
     Shortcuts,
 }
 
@@ -196,6 +197,7 @@ pub const COMMANDS: &[CommandDef] = &[
     repeating(def(C::NextTab, "app.nextTab", "Next tab", G::App, S::Global, ctrl(Key::Tab))),
     repeating(def(C::PreviousTab, "app.previousTab", "Previous tab", G::App, S::Global, Some(KeyChord::ctrl_shift(Key::Tab)))),
     def(C::CloseTab, "app.closeTab", "Close tab", G::App, S::Global, ctrl(Key::W)),
+    def(C::Help, "app.help", "Open the guide", G::App, S::Global, key(Key::F1)),
     def(C::Shortcuts, "app.shortcuts", "Keyboard shortcuts", G::App, S::Global, key(Key::Questionmark)),
 ];
 

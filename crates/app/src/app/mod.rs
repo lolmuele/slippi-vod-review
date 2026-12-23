@@ -6,6 +6,7 @@ pub mod disc;
 pub mod dolphin;
 pub mod file_drop;
 pub mod fonts;
+pub mod help;
 pub mod keybinds;
 pub mod render;
 pub mod setup;

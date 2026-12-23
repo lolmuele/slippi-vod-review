@@ -166,7 +166,12 @@ impl StudentsView {
                     return;
                 };
                 let filtered = filtered.trim();
-                let add = ui.button("Add student").on_hover_text(if filtered.is_empty() {
+                let add = ui.horizontal(|ui| {
+                    let add = ui.button("Add student");
+                    crate::app::help::button(ui, crate::app::help::Page::Students);
+                    add
+                });
+                let add = add.inner.on_hover_text(if filtered.is_empty() {
                     "Starts an empty profile. With a player in the list's \"Player\" filter it starts with them."
                         .to_string()
                 } else {

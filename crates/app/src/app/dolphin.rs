@@ -250,7 +250,10 @@ impl DolphinWindow {
         self.disc(ui, settings, picking, actions);
         ui.add_space(10.0);
 
-        ui.label(RichText::new("Slippi's playback Dolphin").strong());
+        ui.horizontal(|ui| {
+            ui.label(RichText::new("Slippi's playback Dolphin").strong());
+            crate::app::help::button(ui, crate::app::help::Page::Dolphin);
+        });
         ui.weak(DOLPHIN_FOR);
         match &self.status {
             Some(s) => tone_label(ui, dolphin_text(&s.dolphin)),

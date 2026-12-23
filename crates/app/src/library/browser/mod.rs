@@ -296,6 +296,7 @@ impl Browser {
 
     /// "Report…": how the filtered player does over the listed games (9.8).
     fn report_button(&self, ui: &mut Ui, library: &Library, actions: &mut Vec<BrowserAction>) {
+        crate::app::help::button(ui, crate::app::help::Page::Library);
         let named = !self.filter.player.trim().is_empty();
         let r = ui
             .add_enabled(named, egui::Button::new("Player report…"))

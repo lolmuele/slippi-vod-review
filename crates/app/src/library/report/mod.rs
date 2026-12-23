@@ -199,6 +199,7 @@ impl ReportView {
                     .on_hover_text("One HTML file to send to the student: it opens in any browser, and can be printed or saved as PDF from there")
                     .clicked();
             }
+            crate::app::help::button(ui, crate::app::help::REPORT);
             match &self.note {
                 Some(Ok(t)) => {
                     ui.label(t);
