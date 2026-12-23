@@ -101,6 +101,7 @@ It is written so that independent agents can each pick up one step, finish it, a
 | 9.7 | Analysis tracks in the viewer + coach confirm/override | 9.2, 5.2, 5.3 | done |
 | 9.8 | Student report across replays | 9.2, 9.4, 9.6 | done |
 | 9.9 | Measure the verdicts against the coach's reviews | 9.7 | done (the numbers wait for the owner's reviews, R4) |
+| 9.10 | Tune the verdicts on the coach's reviews | 9.9, R4 | in progress |
 | 10.1 | Shareable sessions (was F.1) | 4.2, 9.7 | done (Windows by tests only) |
 | 10.2 | Student profiles (was F.5) | 9.8, 4.1 | done |
 | 11.1 | Easier start: top bar, first-run window, library, one disc for everything | 8.2, 10.2 | done |
@@ -1382,6 +1383,14 @@ Ground rules for every step here:
   - [x] Say what the numbers can't: how many were reviewed, and that the coach saw the app's answer first.
   - [x] R4 §7 explains how to label this way. Nothing from the owner's games (names, replays) goes into the repo, only totals.
 - **Done when:** one command prints the agreement for a saved session. The numbers themselves wait for the owner's reviews (R4).
+
+### 9.10 Tune the verdicts on the coach's reviews
+- **Touches:** `crates/analysis/src/attribution/`, `docs/research/R4-mistakes.md`, `docs/guide/mistakes.md`
+- **Do:**
+  - [ ] Measure the owner's reviewed games (9.9) and write the totals into R4: no names, no replays.
+  - [ ] Fix the rules that agree least, each for a reason the replay shows, not to fit single labels.
+  - [ ] Tests for every changed rule; the numbers before and after, and how the verdicts shift over many other games.
+- **Done when:** the rules agree more with the reviews than before and R4 says by how much, and on what the rules were tuned.
 
 ---
 
