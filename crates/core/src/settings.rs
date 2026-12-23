@@ -1,6 +1,7 @@
 //! Settings schema: defaults, validation, migration, and reading Slippi Launcher's settings.
 //! Pure: file I/O lives in the app's settings service (`crates/app/src/services/settings.rs`).
 
+use crate::types::SourceKind;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -38,6 +39,23 @@ pub struct Settings {
     /// it's muted. Files from before have neither: full volume, not muted.
     pub video_volume: u8,
     pub video_muted: bool,
+    /// The view last switched to, which new tabs start in (11.2); `None` = 3D when there is a disc.
+    pub viewer_view: Option<SourceKind>,
+    /// The side panel's page last used (11.2).
+    pub viewer_page: SidePage,
+    /// The viewer's line of first tips was put away (11.2).
+    pub viewer_tips_done: bool,
+}
+
+/// The pages of the viewer's side panel (11.2).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum SidePage {
+    #[default]
+    Mistakes,
+    Events,
+    Notes,
+    Replay,
 }
 
 impl Default for Settings {
@@ -56,6 +74,9 @@ impl Default for Settings {
             setup_done: false,
             video_volume: 100,
             video_muted: false,
+            viewer_view: None,
+            viewer_page: SidePage::default(),
+            viewer_tips_done: false,
         }
     }
 }

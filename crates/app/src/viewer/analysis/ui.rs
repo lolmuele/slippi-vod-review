@@ -2,7 +2,7 @@
 //! on one pauses where the mistake began and opens it: the evidence (each frame a link), and buttons to
 //! confirm, change or dismiss it. [`summary`] is also in the library's details panel (1.4).
 
-use super::model::{ClassCount, GameAnalysis, Judged, Key, class_name, counts, kind_name};
+use super::model::{ClassCount, GameAnalysis, Judged, Key, class_explained, class_name, counts, kind_name};
 use super::{Filter, State, TabAnalysis, Which, color32, unsure};
 use eframe::egui::{self, Id, RichText, Ui};
 use svr_analysis::attribution::{CLASSES, DECISION, EXECUTION, SUBCATEGORIES};
@@ -55,7 +55,6 @@ pub fn section(
     place: Option<Place>,
 ) -> Vec<Action> {
     let mut out = Vec::new();
-    ui.heading("Mistakes");
     let analysis = match &t.state {
         State::Idle | State::Waiting(_) => {
             ui.horizontal(|ui| {
@@ -82,9 +81,12 @@ pub fn section(
     if let Some(e) = &analysis.no_frame_data {
         ui.colored_label(
             ui.visuals().warn_fg_color,
-            format!("Without the disc's frame data ({e}): fewer verdicts are certain."),
+            format!("Without your Melee disc more punishes stay unclear ({e})."),
         );
     }
+    ui.weak(
+        "Why each punish happened, as far as a replay shows it. Go through them with Next, and confirm each or say what it was.",
+    );
     egui::CollapsingHeader::new("Summary")
         .id_salt(id.with("summary"))
         .default_open(true)
@@ -116,7 +118,12 @@ fn filters(ui: &mut Ui, id: Id, f: &mut Filter, players: &[Named]) {
             .show_ui(ui, |ui| {
                 let classes = CLASSES.iter().map(|c| Which::Class(c.0));
                 for w in [Which::Mistakes].into_iter().chain(classes).chain([Which::All]) {
-                    ui.selectable_value(&mut f.which, w, which(w));
+                    let r = ui.selectable_value(&mut f.which, w, which(w));
+                    r.on_hover_text(match w {
+                        Which::Mistakes => "Execution and decision mistakes",
+                        Which::Class(c) => class_explained(c),
+                        Which::All => "Also those without a mistake, and the unclear ones",
+                    });
                 }
             });
         for p in players {
@@ -323,7 +330,7 @@ fn opened(
     });
     let r = ui.menu_button("It was something else…", |ui| {
         for (class, name) in CLASSES {
-            ui.menu_button(RichText::new(name).color(color32(class)), |ui| {
+            let menu = ui.menu_button(RichText::new(name).color(color32(class)), |ui| {
                 let here = SUBCATEGORIES.iter().filter(|s| s.class == class);
                 for s in here {
                     if ui.button(s.name).on_hover_text(s.description).clicked() {
@@ -336,6 +343,7 @@ fn opened(
                     ui.close();
                 }
             });
+            menu.response.on_hover_text(class_explained(class));
         }
     });
     r.response
@@ -418,7 +426,8 @@ fn class_rows(ui: &mut Ui, c: &ClassCount) {
     }
     let mistake = [EXECUTION, DECISION].contains(&c.class);
     let text = RichText::new(c.name).color(color32(c.class));
-    ui.label(if mistake { text.strong() } else { text });
+    ui.label(if mistake { text.strong() } else { text })
+        .on_hover_text(class_explained(c.class));
     for n in &c.total {
         let n = RichText::new(n.to_string());
         ui.label(if mistake { n.strong() } else { n });

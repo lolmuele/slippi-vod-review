@@ -189,7 +189,7 @@ impl SetupWindow {
         ui.horizontal_wrapped(|ui| {
             ui.label("While watching:");
             for (cmd, key) in essential_keys(keymap) {
-                keycap(ui, &key, true);
+                keycap(ui, &key);
                 ui.label(cmd.def().label);
                 ui.add_space(6.0);
             }

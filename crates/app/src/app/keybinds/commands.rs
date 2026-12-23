@@ -110,9 +110,6 @@ pub struct CommandDef {
     /// Whether holding the key repeats the command (stepping, skipping), or it fires once per
     /// press (toggles).
     pub repeats: bool,
-    /// `false` until the step that builds the feature lands (the key is reserved and listed,
-    /// but does nothing yet).
-    pub available: bool,
 }
 
 const fn def(
@@ -131,17 +128,11 @@ const fn def(
         scope,
         default,
         repeats: false,
-        available: true,
     }
 }
 
 const fn repeating(mut d: CommandDef) -> CommandDef {
     d.repeats = true;
-    d
-}
-
-const fn later(mut d: CommandDef) -> CommandDef {
-    d.available = false;
     d
 }
 
@@ -177,7 +168,7 @@ pub const COMMANDS: &[CommandDef] = &[
     def(C::ToggleMute, "viewer.toggleMute", "Mute / unmute the sound", G::Playback, S::Viewer, shift(Key::M)),
     def(C::Fullscreen, "viewer.fullscreen", "Fullscreen", G::View, S::Viewer, key(Key::F)),
     def(C::SidePanel, "viewer.sidePanel", "Show / hide the side panel", G::View, S::Viewer, None),
-    def(C::SwitchSource, "viewer.switchSource", "Switch 2D / HQ video", G::View, S::Viewer, key(Key::V)),
+    def(C::SwitchSource, "viewer.switchSource", "Next view: 2D, 3D, HQ video", G::View, S::Viewer, key(Key::V)),
     def(C::Presentation, "viewer.presentation", "Presentation mode", G::View, S::Viewer, key(Key::P)),
     def(C::Back, "app.back", "Leave fullscreen, draw or presentation mode", G::View, S::Global, key(Key::Escape)),
     def(C::ToggleDrawMode, "draw.toggleMode", "Draw mode (pauses)", G::Drawing, S::Viewer, key(Key::D)),
@@ -191,7 +182,7 @@ pub const COMMANDS: &[CommandDef] = &[
     def(C::ToolEraser, "draw.toolEraser", "Eraser", G::Drawing, S::Draw, key(Key::Num7)),
     repeating(def(C::Undo, "draw.undo", "Undo", G::Drawing, S::Viewer, ctrl(Key::Z))),
     repeating(def(C::Redo, "draw.redo", "Redo", G::Drawing, S::Viewer, Some(KeyChord::ctrl_shift(Key::Z)))),
-    later(def(C::ClearLayer, "draw.clearLayer", "Clear the active layer here (asks first)", G::Drawing, S::Viewer, key(Key::Delete))),
+    def(C::ClearLayer, "draw.clearLayer", "Delete the drawing shown", G::Drawing, S::Viewer, key(Key::Delete)),
     def(C::AddMarker, "marker.add", "Add a marker here", G::Markers, S::Viewer, key(Key::M)),
     repeating(def(C::NextMarker, "marker.next", "Next marker", G::Markers, S::Viewer, key(Key::N))),
     repeating(def(C::PreviousMarker, "marker.previous", "Previous marker", G::Markers, S::Viewer, shift(Key::N))),

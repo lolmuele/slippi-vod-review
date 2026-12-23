@@ -54,11 +54,13 @@ use svr_core::msg::{
     Command, DolphinEvent, Event, IndexEvent, SettingsCommand, SettingsEvent, TakeOverEvent, ViewSpot,
 };
 use svr_core::settings::Settings;
+use svr_core::types::SourceKind;
 use viewer::analysis::service::Prefs;
 use viewer::events::EventPrefs;
 use viewer::sources::video::check::SyncCheck;
 use viewer::sources::video::{GetProcAddress, Sound, VideoGl, VideoPlayer};
 use viewer::tab::ViewerTab;
+use viewer::tab::views::ViewerPrefs;
 
 const APP_NAME: &str = "slippi-vod-review";
 const PROBLEMS_URL: &str = "https://github.com/lolmuele/slippi-vod-review/issues";
@@ -218,9 +220,9 @@ struct SvrApp {
     setup: SetupWindow,
     /// Replays the indexer was asked to read whole (opened, found damaged, listed as sound).
     read_whole_asked: std::collections::HashSet<PathBuf>,
-    /// The HQ video's sound was changed and isn't saved yet: it's saved once the pointer is up,
+    /// The viewer's sound, view or page was changed and isn't saved yet: it's saved once the pointer is up,
     /// not on every step of a volume drag.
-    sound_unsaved: bool,
+    viewer_unsaved: bool,
 }
 
 impl SvrApp {
@@ -250,15 +252,15 @@ impl SvrApp {
         }
     }
 
-    /// Store a changed HQ video sound in the settings file, once the pointer is up.
-    fn save_sound(&mut self, ctx: &egui::Context) {
-        if !self.sound_unsaved || ctx.input(|i| i.pointer.any_down()) {
+    /// Store what the viewer remembers in the settings file, once the pointer is up.
+    fn save_viewer(&mut self, ctx: &egui::Context) {
+        if !self.viewer_unsaved || ctx.input(|i| i.pointer.any_down()) {
             return;
         }
         if let (Some(settings), Some(services)) = (&self.settings, &self.services) {
             services.send(Command::Settings(SettingsCommand::Update(settings.clone())));
         }
-        self.sound_unsaved = false;
+        self.viewer_unsaved = false;
     }
 
     /// The shown replay turned out damaged but the library lists it as sound (the scan reads
@@ -964,6 +966,7 @@ impl eframe::App for SvrApp {
             if let Some(s) = &self.settings {
                 v.event_prefs = EventPrefs::from_settings(s);
                 v.sound = Sound::from_settings(s);
+                v.prefs = Some(ViewerPrefs::from_settings(s));
             }
             v.show(ui, &self.keymap, &viewer_commands);
             if v.take_render_request() {
@@ -972,11 +975,20 @@ impl eframe::App for SvrApp {
                     services.send(Command::Dolphin(cmd));
                 }
             }
+            if v.take_disc_request() {
+                self.dolphin.open = true;
+            }
+            if let Some(prefs) = v.take_prefs_request()
+                && let Some(settings) = &mut self.settings
+            {
+                prefs.store(settings);
+                self.viewer_unsaved = true;
+            }
             if let Some(sound) = v.take_sound_request()
                 && let Some(settings) = &mut self.settings
             {
                 sound.store(settings);
-                self.sound_unsaved = true;
+                self.viewer_unsaved = true;
             }
             if let Some((types, popups)) = v.take_default_events_request()
                 && let Some(settings) = &mut self.settings
@@ -1030,7 +1042,7 @@ impl eframe::App for SvrApp {
         self.show_shortcuts(ui.ctx());
         self.sessions.windows(ui.ctx(), &mut self.tabs);
         self.check_screenshot(ui);
-        self.save_sound(ui.ctx());
+        self.save_viewer(ui.ctx());
         self.check_video(ui.ctx());
     }
 
@@ -1127,12 +1139,12 @@ fn main() -> std::process::ExitCode {
                 if args.three_d
                     && let Some(t) = tabs.active_tab_mut()
                 {
-                    t.set_show_3d(true);
+                    t.set_view(SourceKind::ThreeD);
                 }
                 if args.hq_video.is_some()
                     && let Some(t) = tabs.active_tab_mut()
                 {
-                    t.set_show_video(true);
+                    t.set_view(SourceKind::Video);
                 }
             }
             // The dev screenshot and video check never show (or touch) the real recovery file.
@@ -1184,7 +1196,7 @@ fn main() -> std::process::ExitCode {
                 renders: Renders::default(),
                 setup: SetupWindow::skipped(skip_setup),
                 read_whole_asked: Default::default(),
-                sound_unsaved: false,
+                viewer_unsaved: false,
             }))
         }),
     );

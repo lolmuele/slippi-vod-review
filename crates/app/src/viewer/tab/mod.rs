@@ -1,8 +1,9 @@
 //! A viewer tab (plan 2.3): one replay with its own playback controller.
 //!
 //! Layout: the viewport (2D source in a 16:9 box, the drawing overlay on top of it) fills the
-//! middle, the transport bar and the timeline slot sit below it, and a collapsible side panel
-//! on the right holds the replay info, display options, and later markers, layers and events.
+//! middle, the transport bar (with the switch between 2D, 3D and HQ video, [`views`]) and the
+//! timeline sit below it, and a collapsible side panel ([`side`]) on the right has pages for the
+//! mistakes, the events, the notes (markers and drawings) and the replay itself.
 //! In fullscreen only the viewport and the controls below it are shown.
 //!
 //! Mouse: click the view to play/pause, double-click it for fullscreen; in draw mode the
@@ -12,7 +13,9 @@
 
 pub mod present;
 mod saved;
+pub mod side;
 pub mod transport;
+pub mod views;
 
 use crate::app::keybinds::{CommandId, Keymap};
 use crate::app::takeover::{Here, PlayerHere};
@@ -36,7 +39,7 @@ use svr_core::Frame;
 use svr_core::consts::format_frame_time;
 use svr_core::melee;
 use svr_core::msg::{RenderInfo, RenderState};
-use svr_core::types::{LayerSource, TakeOverPoint};
+use svr_core::types::{LayerSource, SourceKind, TakeOverPoint};
 use transport::{BarState, TransportAction};
 
 pub struct ViewerTab {
@@ -44,7 +47,14 @@ pub struct ViewerTab {
     source: TwoDSource,
     /// The 3D view (6.6), made when first switched on; it draws the frame `source` was given.
     three: Option<ThreeDSource>,
-    show_3d: bool,
+    /// The view the tab was switched to; `None` until the first time it's shown.
+    wanted_view: Option<SourceKind>,
+    /// What the viewer remembers between tabs (the app sets it before [`ViewerTab::show`], once it
+    /// has the settings), and a change of it for the app to store.
+    pub prefs: Option<views::ViewerPrefs>,
+    prefs_request: Option<views::ViewerPrefs>,
+    /// 3D was asked for without a disc.
+    disc_request: bool,
     /// The Melee disc image from the settings (the app sets it before [`ViewerTab::show`]).
     pub iso: Option<PathBuf>,
     /// The HQ render of this replay (6.2), if there is one, and what mpv needs from eframe (the
@@ -55,11 +65,12 @@ pub struct ViewerTab {
     pub hq_state: Option<RenderState>,
     /// "Render HQ" was pressed in the side panel: for the app to start the render.
     render_request: bool,
-    /// `V` was pressed with no render yet: when, to show a note over the view for a moment.
-    no_video_note: Option<std::time::Instant>,
+    /// The HQ video is being made: say so when it's done.
+    video_awaited: bool,
+    /// A note shown over the view for a moment, and since when.
+    note: Option<(std::time::Instant, String)>,
     /// The HQ video (6.3), made when first switched on; shown instead of the 2D / 3D view.
     video: Option<VideoSource>,
-    show_video: bool,
     /// Whether the controller drove the video on the last tick (a change tells it to resync).
     video_active: bool,
     /// Created once the replay is loaded.
@@ -109,10 +120,6 @@ pub struct ViewerTab {
 /// What the event tracks depend on: the shown types, the layout, the events, the lead-in.
 type EventTracksKey = (Vec<String>, events::EventLayout, usize, Frame);
 
-/// How long the note for `V` without a render stays up, and what it says.
-const NO_VIDEO_NOTE: std::time::Duration = std::time::Duration::from_millis(2500);
-const NO_VIDEO_TEXT: &str = "No HQ video of this replay yet: \"Make HQ video\" in the top bar makes one";
-
 /// Behind the letterbox bars of the viewport box.
 const LETTERBOX: Color32 = Color32::from_gray(8);
 
@@ -128,15 +135,18 @@ impl ViewerTab {
             id,
             source: TwoDSource::open(path, move || wake.request_repaint()),
             three: None,
-            show_3d: false,
+            wanted_view: None,
+            prefs: None,
+            prefs_request: None,
+            disc_request: false,
             iso: None,
             hq_video: None,
             video_gl: None,
             hq_state: None,
             render_request: false,
-            no_video_note: None,
+            video_awaited: false,
+            note: None,
             video: None,
-            show_video: false,
             video_active: false,
             playback: None,
             start_frame,
@@ -173,9 +183,9 @@ impl ViewerTab {
         };
         let mut copy = Self::open(self.path().to_path_buf(), ctx, frame);
         copy.source.options = self.source.options;
-        copy.show_3d = self.show_3d;
+        copy.wanted_view = self.wanted_view;
+        copy.prefs = self.prefs;
         copy.iso = self.iso.clone();
-        copy.show_video = self.show_video;
         copy.hq_video = self.hq_video.clone();
         copy.video_gl = self.video_gl.clone();
         copy.side_panel = self.side_panel;
@@ -508,26 +518,11 @@ impl ViewerTab {
 
     /// The view drawings are made over (layers drawn over the other one are hidden).
     fn layer_source(&self) -> LayerSource {
-        if self.video_active {
-            LayerSource::Video
-        } else {
-            LayerSource::TwoD
+        match self.view() {
+            _ if self.video_active => LayerSource::Video,
+            SourceKind::ThreeD => LayerSource::ThreeD,
+            _ => LayerSource::TwoD,
         }
-    }
-
-    /// `V`: 2D ⇄ HQ video at the same frame (playing goes on). Without a render, a note says how
-    /// to make one.
-    fn switch_source(&mut self) {
-        if self.hq_video.is_some() {
-            self.show_video = !self.show_video;
-        } else {
-            self.no_video_note = Some(std::time::Instant::now());
-        }
-    }
-
-    /// Show the HQ video instead of the 2D / 3D view (when the replay has a render).
-    pub fn set_show_video(&mut self, on: bool) {
-        self.show_video = on;
     }
 
     /// The playback controller and the video, for the HQ video self-check (`--video-check`).
@@ -548,9 +543,8 @@ impl ViewerTab {
     /// Make, feed and pump the video when it's switched on and there is a render; pause it when
     /// it isn't shown. True when the controller should drive it this frame.
     fn update_video(&mut self, ctx: &egui::Context) -> bool {
-        let (true, Some((path, info)), Some(gl)) =
-            (self.show_video, self.hq_video.as_ref(), self.video_gl.clone())
-        else {
+        let on = self.view() == SourceKind::Video;
+        let (true, Some((path, info)), Some(gl)) = (on, self.hq_video.as_ref(), self.video_gl.clone()) else {
             if let Some(v) = &mut self.video {
                 v.pause_now();
             }
@@ -582,6 +576,8 @@ impl ViewerTab {
     pub fn show(&mut self, ui: &mut Ui, keys: &Keymap, commands: &[CommandId]) {
         let ctx = ui.ctx().clone();
         self.poll();
+        self.start_view();
+        self.notice_new_video(keys.label(CommandId::SwitchSource));
         self.update_events(&ctx);
         let fullscreen = Self::is_fullscreen(&ctx);
         let mut actions = Vec::new();
@@ -593,7 +589,9 @@ impl ViewerTab {
             } else if self.presenting() && self.present_command(cmd) {
                 // ← / → went to a marker
             } else if cmd == CommandId::SwitchSource {
-                self.switch_source();
+                self.switch_view();
+            } else if cmd == CommandId::ClearLayer {
+                self.delete_drawing(keys);
             } else if !self.overlay.command(cmd)
                 && !self.marker_command(cmd, &mut actions)
                 && !self.event_command(cmd, &mut actions)
@@ -601,85 +599,25 @@ impl ViewerTab {
                 actions.extend(transport::for_command(cmd));
             }
         }
-        let mut marker_actions = Vec::new();
-        let mut event_actions = Vec::new();
-        let mut analysis_actions = Vec::new();
-
+        let mut asked = side::SideActions::default();
         if !fullscreen && !self.presenting() {
-            let side = egui::Panel::right(self.id.with("side"))
+            self.tips(ui, keys);
+            let panel = egui::Panel::right(self.id.with("side"))
                 .resizable(true)
-                .default_size(270.0)
-                .min_size(200.0);
-            let list_id = self.id.with("markers");
-            let add_key = keys.label(CommandId::AddMarker);
-            let bind_key = keys.label(CommandId::BindDrawings);
-            let names = layer_names(&self.overlay);
-            let place = self.playback.as_ref().map(|pb| events::ui::Place {
-                frame: pb.frame(),
-                first: pb.first_frame(),
-                lead_in: self.event_prefs.thresholds.event_lead_in_frames,
-            });
-            let events_id = self.id.with("events");
-            let analysis_place = place.map(|p| analysis::ui::Place {
-                frame: p.frame,
-                first: p.first,
-                lead_in: p.lead_in,
-            });
-            let players = self.named_players();
-            let analysis_id = self.id.with("mistakes");
-            let layer_source = self.layer_source();
-            side.show_collapsible(ui, &mut self.side_panel, |ui| {
-                egui::ScrollArea::vertical().show(ui, |ui| {
-                    side_panel(ui, &mut self.source);
-                    three_d_switch(ui, &mut self.show_3d, self.three.as_ref(), self.iso.as_deref());
-                    let video_error = self.video.as_ref().and_then(VideoSource::error);
-                    let hq = HqView {
-                        available: self.hq_video.is_some(),
-                        state: self.hq_state.as_ref(),
-                        error: video_error,
-                        key: keys.label(CommandId::SwitchSource),
-                    };
-                    if video_section(ui, self.id, &mut self.show_video, &hq) {
-                        self.render_request = true;
-                    }
-                    ui.separator();
-                    ui.heading("Markers");
-                    marker_switches(ui, self.id, &mut self.marker_rt, bind_key.as_deref());
-                    ui.checkbox(&mut self.captions, "Notes as captions when presenting")
-                        .on_hover_text(
-                            "In presentation mode, show a marker's note over the view while paused on it",
-                        );
-                    marker_actions.extend(markers::ui::list(
-                        ui,
-                        list_id,
-                        &self.markers,
-                        add_key.as_deref(),
-                        &names,
-                    ));
-                    ui.separator();
-                    ui.heading("Layers");
-                    let scene = scene(
-                        self.playback.as_ref(),
-                        &self.markers,
-                        &self.marker_rt,
-                        layer_source,
-                    );
-                    self.overlay.layers_panel(ui, keys, &scene);
-                    ui.separator();
-                    analysis_actions =
-                        analysis::ui::section(ui, analysis_id, &mut self.analysis, &players, analysis_place);
-                    ui.separator();
-                    let markers = &self.markers;
-                    event_actions = events::ui::section(
-                        ui,
-                        events_id,
-                        &mut self.events,
-                        &self.event_prefs,
-                        place,
-                        &|f| markers.has_frame(f),
-                    );
-                });
-            });
+                .default_size(320.0)
+                .min_size(240.0);
+            let mut open = self.side_panel;
+            panel.show_collapsible(ui, &mut open, |ui| asked = self.side(ui, keys));
+            self.side_panel = open;
+        }
+        let side::SideActions {
+            markers: mut marker_actions,
+            events: event_actions,
+            analysis: analysis_actions,
+            commands,
+        } = asked;
+        for cmd in commands {
+            self.marker_command(cmd, &mut actions);
         }
 
         let state = self.playback.as_ref().map(|pb| BarState {
@@ -693,6 +631,9 @@ impl ViewerTab {
             draw_mode: self.overlay.draw_mode(),
             presenting: self.presenting(),
             sound: (self.video_active || self.has_3d_sound()).then_some(self.sound),
+            view: self.view(),
+            view_problems: views::VIEWS.map(|v| self.view_problem(v)),
+            video_progress: self.video_progress(),
         });
         egui::Panel::bottom(self.id.with("controls")).show(ui, |ui| {
             // The panel's own width: anything wider would run on under the side panel.
@@ -836,14 +777,9 @@ impl ViewerTab {
                 {
                     present::paint_caption(ui, view, text);
                 }
-                if let Some(at) = self.no_video_note {
-                    let left = NO_VIDEO_NOTE.saturating_sub(at.elapsed());
-                    if left.is_zero() {
-                        self.no_video_note = None;
-                    } else {
-                        present::paint_caption(ui, view, NO_VIDEO_TEXT);
-                        ui.ctx().request_repaint_after(left);
-                    }
+                if let Some((text, left)) = self.note_now() {
+                    present::paint_note(ui, view, &text);
+                    ui.ctx().request_repaint_after(left);
                 }
                 let mut clicks = Vec::new();
                 let Some(response) = response else {
@@ -880,7 +816,7 @@ impl ViewerTab {
 
     /// Whether the 3D view is what is seen and has sounds.
     fn has_3d_sound(&self) -> bool {
-        let three = self.three.as_ref().filter(|_| self.show_3d && !self.video_active);
+        let three = self.three.as_ref().filter(|_| self.view() == SourceKind::ThreeD);
         three.is_some_and(|t| t.error().is_none() && t.has_sound())
     }
 
@@ -900,21 +836,17 @@ impl ViewerTab {
         t.play_sounds(seen.then_some(now), self.sound);
     }
 
-    /// Switch the 3D view on or off.
-    pub fn set_show_3d(&mut self, on: bool) {
-        self.show_3d = on;
-    }
-
     /// Whether the 3D view is on and still reading the disc.
     pub fn is_3d_loading(&self) -> bool {
-        self.show_3d && self.three.as_ref().is_some_and(ThreeDSource::is_loading)
+        self.view() == SourceKind::ThreeD && self.three.as_ref().is_some_and(ThreeDSource::is_loading)
     }
 
     /// Draw the 3D view into `view` when it's switched on and has a disc image; false when the 2D
     /// view should be drawn instead (no disc, the disc couldn't be read, the replay isn't loaded).
     fn paint_3d(&mut self, ui: &mut Ui, view: egui::Rect) -> bool {
         let iso = threed::iso_path(self.iso.as_deref());
-        let (true, Some(iso), Some(l)) = (self.show_3d, iso, self.source.loaded().cloned()) else {
+        let on = self.view() == SourceKind::ThreeD;
+        let (true, Some(iso), Some(l)) = (on, iso, self.source.loaded().cloned()) else {
             return false;
         };
         if self.three.as_ref().is_none_or(|t| t.iso() != iso) {
@@ -1017,14 +949,30 @@ impl ViewerTab {
         };
         match cmd {
             CommandId::AddMarker => {
+                let had = self.markers.all().len();
                 self.markers.add(frame);
                 self.set_track(self.markers.track());
+                if had == 0 {
+                    self.say(
+                        "Marker added. Double-click it on the timeline to name it, or to make playback stop there",
+                    );
+                } else if self.markers.all().len() == had {
+                    self.say("This frame already has a marker");
+                }
             }
-            CommandId::NextMarker => {
-                actions.extend(self.markers.next_after(frame).map(TransportAction::Seek))
-            }
-            CommandId::PreviousMarker => {
-                actions.extend(self.markers.previous_before(frame).map(TransportAction::Seek));
+            CommandId::NextMarker | CommandId::PreviousMarker => {
+                let next = cmd == CommandId::NextMarker;
+                let to = if next {
+                    self.markers.next_after(frame)
+                } else {
+                    self.markers.previous_before(frame)
+                };
+                match to {
+                    Some(f) => actions.push(TransportAction::Seek(f)),
+                    None if self.markers.is_empty() => self.say("No markers in this replay yet"),
+                    None if next => self.say("No marker after this frame"),
+                    None => self.say("No marker before this frame"),
+                }
             }
             _ => return false,
         }
@@ -1046,8 +994,29 @@ impl ViewerTab {
             self.events
                 .previous_before(&self.event_prefs, frame, lead_in, first)
         };
-        actions.extend(to.map(TransportAction::Seek));
+        let ready = self.events.events().is_some();
+        match to {
+            Some(f) => actions.push(TransportAction::Seek(f)),
+            None if !ready => {}
+            None if self.events.enabled(&self.event_prefs).is_empty() => {
+                self.say("No events are ticked on the side panel's Events page")
+            }
+            None if cmd == CommandId::NextEvent => self.say("No event after this one"),
+            None => self.say("No event before this one"),
+        }
         true
+    }
+
+    /// `Delete`: remove the drawing layer shown (undo brings it back).
+    fn delete_drawing(&mut self, keys: &Keymap) {
+        let text = match self.overlay.delete_shown() {
+            Some(name) => match keys.label(CommandId::Undo) {
+                Some(k) => format!("Deleted \"{name}\" ({k} brings it back)"),
+                None => format!("Deleted \"{name}\""),
+            },
+            None => "No drawing is shown here".to_string(),
+        };
+        self.say(text);
     }
 
     /// Something asked for in the side panel's Events section.
@@ -1085,6 +1054,7 @@ impl ViewerTab {
                 continue;
             }
             match action {
+                TransportAction::SetView(v) => self.choose_view(v),
                 TransportAction::ToggleSidePanel => self.side_panel = !self.side_panel,
                 TransportAction::ToggleFullscreen => {
                     let on = !Self::is_fullscreen(ctx);
@@ -1176,68 +1146,6 @@ pub fn title(l: &Loaded) -> String {
     format!("{players} – {}", l.stage.name)
 }
 
-fn side_panel(ui: &mut Ui, source: &mut TwoDSource) {
-    ui.add_space(4.0);
-    ui.heading("Replay");
-    match (source.loaded(), source.error()) {
-        (Some(l), _) => {
-            egui::Grid::new("replay-info").num_columns(2).show(ui, |ui| {
-                ui.label("Stage");
-                ui.label(l.stage.name);
-                ui.end_row();
-                ui.label("Length");
-                ui.label(format_frame_time(l.game.last));
-                ui.end_row();
-                for track in l.game.players.iter().filter(|p| !p.follower) {
-                    let Some(s) = track.first_state() else { continue };
-                    ui.horizontal(|ui| {
-                        let (r, _) = ui.allocate_exact_size(egui::vec2(10.0, 10.0), Sense::hover());
-                        ui.painter()
-                            .circle_filled(r.center(), 5.0, port_color(track.port));
-                        ui.label(format!("P{}", track.port + 1));
-                    });
-                    let mut text = melee::character_name(s.character).to_string();
-                    if let Some(n) = &track.name {
-                        text = format!("{text} ({n})");
-                    }
-                    if track.cpu {
-                        text += " [CPU]";
-                    }
-                    ui.label(text);
-                    ui.end_row();
-                }
-            });
-            ui.label(egui::RichText::new(file_name(source.path())).weak().small())
-                .on_hover_text(source.path().display().to_string());
-        }
-        (None, Some(e)) => {
-            ui.colored_label(ui.visuals().error_fg_color, e);
-        }
-        (None, None) => {
-            ui.horizontal(|ui| {
-                ui.spinner();
-                ui.label("Loading…");
-            });
-        }
-    }
-
-    ui.separator();
-    ui.heading("Display");
-    let o = &mut source.options;
-    let mut follow = o.camera == CameraMode::Follow;
-    ui.checkbox(&mut follow, "Follow camera")
-        .on_hover_text("Zoom in on the players instead of showing the whole stage");
-    o.camera = if follow {
-        CameraMode::Follow
-    } else {
-        CameraMode::Fixed
-    };
-    ui.checkbox(&mut o.show_hud, "HUD (percent, stocks, frame)");
-    ui.checkbox(&mut o.show_action_names, "Action names");
-    ui.checkbox(&mut o.show_items, "Items and projectiles");
-}
-
-/// The 3D view switch, and why it can't show (no disc chosen, a disc that couldn't be read).
 /// Advance `pb` with the 2D source, kept in step with the video when it's shown.
 fn tick(pb: &mut PlaybackController, twod: &mut TwoDSource, video: Option<&mut VideoSource>) {
     match video {
@@ -1246,95 +1154,6 @@ fn tick(pb: &mut PlaybackController, twod: &mut TwoDSource, video: Option<&mut V
     }
 }
 
-/// What the side panel's HQ video row shows.
-struct HqView<'a> {
-    /// There is a render to show.
-    available: bool,
-    /// The render being made, or how the last try ended.
-    state: Option<&'a RenderState>,
-    /// The video couldn't be played.
-    error: Option<&'a str>,
-    /// The key that switches (`V`).
-    key: Option<String>,
-}
-
-/// The id of the side panel's "Render HQ" button (for tests).
-pub fn render_button_id(tab: Id) -> Id {
-    tab.with("render-hq")
-}
-
-/// "HQ video" once the replay has a render (`V` switches too); before, "Render HQ" and the
-/// render's progress. Returns true when "Render HQ" was pressed.
-fn video_section(ui: &mut Ui, tab: Id, on: &mut bool, hq: &HqView) -> bool {
-    use crate::app::render::{describe, in_progress, progress};
-    if hq.available {
-        let label = match &hq.key {
-            Some(k) => format!("HQ video ({k})"),
-            None => "HQ video".to_string(),
-        };
-        let r = ui.checkbox(on, label);
-        if let Some(e) = hq.error {
-            ui.colored_label(
-                ui.visuals().warn_fg_color,
-                format!("Can't play the HQ video: {e}"),
-            );
-        } else {
-            r.on_hover_text(
-                "Show the replay's HQ render (Dolphin video) instead of the 2D / 3D view, at the same frame",
-            );
-        }
-        return false;
-    }
-    match hq.state {
-        Some(s) if in_progress(s) => {
-            ui.horizontal(|ui| {
-                ui.label("HQ video");
-                let bar = egui::ProgressBar::new(progress(s).unwrap_or(0.0))
-                    .show_percentage()
-                    .desired_width(ui.available_width().min(160.0));
-                ui.add(bar).on_hover_text(describe(s));
-            });
-            false
-        }
-        state => {
-            if let Some(s @ RenderState::Failed(_)) = state {
-                ui.colored_label(ui.visuals().warn_fg_color, describe(s));
-            }
-            let text = if matches!(state, Some(RenderState::Failed(_))) {
-                "Make HQ video again"
-            } else {
-                "Make HQ video"
-            };
-            let b = ui.button(text);
-            ui.ctx()
-                .data_mut(|d| d.insert_temp(render_button_id(tab), b.rect));
-            b.on_hover_text(
-                "Make an HQ video of this game with Slippi's playback Dolphin (takes as long as the game); then V switches to it",
-            )
-            .clicked()
-        }
-    }
-}
-
-fn three_d_switch(ui: &mut Ui, on: &mut bool, three: Option<&ThreeDSource>, iso: Option<&Path>) {
-    ui.checkbox(on, "3D view").on_hover_text(
-        "Draw the replay with the stage and characters from your Melee disc image (the one \
-         \"Open in Dolphin\" uses). Right-drag turns the view, the wheel zooms.",
-    );
-    if !*on {
-        return;
-    }
-    if threed::iso_path(iso).is_none() {
-        ui.colored_label(
-            ui.visuals().warn_fg_color,
-            "The 3D view needs your Melee disc: choose it in the top bar under Settings > Melee disc and Dolphin.",
-        );
-    } else if let Some(e) = three.and_then(ThreeDSource::error) {
-        ui.colored_label(ui.visuals().error_fg_color, format!("No 3D view: {e}"));
-    }
-}
-
-/// Side-panel sections that later steps fill.
 /// The moment the overlay and the layer panel are drawn for.
 fn scene<'a>(
     playback: Option<&PlaybackController>,
@@ -1396,7 +1215,6 @@ fn marker_switches(ui: &mut Ui, tab: Id, rt: &mut MarkerRuntime, bind_key: Optio
     }
 }
 
-/// The side panel's section for what comes later (events, 5.2).
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1404,6 +1222,7 @@ mod tests {
     use eframe::egui::{Event, Modifiers, PointerButton, Pos2, RawInput, Rect, ViewportCommand, pos2, vec2};
     use std::time::{Duration, Instant};
     use svr_core::consts::{SKIP_LARGE, SKIP_SMALL};
+    use svr_core::settings::SidePage;
 
     fn fixture(name: &str) -> PathBuf {
         PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -1432,7 +1251,12 @@ mod tests {
     impl Harness {
         fn new(path: PathBuf) -> Self {
             let ctx = egui::Context::default();
-            let tab = ViewerTab::open(path, &ctx, None);
+            let mut tab = ViewerTab::open(path, &ctx, None);
+            tab.prefs = Some(views::ViewerPrefs {
+                view: Some(SourceKind::TwoD),
+                page: SidePage::Notes,
+                tips_done: true,
+            });
             let mut h = Self {
                 ctx,
                 tab,
@@ -1521,6 +1345,18 @@ mod tests {
                 .read_response(id)
                 .unwrap_or_else(|| panic!("no {action:?} button"));
             self.click_at(r.rect.center());
+        }
+
+        /// Open a page of the side panel.
+        fn page(&mut self, page: SidePage) {
+            let id = side::page_id(self.tab.id, page);
+            let r = self.ctx.data(|d| d.get_temp::<Rect>(id)).expect("page tab");
+            self.click_at(r.center());
+            assert_eq!(self.tab.prefs.unwrap().page, page);
+        }
+
+        fn note(&self) -> &str {
+            self.tab.note.as_ref().map_or("", |n| &n.1)
         }
 
         fn frame_no(&self) -> Frame {
@@ -1657,17 +1493,22 @@ mod tests {
     fn v_switches_to_the_hq_video_only_when_there_is_a_render() {
         let mut h = Harness::new(fixture("ko-ps-roy-puff-v3.19.1.slp"));
         let v = || key(egui::Key::V, Modifiers::NONE);
-        let button = |h: &Harness| h.ctx.data(|d| d.get_temp::<Rect>(render_button_id(h.tab.id)));
+        let button = |h: &Harness| {
+            h.ctx
+                .data(|d| d.get_temp::<Rect>(side::render_button_id(h.tab.id)))
+        };
+        h.page(SidePage::Replay);
         // No render: V only shows a note; "Render HQ" asks the app for one.
         h.frame(vec![v()]);
-        assert!(!h.tab.show_video && h.tab.no_video_note.is_some());
+        assert_ne!(h.tab.view(), SourceKind::Video);
         let at = button(&h).expect("a Render HQ button");
         h.click_at(at.center());
         assert!(h.tab.take_render_request());
         assert!(!h.tab.take_render_request(), "once per press");
         // While it renders: its progress instead of the button.
         h.tab.hq_state = Some(RenderState::Dumping { frame: 0, last: 100 });
-        h.ctx.data_mut(|d| d.remove::<Rect>(render_button_id(h.tab.id)));
+        h.ctx
+            .data_mut(|d| d.remove::<Rect>(side::render_button_id(h.tab.id)));
         h.frame(Vec::new());
         assert!(button(&h).is_none());
         // Failed: the button again.
@@ -1691,17 +1532,120 @@ mod tests {
         h.frame(vec![key(egui::Key::M, Modifiers::NONE)]);
         h.frame(vec![key(egui::Key::Period, Modifiers::NONE)]);
         let frame = h.frame_no();
-        h.frame(vec![v()]);
-        assert!(h.tab.show_video);
+        // (past the 3D view, where the tests run with a disc)
+        while h.tab.view() != SourceKind::Video {
+            let before = h.tab.view();
+            h.frame(vec![v()]);
+            assert_ne!(h.tab.view(), before);
+        }
         assert_eq!(h.frame_no(), frame);
         assert!(!h.playing());
         h.frame(vec![key(egui::Key::Space, Modifiers::NONE)]);
         h.frame(vec![v()]);
-        assert!(!h.tab.show_video);
+        assert_eq!(h.tab.view(), SourceKind::TwoD);
         assert!(h.playing(), "switching doesn't stop playback");
         assert_eq!(h.tab.markers.all().len(), 1);
         // (No GL here, so the video itself never shows: the scene stays 2D.)
         assert!(!h.tab.video_active);
+    }
+
+    fn view_button(h: &Harness, v: SourceKind) -> Rect {
+        let id = transport::button_id(h.tab.id, TransportAction::SetView(v));
+        h.ctx.data(|d| d.get_temp(id)).expect("view button")
+    }
+
+    #[test]
+    fn a_view_that_cannot_be_shown_says_why() {
+        let mut h = Harness::new(fixture("ko-ps-roy-puff-v3.19.1.slp"));
+        assert_eq!(h.tab.view(), SourceKind::TwoD);
+        h.tab.take_prefs_request();
+        let video = view_button(&h, SourceKind::Video);
+        h.click_at(video.center());
+        assert!(h.note().contains("Make HQ video"), "{}", h.note());
+        assert_eq!(h.tab.view(), SourceKind::TwoD);
+        assert_eq!(h.tab.take_prefs_request(), None, "nothing to remember");
+        // Only without a disc (the tests also run with one).
+        if threed::iso_path(None).is_none() {
+            let three = view_button(&h, SourceKind::ThreeD);
+            h.click_at(three.center());
+            assert!(h.note().contains("Melee disc"), "{}", h.note());
+            assert!(h.tab.take_disc_request(), "the app opens the window to choose it");
+            assert_eq!(h.tab.view(), SourceKind::TwoD);
+            h.tab.iso = Some("/nowhere/melee.iso".into());
+            assert_eq!(h.tab.view(), SourceKind::ThreeD, "once there is one");
+        }
+        // The video being made is announced when it's done.
+        h.tab.hq_state = Some(RenderState::Dumping { frame: 50, last: 100 });
+        h.frame(Vec::new());
+        h.tab.hq_state = None;
+        h.tab.hq_video = Some((
+            PathBuf::from("/nowhere/x.mp4"),
+            RenderInfo {
+                start_frame: -123,
+                frame_count: 2607,
+                fps: 60,
+                verified: true,
+                padded_head: 14,
+                padded_tail: 3,
+            },
+        ));
+        h.frame(Vec::new());
+        assert!(h.note().contains("is ready"), "{}", h.note());
+        let video = view_button(&h, SourceKind::Video);
+        h.click_at(video.center());
+        assert_eq!(h.tab.view(), SourceKind::Video);
+        assert_eq!(
+            h.tab.take_prefs_request().unwrap().view,
+            Some(SourceKind::Video),
+            "new tabs start with it"
+        );
+        assert_eq!(
+            h.tab.state().view.source,
+            SourceKind::Video,
+            "and a session keeps it"
+        );
+    }
+
+    #[test]
+    fn a_tab_from_a_session_keeps_its_view() {
+        let mut h = Harness::new(fixture("ko-ps-roy-puff-v3.19.1.slp"));
+        h.tab.set_view(SourceKind::ThreeD);
+        let state = h.tab.state();
+        assert_eq!(state.view.source, SourceKind::ThreeD);
+        let mut again = ViewerTab::from_state(&state, &h.ctx);
+        assert!(!again.is_unsaved());
+        again.prefs = Some(Default::default());
+        again.set_view(SourceKind::TwoD);
+        assert!(again.is_unsaved());
+    }
+
+    #[test]
+    fn tips_show_until_put_away() {
+        let mut h = Harness::new(fixture("ko-ps-roy-puff-v3.19.1.slp"));
+        let id = h.tab.id.with("tips-done");
+        assert!(h.ctx.data(|d| d.get_temp::<Rect>(id)).is_none());
+        h.tab.prefs = Some(Default::default());
+        for _ in 0..3 {
+            h.frame(Vec::new());
+        }
+        let r = h.ctx.data(|d| d.get_temp::<Rect>(id)).expect("Got it");
+        h.click_at(r.center());
+        assert!(h.tab.take_prefs_request().unwrap().tips_done);
+    }
+
+    #[test]
+    fn keys_that_lead_nowhere_say_so() {
+        let mut h = Harness::new(fixture("ko-ps-roy-puff-v3.19.1.slp"));
+        h.frame(vec![key(egui::Key::N, Modifiers::NONE)]);
+        assert!(h.note().contains("No markers"), "{}", h.note());
+        h.frame(vec![key(egui::Key::M, Modifiers::NONE)]);
+        assert!(h.note().contains("Marker added"), "{}", h.note());
+        h.frame(vec![key(egui::Key::M, Modifiers::NONE)]);
+        assert!(h.note().contains("already"), "{}", h.note());
+        h.frame(vec![key(egui::Key::N, Modifiers::NONE)]);
+        assert!(h.note().contains("No marker after"), "{}", h.note());
+        h.frame(vec![key(egui::Key::Delete, Modifiers::NONE)]);
+        assert!(h.note().contains("No drawing"), "{}", h.note());
     }
 
     #[test]
@@ -1973,6 +1917,7 @@ mod tests {
         for _ in 0..3 {
             h.frame(Vec::new());
         }
+        h.page(SidePage::Mistakes);
         let section = h.tab.id.with("mistakes");
         let click = |h: &mut Harness, name: &str| {
             let id = analysis::ui::button_id(section, name);
@@ -2456,8 +2401,19 @@ mod tests {
         assert!(shown(&h));
         seek(&mut h, 600 + layers::AUTO_LAYER_FRAMES + 1);
         assert!(!shown(&h), "3 s later it's gone");
+        // Not shown, so the Delete key leaves it alone.
+        h.frame(vec![key(egui::Key::Delete, Modifiers::NONE)]);
+        assert_eq!(h.tab.overlay.layers().len(), 1);
         h.click_at(rect(&h, "delete").center());
         assert!(h.tab.overlay.layers().is_empty());
+        h.frame(vec![key(egui::Key::Z, Modifiers::CTRL | Modifiers::COMMAND)]);
+        seek(&mut h, 600);
+        h.frame(Vec::new());
+        h.frame(vec![key(egui::Key::Delete, Modifiers::NONE)]);
+        assert!(h.tab.overlay.layers().is_empty(), "{}", h.note());
+        assert!(h.note().contains("Drawing @ 0:10.39"), "{}", h.note());
+        h.frame(vec![key(egui::Key::Z, Modifiers::CTRL | Modifiers::COMMAND)]);
+        assert_eq!(h.tab.overlay.layers().len(), 1, "undo brings it back");
     }
 
     #[test]

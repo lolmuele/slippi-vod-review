@@ -68,7 +68,7 @@ pub fn panel(
     if layers.is_empty() {
         ui.label(
             RichText::new(
-                "No layers yet. Drawing on a frame (D) makes a layer that shows for 3 s from there.",
+                "No drawings yet. D starts drawing; what you draw shows for 3 seconds from that frame. Its layer is then listed here, to change when it shows.",
             )
             .weak(),
         );
@@ -83,7 +83,7 @@ pub fn panel(
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 let del = ui.small_button("×");
                 remember(ui, row_id(id, layer.id, "delete"), &del);
-                if del.on_hover_text("Delete the layer and its drawings").clicked() {
+                if del.on_hover_text("Delete it (undo brings it back)").clicked() {
                     out.push(LayerAction::Delete(layer.id));
                 }
                 let down = ui.add_enabled(pos > 0, egui::Button::new("Down").small());
@@ -280,7 +280,12 @@ fn details(ui: &mut Ui, id: Id, layer: &AnnotationLayer, scene: &Scene, out: &mu
         egui::ComboBox::from_id_salt(id.with((layer.id, "source")))
             .selected_text(source_text(s))
             .show_ui(ui, |ui| {
-                for v in [LayerSource::Any, LayerSource::TwoD, LayerSource::Video] {
+                for v in [
+                    LayerSource::Any,
+                    LayerSource::TwoD,
+                    LayerSource::ThreeD,
+                    LayerSource::Video,
+                ] {
                     ui.selectable_value(&mut s, v, source_text(v));
                 }
             })
@@ -329,7 +334,8 @@ fn source_text(s: LayerSource) -> &'static str {
     match s {
         LayerSource::Any => "any view",
         LayerSource::TwoD => "2D",
-        LayerSource::Video => "video",
+        LayerSource::ThreeD => "3D",
+        LayerSource::Video => "HQ video",
     }
 }
 
@@ -349,8 +355,10 @@ mod tests {
 
     #[test]
     fn layers_drawn_over_the_other_view_are_tagged() {
-        use LayerSource::{Any, TwoD, Video};
-        assert_eq!(other_view_tag(Video, TwoD), Some("video"));
+        use LayerSource::{Any, ThreeD, TwoD, Video};
+        assert_eq!(other_view_tag(TwoD, ThreeD), Some("2D"));
+        assert_eq!(other_view_tag(ThreeD, TwoD), Some("3D"));
+        assert_eq!(other_view_tag(Video, TwoD), Some("HQ video"));
         assert_eq!(other_view_tag(TwoD, Video), Some("2D"));
         assert_eq!(other_view_tag(TwoD, TwoD), None);
         assert_eq!(other_view_tag(Any, Video), None);

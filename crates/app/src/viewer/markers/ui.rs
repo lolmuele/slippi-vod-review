@@ -39,7 +39,7 @@ pub fn list(
     let mut out = Vec::new();
     if markers.is_empty() {
         let hint = match add_key {
-            Some(k) => format!("No markers yet. Press {k} to add one at the current frame."),
+            Some(k) => format!("No markers yet. {k} adds one on the frame you see."),
             None => "No markers yet.".to_string(),
         };
         ui.label(RichText::new(hint).weak());

@@ -104,7 +104,7 @@ It is written so that independent agents can each pick up one step, finish it, a
 | 10.1 | Shareable sessions (was F.1) | 4.2, 9.7 | done (Windows by tests only) |
 | 10.2 | Student profiles (was F.5) | 9.8, 4.1 | done |
 | 11.1 | Easier start: top bar, first-run window, library, one disc for everything | 8.2, 10.2 | done |
-| 11.2 | Viewer for newcomers: side panel pages, visible view switch, first tips | 11.1 | todo |
+| 11.2 | Viewer for newcomers: side panel pages, visible view switch, first tips | 11.1 | done |
 | 11.3 | User guide for brand-new users, on GitHub and in the app | 11.2 | todo |
 | I.1 | Fix the issues the owner recorded in `issues.txt` (the last step) | every step above | done (until the owner adds new issues) |
 | F.x | Future work (see §11) | — | later |
@@ -302,6 +302,8 @@ but they aren't tested), live spectating of games in progress.
 | 2026-12-23 | 10.2 **a student is a player filter** (their codes with a vertical bar between), so their games, sessions and report all come from the browser's own matching | One rule for whose game it is; two would disagree sooner or later |
 | 2026-12-23 | One disc for every part of the app: `app::disc::path` (settings, then `SVR_MELEE_ISO`, then Slippi Launcher's) | The 3D view and the frame data ignored a disc that only Slippi Launcher knew, while the Dolphin window said it was found |
 | 2026-12-23 | The top bar has the menus Session, Settings and Help, and beside them only what can be done with the replay shown | Ten buttons in a row said nothing to somebody new; settings are looked for under "Settings" |
+| 2026-12-23 | A tab *wants* a view and shows the best one it can (`tab/views.rs`): 3D without a disc is 2D, until there is a disc | New tabs can start in 3D for everybody, and nothing has to be asked first |
+| 2026-12-23 | Session format 2: a tab's view and a drawing's view can be `threeD` | Drawings over 3D were saved as 2D and pointed at the wrong place there. Older files open as before; `v0.1.0-rc.1` says that the file is from a newer version |
 
 ---
 
@@ -1424,10 +1426,10 @@ the words the app uses; there is no help.
 ### 11.2 Viewer for newcomers
 - **Touches:** `crates/app/src/viewer/tab/`, `crates/app/src/viewer/{analysis,events,markers}/ui.rs`, `crates/core/src/settings.rs`, `crates/core/src/session.rs`
 - **Do:**
-  - [ ] The side panel in pages instead of one long scroll.
-  - [ ] 2D / 3D / HQ video as a switch that is always in view; new tabs open in the view used last (3D when there is a disc).
-  - [ ] A line of first tips until it's dismissed; notes that say what happened (a marker was added) and what's missing.
-  - [ ] Verdict classes, event types and results explained where they are shown.
+  - [x] The side panel in pages instead of one long scroll.
+  - [x] 2D / 3D / HQ video as a switch that is always in view; new tabs open in the view used last (3D when there is a disc).
+  - [x] A line of first tips until it's dismissed; notes that say what happened (a marker was added) and what's missing.
+  - [x] Verdict classes, event types and results explained where they are shown.
 - **Done when:** mistakes, events, markers and the 3D view are each one click away, and a click that can't work says why.
 
 ### 11.3 User guide
@@ -3123,3 +3125,11 @@ _(Append here: gotchas, deviations from the plan, things the next agent must kno
   - Texts name things by what they do for the reader: "Make HQ video", not "Render HQ"; "Melee disc and Dolphin", not "Dolphin".
   - A window's top edge stays where it is when it grows. Centred by its middle, the button under the pointer moved away.
   - Not tried by hand: Windows, and the file dialogs.
+- **11.2 (viewer for newcomers, 2026-12-23):**
+  - `viewer/tab/side.rs`: the panel's pages. Tests open one with `Harness::page` before they click in it.
+  - `viewer/tab/views.rs`: `ViewerTab::view()` is what's on screen, `set_view` sets it, `view_problem` says why one can't be shown.
+    `ViewerPrefs` (view, page, tips) is kept in the settings; the app hands it to the tab shown and stores changes.
+  - `ViewerTab::say` shows a note over the view for 3.5 s. Use it whenever a key or button can't do anything.
+  - `Delete` removes the drawing shown; with that, no command is reserved for later any more, and `CommandDef::available` is gone.
+  - Drawings made over 3D before this step say "2D" and don't show over 3D: set "Over" to 3D.
+  - The event thresholds still have no window: only the settings file changes them.

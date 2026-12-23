@@ -3,7 +3,9 @@
 //! over them ([`judge`]), which is what everything shows and counts.
 
 use std::collections::BTreeSet;
-use svr_analysis::attribution::{self, Attribution, CLASSES, SUBCATEGORIES, subcategory};
+use svr_analysis::attribution::{
+    self, Attribution, CLASSES, DECISION, EXECUTION, OUTPLAYED, SUBCATEGORIES, TRADE, subcategory,
+};
 use svr_analysis::framedata::FrameData;
 use svr_analysis::habits::{self, Choice};
 use svr_analysis::punish_quality::{self, Benchmark, Report};
@@ -192,6 +194,21 @@ pub fn kind_name<'a>(class: &'a str, sub: Option<&'a str>) -> &'a str {
 
 pub fn class_name(class: &str) -> &str {
     CLASSES.iter().find(|(id, _)| *id == class).map_or(class, |c| c.1)
+}
+
+/// What a class means, for somebody who sees the word for the first time (11.2).
+pub fn class_explained(class: &str) -> &'static str {
+    match class {
+        EXECUTION => {
+            "They tried the right thing and the input didn't work: a missed L-cancel or tech, for example"
+        }
+        DECISION => {
+            "The action came out, but it was the wrong one: a move that hit nothing, a roll the opponent waited for"
+        }
+        OUTPLAYED => "No mistake stands out: the opponent was better there",
+        TRADE => "Both were hit at the same time",
+        _ => "What the replay shows isn't enough to say why",
+    }
 }
 
 /// Every verdict with its review, by frame. Reviews of punishes that weren't found (any more) are

@@ -222,6 +222,23 @@ impl Overlay {
         self.history.redo(&mut self.layers);
     }
 
+    /// Delete the layer drawn into if it's shown, else the top one shown. Returns its name.
+    pub fn delete_shown(&mut self) -> Option<String> {
+        let active = self.shown.iter().find(|&&i| {
+            self.layers
+                .get(i)
+                .is_some_and(|l| Some(l.id) == self.active && !l.shapes.is_empty())
+        });
+        let i = *active.or_else(|| self.shown.iter().max())?;
+        let (id, name) = self.layers.get(i).map(|l| (l.id, l.name.clone()))?;
+        self.gesture = None;
+        self.text = None;
+        self.shown.clear();
+        self.rule_shown.clear();
+        self.apply(LayerAction::Delete(id));
+        Some(name)
+    }
+
     fn commit(&mut self, shape: Shape) {
         self.history.record(self.layers.clone());
         let i = self.target_layer();

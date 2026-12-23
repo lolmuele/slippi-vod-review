@@ -7,11 +7,13 @@
 use crate::app::keybinds::{CommandId, Keymap};
 use crate::viewer::playback::{Clock, PlaybackController};
 use crate::viewer::sources::video::Sound;
+use crate::viewer::tab::views::{VIEWS, view_name};
 use eframe::egui::{
     self, Align, Color32, FontId, Id, Layout, Pos2, Rect, Response, Sense, Shape, Stroke, Ui, pos2, vec2,
 };
 use svr_core::Frame;
 use svr_core::consts::{SKIP_LARGE, SKIP_SMALL, SPEED_PRESETS, format_frame_time};
+use svr_core::types::SourceKind;
 
 /// Something the user asked the viewer to do.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -34,6 +36,8 @@ pub enum TransportAction {
     Faster,
     SetSpeed(f32),
     Seek(Frame),
+    /// 2D, 3D or the HQ video (11.2).
+    SetView(SourceKind),
     ToggleSidePanel,
     ToggleFullscreen,
     LeaveFullscreen,
@@ -64,7 +68,7 @@ pub fn apply<C: Clock>(pb: &mut PlaybackController<C>, action: TransportAction) 
         SetSpeed(s) => pb.set_speed(s),
         Seek(f) => pb.seek(f),
         ToggleSidePanel | ToggleFullscreen | LeaveFullscreen | ToggleDrawMode | TogglePresentation
-        | ToggleMute | SetVolume(_) => {
+        | ToggleMute | SetVolume(_) | SetView(_) => {
             return false;
         }
     }
@@ -128,13 +132,18 @@ pub struct BarState {
     pub presenting: bool,
     /// The sound, while the HQ video or the 3D view with its sounds is shown (the 2D view has none).
     pub sound: Option<Sound>,
+    /// The view on screen, and why each of [`VIEWS`] can't be shown, if it can't.
+    pub view: SourceKind,
+    pub view_problems: [Option<String>; 3],
+    /// How far the HQ video is (0–1), while it's being made.
+    pub video_progress: Option<f32>,
 }
 
 /// Draw the bar and return what was clicked. With `state == None` (replay still loading or
 /// unreadable) the playback controls are disabled.
 pub fn bar(ui: &mut Ui, tab: Id, state: Option<&BarState>, keys: &Keymap) -> Vec<TransportAction> {
     let mut actions = Vec::new();
-    let s = state.unwrap_or(&BarState {
+    let nothing = BarState {
         frame: svr_core::consts::FIRST_FRAME,
         first_frame: svr_core::consts::FIRST_FRAME,
         last_frame: svr_core::consts::FIRST_FRAME,
@@ -145,7 +154,11 @@ pub fn bar(ui: &mut Ui, tab: Id, state: Option<&BarState>, keys: &Keymap) -> Vec
         draw_mode: false,
         presenting: false,
         sound: None,
-    });
+        view: SourceKind::TwoD,
+        view_problems: Default::default(),
+        video_progress: None,
+    };
+    let s = state.unwrap_or(&nothing);
     let ready = state.is_some();
     // Both groups on one row when they fit (their widths from the last frame), else the right
     // group gets its own row: an overflowing row widened the panel's content, and the timeline
@@ -161,7 +174,7 @@ pub fn bar(ui: &mut Ui, tab: Id, state: Option<&BarState>, keys: &Keymap) -> Vec
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 4.0;
             widths.0 = left_group(ui, tab, s, ready, keys, &mut actions);
-            widths.1 = right_group(ui, tab, s, keys, &mut actions);
+            widths.1 = right_group(ui, tab, s, ready, keys, &mut actions);
         });
     } else {
         // Wrapped if even the left group alone is too wide. Its width is kept from the one-row
@@ -172,7 +185,7 @@ pub fn bar(ui: &mut Ui, tab: Id, state: Option<&BarState>, keys: &Keymap) -> Vec
         });
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 4.0;
-            widths.1 = right_group(ui, tab, s, keys, &mut actions);
+            widths.1 = right_group(ui, tab, s, ready, keys, &mut actions);
         });
     }
     if widths != (left_w, right_w) {
@@ -320,7 +333,14 @@ fn sound_controls(ui: &mut Ui, tab: Id, sound: Sound, keys: &Keymap, actions: &m
 }
 
 /// Side panel, presentation, draw mode and fullscreen, right-aligned. Returns the buttons' width.
-fn right_group(ui: &mut Ui, tab: Id, s: &BarState, keys: &Keymap, actions: &mut Vec<TransportAction>) -> f32 {
+fn right_group(
+    ui: &mut Ui,
+    tab: Id,
+    s: &BarState,
+    ready: bool,
+    keys: &Keymap,
+    actions: &mut Vec<TransportAction>,
+) -> f32 {
     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
         use TransportAction::*;
         let (icon, text) = if s.fullscreen {
@@ -358,7 +378,7 @@ fn right_group(ui: &mut Ui, tab: Id, s: &BarState, keys: &Keymap, actions: &mut 
         let text = if s.presenting {
             "Leave presentation mode"
         } else {
-            "Present: no editing chrome, ← / → go from marker to marker"
+            "Present: only the replay and your drawings; ← / → go from marker to marker"
         };
         let r = icon_button_sel(
             ui,
@@ -382,17 +402,52 @@ fn right_group(ui: &mut Ui, tab: Id, s: &BarState, keys: &Keymap, actions: &mut 
             let text = if s.side_panel {
                 "Hide the side panel"
             } else {
-                "Show the side panel (replay, display, markers, layers, events)"
+                "Show the side panel (mistakes, events, notes, replay)"
             };
             let r = icon_button(ui, button_id(tab, ToggleSidePanel), Icon::SidePanel, None);
             if r.on_hover_text(tip(keys, text, CommandId::SidePanel)).clicked() {
                 actions.push(ToggleSidePanel);
             }
         }
+        if ready && !s.presenting {
+            ui.separator();
+            view_switch(ui, tab, s, keys, actions);
+        }
     })
     .response
     .rect
     .width()
+}
+
+/// "2D | 3D | HQ video". One that can't be shown is weak, and a click on it says why. (Laid out
+/// from the right, like the group it is in.)
+fn view_switch(ui: &mut Ui, tab: Id, s: &BarState, keys: &Keymap, actions: &mut Vec<TransportAction>) {
+    for (v, problem) in VIEWS.into_iter().zip(&s.view_problems).rev() {
+        let on = s.view == v;
+        let mut text = view_name(v).to_string();
+        if let (SourceKind::Video, Some(p)) = (v, s.video_progress) {
+            text += &format!(" {:.0} %", p * 100.0);
+        }
+        let mut text = egui::RichText::new(text);
+        if problem.is_some() {
+            text = text.weak();
+        }
+        let what = match v {
+            SourceKind::TwoD => "Shapes on a simple stage",
+            SourceKind::ThreeD => "The stage and characters from your Melee disc, with the game's sounds",
+            SourceKind::Video => "The recording from the real game",
+        };
+        let what = match problem {
+            Some(p) => format!("{what}.\n{p}."),
+            None => format!("{}.", tip(keys, what, CommandId::SwitchSource)),
+        };
+        let r = ui.selectable_label(on, text).on_hover_text(what);
+        let id = button_id(tab, TransportAction::SetView(v));
+        ui.data_mut(|d| d.insert_temp(id, r.rect));
+        if r.clicked() && !on {
+            actions.push(TransportAction::SetView(v));
+        }
+    }
 }
 
 /// "Playback speed (slower [, faster ], 1× \)" with the current keys.
@@ -712,7 +767,7 @@ mod tests {
         // Every playback command that's available does something in the viewer.
         for d in COMMANDS {
             if d.group == crate::app::keybinds::commands::Group::Playback {
-                assert!(d.available && for_command(d.cmd).is_some(), "{}", d.id);
+                assert!(for_command(d.cmd).is_some(), "{}", d.id);
             }
         }
     }
@@ -799,6 +854,9 @@ mod tests {
             draw_mode: false,
             presenting: false,
             sound: None,
+            view: SourceKind::TwoD,
+            view_problems: Default::default(),
+            video_progress: None,
         };
         let mute = button_id(tab, TransportAction::ToggleMute);
         let mut time = 0.0;

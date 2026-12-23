@@ -12,7 +12,7 @@ use crate::viewer::sources::twod::camera::CameraMode;
 use eframe::egui;
 use serde_json::{Map, Value};
 use svr_core::consts::FIRST_FRAME;
-use svr_core::types::{ReplayRef, SourceKind, VerdictReview, ViewState, ViewerTabState};
+use svr_core::types::{ReplayRef, VerdictReview, ViewState, ViewerTabState};
 use uuid::Uuid;
 
 /// What a tab knows about the session it belongs to.
@@ -62,6 +62,7 @@ impl ViewerTab {
         tab.overlay.set_layers(state.layers.clone());
         let display = TabDisplay::from_map(&state.view.display);
         tab.set_display(display);
+        tab.set_view(state.view.source);
         // An empty list means the defaults (and is what tabs saved before 5.2 have), unless
         // the user switched every type off.
         let types = &state.view.enabled_event_types;
@@ -114,7 +115,7 @@ impl ViewerTab {
             view: ViewState {
                 frame,
                 speed,
-                source: SourceKind::TwoD,
+                source: self.saved_view(),
                 enabled_event_types: self.events.saved_list(&self.event_prefs),
                 display: with_popup_types(
                     self.display().merge_into(&self.session.display_base),
@@ -145,7 +146,7 @@ impl ViewerTab {
             layers: self.overlay.layers(),
             reviews: self.analysis.reviews(),
             display: self.display(),
-            source: SourceKind::TwoD,
+            source: self.saved_view(),
             event_types: &event_types,
             popup_types: popup_types.as_deref(),
         };

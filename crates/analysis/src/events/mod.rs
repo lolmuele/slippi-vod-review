@@ -80,7 +80,7 @@ pub const EVENT_TYPES: [EventType; 15] = [
     ty(
         "long-punish",
         "Long punish",
-        "A punish with at least the set number of hits or the set damage (both in the settings).",
+        "A punish of at least 4 hits or 40 %, unless the settings file says otherwise.",
         [245, 158, 11],
         true,
     ),
@@ -122,7 +122,7 @@ pub const EVENT_TYPES: [EventType; 15] = [
     ty(
         "tech-chase",
         "Tech chase",
-        "A player techs or misses a tech, and the opponent hits or grabs them soon after (the time is in the settings).",
+        "A player techs or misses a tech, and the opponent hits or grabs them within a second.",
         [59, 130, 246],
         true,
     ),
@@ -143,7 +143,7 @@ pub const EVENT_TYPES: [EventType; 15] = [
     ty(
         "shield-pressure",
         "Shield pressure",
-        "A player hits the opponent's shield several times in a row (how many is in the settings).",
+        "A player hits the opponent's shield three or more times in a row.",
         [6, 182, 212],
         false,
     ),
