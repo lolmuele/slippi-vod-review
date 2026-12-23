@@ -28,6 +28,7 @@
 //! # Ok::<(), svr_replay::ReadError>(())
 //! ```
 
+pub mod agreement;
 mod case;
 mod decision;
 mod execution;
