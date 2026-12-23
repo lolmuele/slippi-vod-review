@@ -9,10 +9,15 @@
 //! 2. **execution**: a missed technique (9.1) in the frames before the hit that *caused* it: they were hit in the
 //!    lag, the state or the action the miss left them in, and the clean version would have been out of it. A
 //!    miss that didn't cost anything is left to the next rules.
-//! 3. **decision**: `unsafe-on-shield`, `whiffed-move`, `held-shield`, `committal-option-read`, `ran-into-hitbox`,
-//!    in this order.
-//! 4. **outplayed**: they were free to act and committed to nothing for the whole window.
-//! 5. **unclear**: anything else. Better no verdict than a wrong one: the coach decides (9.7).
+//! 3. **outplayed** by a projectile while free to act, or in a move that couldn't have hit yet.
+//! 4. **decision**: `unsafe-on-shield`, `whiffed-move`, `held-shield`, `committal-option-read`, `ran-into-hitbox`,
+//!    in this order. A move only whiffed if the opponent went for it after it could have hit; before that, both
+//!    swung and one won (**outplayed**).
+//! 5. **outplayed**: they were free to act and committed to nothing for the whole window. A wavedash that worked
+//!    is movement, not a commitment.
+//! 6. **unclear**: anything else. Better no verdict than a wrong one: the coach decides (9.7).
+//!
+//! The rules were tuned on games the owner reviewed (step 9.10; numbers in R4 §7).
 //!
 //! Every [`Attribution`] says how sure it is ([`Confidence`]) and which frames show it. With the disc's
 //! frame data (9.3) it can also tell a move that whiffed from one that was hit before it came out, find
@@ -110,7 +115,7 @@ pub const SUBCATEGORIES: [Subcategory; 21] = [
     sub(DECISION, "other-decision", "Other decision", "A decision mistake that isn't in this list.", false),
     sub(OUTPLAYED, "beaten-in-neutral", "Beaten in neutral", "Did nothing wrong in particular: the opponent's approach or poke won.", true),
     sub(OUTPLAYED, "covered-mixup", "Covered mix-up", "The opponent covered every option, or guessed right.", false),
-    sub(OUTPLAYED, "projectile", "Projectile", "Hit by a projectile while free to act.", true),
+    sub(OUTPLAYED, "projectile", "Projectile", "Hit by a projectile while free to act, or before their own move could hit.", true),
     sub(OUTPLAYED, "counter-hit", "Counter hit", "Hit back in the middle of their own punish.", false),
     sub(UNCLEAR, "intentional", "Intentional", "Not a real attempt: quitting, a handwarmer.", true),
 ];

@@ -5,8 +5,8 @@ that tell it apart and the module that already computes them; a frame data recom
 user's own ISO at runtime with the readers `crates/render3d` already has; check it against libmelee's LGPL table
 in tests); and a labelling sheet of every conversion and lost stock in the four 1v1 fixtures
 ([`test/fixtures/R4-labels.csv`](../../test/fixtures/R4-labels.csv), 33 rows) with a machine pre-guess and empty
-columns for the coach. **The labels themselves, and so every agreement number, wait on the owner.** The
-reliability column in §6 is a prediction, not a measurement.
+columns for the coach. **The owner has since reviewed six games in the app instead: §7, Results.** The
+reliability column in §6 is the prediction made before that.
 
 ## 1. What gets labelled
 
@@ -283,6 +283,41 @@ SVR_MELEE_ISO=<melee.iso> cargo run --release -p svr-analysis --example agreemen
 It prints how often class and subcategory agree, by what the app said and by how sure it was, what it mistook for what,
 and how much of each class you looked at. The app's answer was on screen, so expect the numbers to flatter it. The sheet
 stays the stricter test.
+
+### Results (step 9.10, 2026-12-23)
+
+The owner reviewed 106 punishes in six of their own games (six matchups, eleven characters) in the app. In one game they went through
+every punish, in the others through the mistakes the app listed. The rules were then changed, so there are two columns. **The
+second one is measured on the games the rules were tuned on: expect less on others.** A check on fresh games is still to come.
+
+| | Before | After (same games) |
+|---|---|---|
+| Verdicts that count (the app decided, the coach could say) | 87 | 86 |
+| Right class | 72 % (63) | 90 % (77) |
+| Right class and subcategory | 61 % (53) | 85 % (73) |
+| `whiffed-move`, right class | 73 % (24 of 33) | 92 % (22 of 24) |
+| `committal-option-read`, right class | 46 % (6 of 13) | 67 % (2 of 3) |
+| `ran-into-hitbox`, right class | 33 % (1 of 3) | 100 % (1 of 1) |
+| `held-shield`, right class | 88 % (7 of 8) | 100 % (11 of 11) |
+| `unsafe-on-shield`, right class | 100 % (8 of 8) | 100 % (8 of 8) |
+| `missed-l-cancel`, right class | 83 % (10 of 12) | 83 % (10 of 12) |
+| `failed-wavedash`, right class | 80 % (4 of 5) | 100 % (8 of 8) |
+
+What was wrong, and what the rules say now:
+
+- **A move whiffed only if the opponent went for it after it could have hit.** When their attack had started before, both swung
+  and one won: `beaten-in-neutral`. This needs the disc's frame data.
+- **A projectile** hits whoever is in the way: also somebody in a move that couldn't have hit yet.
+- **A wavedash that worked is movement**, no option the opponent read. One that failed counts for as long as it leaves the player
+  stuck (that can be 60 frames, more than the window), but not when they were hit so soon that a clean one would have been hit too.
+- **A roll or jump out of shield just before the hit** is a shield held too long; a roll that started after the
+  opponent's move was not read.
+- **Ran into a hitbox** only when the player chose to go there after it was out.
+
+What the labels can't say: the app's answer was on screen; `outplayed` and `unclear` were reviewed in one game only, so what the rules
+miss is hardly measured. In that game the coach could name a reason for 15 of the 17 `unclear` ones, mostly hits in the middle of
+the player's own punish, for many different reasons: no rule fits those yet. Over 870 games the new rules turn a quarter of the
+`whiffed-move` verdicts into `beaten-in-neutral` and leave as many `unclear` as before.
 
 ### Getting to ~100 rows
 
