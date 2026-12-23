@@ -101,7 +101,7 @@ It is written so that independent agents can each pick up one step, finish it, a
 | 9.7 | Analysis tracks in the viewer + coach confirm/override | 9.2, 5.2, 5.3 | done |
 | 9.8 | Student report across replays | 9.2, 9.4, 9.6 | done |
 | 9.9 | Measure the verdicts against the coach's reviews | 9.7 | done (the numbers wait for the owner's reviews, R4) |
-| 10.1 | Shareable sessions (was F.1) | 4.2, 9.7 | in progress |
+| 10.1 | Shareable sessions (was F.1) | 4.2, 9.7 | done (Windows by tests only) |
 | 10.2 | Student profiles (was F.5) | 9.8, 4.1 | todo |
 | I.1 | Fix the issues the owner recorded in `issues.txt` (the last step) | every step above | done (until the owner adds new issues) |
 | F.x | Future work (see §11) | — | later |
@@ -292,6 +292,9 @@ but they aren't tested), live spectating of games in progress.
 | 2026-12-23 | **6.5 is dropped; F.1 and F.5 become steps 10.1 and 10.2** (the owner) | Dolphin renders and the live 3D view already cover what 6.5 was for |
 | 2026-12-23 | **9.2's accuracy is measured from reviews made in the app** (9.7), not from the R4 sheet (the owner); new step 9.9 | Much quicker for the coach, on games they know. The cost: they see the app's answer first, which may sway them a little |
 | 2026-12-23 | **The first published version is the pre-release `v0.1.0-rc.1`** (the owner) | To be tried on Windows before a normal release |
+| 2026-12-23 | 10.1 **a `.svrpack` is unpacked to a folder of its own in the app's data folder, named by the pack's hash**; the same pack again opens that copy | The person who got it can save their own changes and doesn't lose them by opening the file again. Next to the pack would litter (or fail in) a downloads folder |
+| 2026-12-23 | 10.1 **nothing in a pack is believed**: only entries named exactly as we name them, limited sizes, and replay paths that aren't in the pack are cut to a file name | A pack comes from somebody else. On Windows even looking for `\\\\server\\share` sends the user's login there |
+| 2026-12-23 | 10.1 new dependency **`zip`** (MIT), deflate only, in pure Rust | A format anybody can look into; every other method is switched off |
 
 ---
 
@@ -1377,11 +1380,11 @@ Ground rules for every step here:
 ### 10.1 Shareable sessions
 - **Touches:** `crates/core/src/session/`, `crates/app/src/session/`
 - **Do:**
-  - [ ] "Export session…": one `.svrpack` file (a zip) with the session and its replays, optionally the HQ renders; made on a
+  - [x] "Export session…": one `.svrpack` file (a zip) with the session and its replays, optionally the HQ renders; made on a
         background thread. No paths of the coach's computer in it.
-  - [ ] Opening a `.svrpack` (the button, a dropped file, the command line) unpacks it to a folder of its own and opens the session, replays linked.
-  - [ ] A pack comes from somebody else: no file leaves its folder, sizes are limited, damaged packs give a message.
-  - [ ] Optional: a read-only "student mode".
+  - [x] Opening a `.svrpack` (the button, a dropped file, the command line) unpacks it to a folder of its own and opens the session, replays linked.
+  - [x] A pack comes from somebody else: no file leaves its folder, sizes are limited, damaged packs give a message.
+  - [ ] Optional (not built): a read-only "student mode".
 - **Done when:** a session exported on one computer opens on another that has none of the replays, with every drawing, marker and
   review in place.
 
@@ -3052,3 +3055,14 @@ _(Append here: gotchas, deviations from the plan, things the next agent must kno
   - Verdicts are worked out again with today's rules, so after changing a rule the same session shows whether it got better.
     Reviews whose punish is no longer found are counted apart. It uses the default event thresholds, not the user's.
   - Dismissed reviews and those the coach left unclear are neither right nor wrong; the app's own `unclear` is "undecided".
+- **10.1 (shareable sessions, 2026-12-23):**
+  - `crates/app/src/session/pack.rs`: `export` and `import`, on threads of their own (`Sessions::export_to`, `unpack`), so that a big pack
+    doesn't hold up saving. "Export to share…" is in the Session menu. Packs open like sessions: Open…, a drop, `--session`.
+  - HQ renders are optional; they go into the student's render cache unless that has its own of the same replay.
+  - A replay that wasn't found, or changed since, isn't in the pack; the message names it. Its tab still goes along.
+  - Unpacked packs stay in `<data folder>/packs` until somebody deletes them; there is no button for it yet.
+  - A plain `.svrsession` from somebody else still has its paths believed (4.2), so share packs.
+  - File dialogs go through the desktop portal: on a private Xvfb they'd open on the user's real desktop. Don't click them in tests.
+- **First pre-release (2026-12-23):** `v0.1.0-rc.1`. In its first run the AppImage crashed once with "Bus error" at the start on the Ubuntu
+  24.04 runner (mounted through FUSE); the job passed when run again, and the same file started 60 of 60 times on the
+  development PC. Not explained. If it comes back, get a core dump before running it again.

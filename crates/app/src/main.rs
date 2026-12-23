@@ -1,6 +1,6 @@
 //! slippi-vod-review: a desktop app for reviewing Slippi replays with students.
 //!
-//! Usage: `slippi-vod-review [--video <file>] [--smoke-test] [--session <file.svrsession>] [--replay <file.slp>... [--frame <n>] [--3d] [--hq-video <render.mp4> [--video-check]] [--screenshot <out.ppm>]]`
+//! Usage: `slippi-vod-review [--video <file>] [--smoke-test] [--session <file.svrsession|file.svrpack>] [--replay <file.slp>... [--frame <n>] [--3d] [--hq-video <render.mp4> [--video-check]] [--screenshot <out.ppm>]]`
 //!
 //! The Library tab lists the replays; opening one shows it in a viewer tab of its own. The open
 //! tabs can be saved as a session and opened again (`--session` opens one at start). `--video` plays
@@ -86,7 +86,7 @@ struct Args {
     video_check: bool,
 }
 
-const USAGE: &str = "usage: slippi-vod-review [--video <file>] [--smoke-test] [--session <file.svrsession>] [--replay <file.slp>... [--frame <n>] [--3d] [--hq-video <render.mp4> [--video-check]] [--screenshot <out.ppm>]]";
+const USAGE: &str = "usage: slippi-vod-review [--video <file>] [--smoke-test] [--session <file.svrsession|file.svrpack>] [--replay <file.slp>... [--frame <n>] [--3d] [--hq-video <render.mp4> [--video-check]] [--screenshot <out.ppm>]]";
 
 fn parse_args() -> Result<Args, String> {
     let mut args = Args {
