@@ -128,15 +128,16 @@ fn filters(ui: &mut Ui, id: Id, f: &mut Filter, players: &[Named]) {
             });
         for p in players {
             let mut on = f.port.is_none_or(|q| q == p.port);
+            let only = f.port == Some(p.port);
             let r = ui
-                .toggle_value(&mut on, RichText::new(format!("P{}", p.port + 1)).color(p.color))
-                .on_hover_text(format!("{}'s", p.name));
+                .toggle_value(&mut on, RichText::new(&p.name).color(p.color))
+                .on_hover_text(if only {
+                    "Show both players' again".to_string()
+                } else {
+                    format!("Show only what {} was punished for", p.name)
+                });
             if r.clicked() {
-                // With two players: a click leaves the other one, or brings both back.
-                f.port = match f.port {
-                    None => players.iter().find(|q| q.port != p.port).map(|q| q.port),
-                    Some(_) => None,
-                };
+                f.port = (!only).then_some(p.port);
             }
             remember(ui, id, &format!("p{}", p.port + 1), &r);
         }

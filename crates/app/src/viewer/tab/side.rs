@@ -2,6 +2,7 @@
 //! played, and what the view shows). The page last used is kept for every tab.
 
 use super::*;
+use crate::app::help;
 use svr_core::settings::SidePage;
 
 const PAGES: [(SidePage, &str, &str); 4] = [
@@ -48,6 +49,15 @@ impl ViewerTab {
                     page = p;
                 }
             }
+            help::button(
+                ui,
+                match page {
+                    SidePage::Mistakes => help::Page::Mistakes,
+                    SidePage::Events => help::Page::Events,
+                    SidePage::Notes => help::Page::Notes,
+                    SidePage::Replay => help::Page::Watching,
+                },
+            );
         });
         self.update_prefs(|p| p.page = page);
         ui.separator();
@@ -139,7 +149,10 @@ impl ViewerTab {
         let view = self.view();
         display_options(ui, &mut self.source, view);
         ui.separator();
-        ui.heading("HQ video");
+        ui.horizontal(|ui| {
+            ui.heading("HQ video");
+            help::button(ui, help::HQ_VIDEOS);
+        });
         if video_section(ui, self.id, self.hq_video.is_some(), self.hq_state.as_ref()) {
             self.render_request = true;
         }
@@ -169,6 +182,10 @@ impl ViewerTab {
                 ui.label(
                     "\"Mistakes\" on the right says why each punish happened. Rest the mouse on anything to read what it is.",
                 );
+                if let Some(k) = keys.label(CommandId::Help) {
+                    crate::app::keybinds::ui::keycap(ui, &k);
+                    ui.label("opens the guide.");
+                }
                 let r = ui.button("Got it");
                 ui.ctx()
                     .data_mut(|d| d.insert_temp(self.id.with("tips-done"), r.rect));

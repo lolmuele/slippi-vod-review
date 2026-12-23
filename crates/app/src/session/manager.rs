@@ -1109,6 +1109,7 @@ impl Sessions {
                     {
                         self.pick(&ctx, Pick::Open);
                     }
+                    crate::app::help::button(ui, crate::app::help::Page::Sessions);
                     if !self.recent.is_empty() {
                         ui.weak("Recent:");
                     }

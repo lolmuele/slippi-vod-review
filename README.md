@@ -5,8 +5,13 @@ from several folders, scrub frame by frame, draw on the replay, set markers that
 drawings, auto-mark game events (stocks taken, long punishes, edgeguards, …), save prepared review
 sessions, and take over a player's position to show the options they had.
 
-**Status:** early development. See [plan.md](plan.md) for the step-by-step implementation plan, and
-[AGENTS.md](AGENTS.md) for how contributors (human or AI) pick up work.
+![A replay in the viewer, with the mistakes the app found beside it](docs/guide/pictures/viewer.png)
+
+**New here? Read the [guide](docs/guide/README.md).** It starts with the download and explains everything the app does. The same
+pages are in the app: press `F1`.
+
+**Status:** test versions. Contributors (human or AI): [plan.md](plan.md) is the step-by-step implementation plan, and
+[AGENTS.md](AGENTS.md) says how to pick up work.
 
 ## Installing
 

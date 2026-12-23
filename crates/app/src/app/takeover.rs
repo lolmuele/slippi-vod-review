@@ -364,6 +364,7 @@ impl TakeOverWindow {
                     ui.label("There is no player to take over in this replay.");
                     return;
                 };
+                crate::app::help::button(ui, crate::app::help::TAKE_OVER);
                 ui.label(format!(
                     "Play on from {} (frame {}) in Dolphin, with your controller.",
                     format_frame_time(here.frame),

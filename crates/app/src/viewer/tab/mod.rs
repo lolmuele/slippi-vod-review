@@ -582,7 +582,9 @@ impl ViewerTab {
         let fullscreen = Self::is_fullscreen(&ctx);
         let mut actions = Vec::new();
         for &cmd in commands {
-            if cmd == CommandId::Back && self.overlay.draw_mode() {
+            if cmd == CommandId::Back && self.editing_marker.is_some() {
+                self.editing_marker = None; // Esc closes the marker's window first
+            } else if cmd == CommandId::Back && self.overlay.draw_mode() {
                 self.overlay.set_draw_mode(false); // Esc leaves draw mode before fullscreen
             } else if cmd == CommandId::Back && self.presenting() {
                 self.set_presenting(false); // then presentation mode
@@ -939,6 +941,11 @@ impl ViewerTab {
         if cmd == CommandId::BindDrawings {
             let on = !self.marker_rt.bind_drawings();
             self.marker_rt.set_bind_drawings(on);
+            self.say(if on {
+                "Drawings now belong to the marker you are on: playback stops there and shows them"
+            } else {
+                "Drawings no longer belong to a marker: they show for 3 seconds"
+            });
             return true;
         }
         let Some(frame) = self.playback.as_ref().map(PlaybackController::frame) else {
@@ -2356,6 +2363,10 @@ mod tests {
         let r = rect(&h, 300, "edit");
         h.click_at(r.center());
         assert!(h.tab.editing_marker.is_some());
+        h.frame(vec![key(egui::Key::Escape, Modifiers::NONE)]);
+        assert_eq!(h.tab.editing_marker, None, "Esc closes the editor");
+        let r = rect(&h, 300, "edit");
+        h.click_at(r.center());
         let r = rect(&h, 300, "delete");
         h.click_at(r.center());
         assert_eq!(marker_frames(&h), [600]);
@@ -2523,6 +2534,7 @@ mod tests {
         let marker = h.tab.markers.all()[0].id;
         h.frame(vec![key(egui::Key::B, Modifiers::NONE)]);
         assert!(h.tab.marker_rt.bind_drawings());
+        assert!(h.note().contains("belong to the marker"), "{}", h.note());
         h.frame(vec![key(egui::Key::D, Modifiers::NONE)]);
         let (a, b) = (Pos2::new(300.0, 200.0), Pos2::new(400.0, 300.0));
         let button = |pos, pressed| Event::PointerButton {

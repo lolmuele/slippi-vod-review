@@ -105,7 +105,7 @@ It is written so that independent agents can each pick up one step, finish it, a
 | 10.2 | Student profiles (was F.5) | 9.8, 4.1 | done |
 | 11.1 | Easier start: top bar, first-run window, library, one disc for everything | 8.2, 10.2 | done |
 | 11.2 | Viewer for newcomers: side panel pages, visible view switch, first tips | 11.1 | done |
-| 11.3 | User guide for brand-new users, on GitHub and in the app | 11.2 | in progress |
+| 11.3 | User guide for brand-new users, on GitHub and in the app | 11.2 | done |
 | I.1 | Fix the issues the owner recorded in `issues.txt` (the last step) | every step above | done (until the owner adds new issues) |
 | F.x | Future work (see §11) | — | later |
 
@@ -304,6 +304,7 @@ but they aren't tested), live spectating of games in progress.
 | 2026-12-23 | The top bar has the menus Session, Settings and Help, and beside them only what can be done with the replay shown | Ten buttons in a row said nothing to somebody new; settings are looked for under "Settings" |
 | 2026-12-23 | A tab *wants* a view and shows the best one it can (`tab/views.rs`): 3D without a disc is 2D, until there is a disc | New tabs can start in 3D for everybody, and nothing has to be asked first |
 | 2026-12-23 | Session format 2: a tab's view and a drawing's view can be `threeD` | Drawings over 3D were saved as 2D and pointed at the wrong place there. Older files open as before; `v0.1.0-rc.1` says that the file is from a newer version |
+| 2026-12-23 | The user guide is markdown in `docs/guide/`, built into the app as it is and drawn by a small reader of our own (`app/help/md.rs`) | One text for GitHub and the app, which always fits the version and needs no network; no new dependency |
 
 ---
 
@@ -1435,9 +1436,9 @@ the words the app uses; there is no help.
 ### 11.3 User guide
 - **Touches:** `docs/guide/`, `README.md`, `crates/app/src/app/help/`
 - **Do:**
-  - [ ] A guide for somebody who has never seen the app: first steps, then a page per task, every setting, the words used, and what to do when something doesn't work.
-  - [ ] The same pages in the app (F1, the Help menu, and a "?" where a page is about what is shown), without a network.
-  - [ ] Tests keep it true: keys named in it are the default keys, links lead somewhere, every command and event type is in it.
+  - [x] A guide for somebody who has never seen the app: first steps, then a page per task, every setting, the words used, and what to do when something doesn't work.
+  - [x] The same pages in the app (F1, the Help menu, and a "?" where a page is about what is shown), without a network.
+  - [x] Tests keep it true: keys named in it are the default keys, links lead somewhere, every command and event type is in it.
 - **Done when:** a reader who knows Melee but not the app can follow it from the download to a saved session.
 
 ---
@@ -3133,3 +3134,9 @@ _(Append here: gotchas, deviations from the plan, things the next agent must kno
   - `Delete` removes the drawing shown; with that, no command is reserved for later any more, and `CommandDef::available` is gone.
   - Drawings made over 3D before this step say "2D" and don't show over 3D: set "Over" to 3D.
   - The event thresholds still have no window: only the settings file changes them.
+- **11.3 (user guide, 2026-12-23):**
+  - **Whoever changes what the user sees also changes `docs/guide/`.** Tests in `app/help/tests.rs` fail when a default key, an event type or a
+    kind of mistake is missing there, when a link leads nowhere, or when a page uses markdown the app can't draw. Button names aren't checked.
+  - `app::help::button(ui, Page::…)` is the "?" beside something; `help::open` opens a page from anywhere.
+  - Pictures are for GitHub only (the app leaves them out). They show the 2D view and the fixtures: no game graphics, no real players.
+  - The guide was read by somebody who didn't know the app (a fresh agent) and checked against the code by another. Not yet by a real new user.

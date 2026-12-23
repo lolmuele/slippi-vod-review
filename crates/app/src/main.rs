@@ -29,6 +29,7 @@ mod viewer;
 
 use app::dolphin::{DolphinAction, DolphinWindow};
 use app::file_drop::{DropAction, FileDrop};
+use app::help::HelpWindow;
 use app::keybinds::{self, CommandId, KeyContext, Keymap, ShortcutsWindow};
 use app::render::Renders;
 use app::setup::{SetupAction, SetupWindow};
@@ -205,6 +206,7 @@ struct SvrApp {
     /// Keys from the settings (defaults until they're loaded).
     keymap: Keymap,
     shortcuts: ShortcutsWindow,
+    help: HelpWindow,
     /// The `?` cheat sheet is shown.
     cheat_sheet: bool,
     /// Shortcut commands taken from the input in `raw_input_hook`, handled in `ui`.
@@ -490,8 +492,16 @@ impl SvrApp {
                 self.cheat_sheet = true;
                 ui.close();
             }
+            let mut guide = egui::Button::new("Guide");
+            if let Some(k) = self.keymap.label(CommandId::Help) {
+                guide = guide.shortcut_text(k);
+            }
+            if ui.add(guide).clicked() {
+                self.help.open = true;
+                ui.close();
+            }
             if ui
-                .button("First steps…")
+                .button("Welcome window…")
                 .on_hover_text(
                     "The window from the first start: replays, disc and Dolphin, one after the other",
                 )
@@ -510,6 +520,7 @@ impl SvrApp {
     /// Esc closes the app's window that is open, before it does anything in the viewer.
     fn close_window(&mut self) -> bool {
         let windows = [
+            &mut self.help.open,
             &mut self.shortcuts.open,
             &mut self.dolphin.open,
             &mut self.renders.open,
@@ -531,6 +542,7 @@ impl SvrApp {
         for cmd in std::mem::take(&mut self.pending_keys) {
             match cmd {
                 CommandId::Shortcuts => self.cheat_sheet = !self.cheat_sheet,
+                CommandId::Help => self.help.open = !self.help.open,
                 CommandId::Back if self.cheat_sheet => self.cheat_sheet = false,
                 CommandId::Back if self.takeover.back() => {}
                 CommandId::Back if self.close_window() => {}
@@ -574,6 +586,7 @@ impl SvrApp {
 
     /// The shortcuts window and the cheat sheet; saves changed keys.
     fn show_shortcuts(&mut self, ctx: &egui::Context) {
+        self.help.show(ctx);
         if self.cheat_sheet && keybinds::ui::cheat_sheet(ctx, &self.keymap, &mut self.cheat_sheet) {
             self.shortcuts.open = true;
         }
@@ -1188,6 +1201,7 @@ fn main() -> std::process::ExitCode {
                 screenshot,
                 keymap: Keymap::defaults(),
                 shortcuts: ShortcutsWindow::default(),
+                help: HelpWindow::default(),
                 cheat_sheet: false,
                 pending_keys: Vec::new(),
                 dolphin: DolphinWindow::default(),
