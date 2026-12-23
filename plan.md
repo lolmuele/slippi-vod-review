@@ -104,7 +104,7 @@ It is written so that independent agents can each pick up one step, finish it, a
 | 10.1 | Shareable sessions (was F.1) | 4.2, 9.7 | done (Windows by tests only) |
 | 10.2 | Student profiles (was F.5) | 9.8, 4.1 | done |
 | 11.1 | Easier start: top bar, first-run window, library, one disc for everything | 8.2, 10.2 | done |
-| 11.2 | Viewer for newcomers: side panel pages, visible view switch, first tips | 11.1 | todo |
+| 11.2 | Viewer for newcomers: side panel pages, visible view switch, first tips | 11.1 | in progress |
 | 11.3 | User guide for brand-new users, on GitHub and in the app | 11.2 | todo |
 | I.1 | Fix the issues the owner recorded in `issues.txt` (the last step) | every step above | done (until the owner adds new issues) |
 | F.x | Future work (see §11) | — | later |
