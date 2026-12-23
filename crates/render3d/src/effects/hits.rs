@@ -333,6 +333,9 @@ mod tests {
             sound: 0,
             ignore_scale: false,
             clanks: true,
+            shield_damage: 0,
+            hits_ground: true,
+            hits_air: true,
         }
     }
 

@@ -3025,6 +3025,7 @@ dependencies = [
  "serde_json",
  "sha2",
  "svr-core",
+ "svr-render3d",
  "svr-replay",
 ]
 
