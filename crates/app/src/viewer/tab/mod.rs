@@ -16,6 +16,7 @@ pub mod transport;
 
 use crate::app::keybinds::{CommandId, Keymap};
 use crate::app::takeover::{Here, PlayerHere};
+use crate::viewer::analysis::{self, TabAnalysis};
 use crate::viewer::events::{self, Detection, EventPrefs, TabEvents, ui::EventsAction};
 use crate::viewer::markers::actions::{self as marker_actions, MarkerRuntime};
 use crate::viewer::markers::{self, Markers, ui::MarkerAction};
@@ -90,6 +91,10 @@ pub struct ViewerTab {
     events: TabEvents,
     /// The settings' event thresholds and default types (the app sets them before [`ViewerTab::show`]).
     pub event_prefs: EventPrefs,
+    /// Why each punish happened, and what the coach says about it (9.7).
+    analysis: TabAnalysis,
+    /// What the mistakes' rows were last built from.
+    analysis_tracks_key: Option<analysis::TracksKey>,
     /// What the event tracks were last built from, so they're only rebuilt when it changes.
     event_tracks_key: Option<EventTracksKey>,
     /// "Save as default" was pressed: the types for the app to store in the settings.
@@ -148,6 +153,8 @@ impl ViewerTab {
             captions: true,
             session: saved::TabSession::new(),
             events: TabEvents::default(),
+            analysis: TabAnalysis::default(),
+            analysis_tracks_key: None,
             event_prefs: EventPrefs::default(),
             event_tracks_key: None,
             default_events_request: None,
@@ -179,6 +186,7 @@ impl ViewerTab {
         copy.captions = self.captions;
         copy.session = self.session.duplicate();
         copy.events = self.events.duplicate();
+        copy.analysis = self.analysis.duplicate();
         copy.event_prefs = self.event_prefs.clone();
         copy.sound = self.sound;
         copy.session.start_speed = self.playback.as_ref().map(PlaybackController::speed);
@@ -349,15 +357,75 @@ impl ViewerTab {
         );
         if self.event_tracks_key.as_ref() != Some(&key) {
             self.tracks.retain(|t| !events::is_event_track(&t.id));
-            let stocks: Vec<Track> = self
-                .tracks
-                .iter()
-                .filter(|t| t.id.starts_with(STOCK_TRACK_PREFIX))
-                .cloned()
-                .collect();
+            let stocks = self.stock_tracks();
             self.tracks
                 .extend(self.events.tracks(&self.event_prefs, lead_in, first, &stocks));
             self.event_tracks_key = Some(key);
+            self.analysis_tracks_key = None; // their rows go below these
+        }
+        self.update_analysis(ctx);
+    }
+
+    /// The same for why each punish happened (9.7).
+    fn update_analysis(&mut self, ctx: &egui::Context) {
+        let prefs = analysis::service::Prefs::new(self.event_prefs.thresholds.clone(), self.iso.as_deref());
+        let path = self.path().to_path_buf();
+        self.analysis.update(ctx, &path, prefs);
+        let key = self.analysis.tracks_key();
+        if self.analysis_tracks_key.as_ref() != Some(&key) {
+            self.tracks.retain(|t| !analysis::is_track(&t.id));
+            let stocks = self.stock_tracks();
+            self.tracks.extend(self.analysis.tracks(&stocks));
+            self.analysis_tracks_key = Some(key);
+        }
+    }
+
+    fn stock_tracks(&self) -> Vec<Track> {
+        let stocks = self
+            .tracks
+            .iter()
+            .filter(|t| t.id.starts_with(STOCK_TRACK_PREFIX));
+        stocks.cloned().collect()
+    }
+
+    /// The players as the "Mistakes" section names them.
+    fn named_players(&self) -> Vec<analysis::ui::Named> {
+        let stocks = self
+            .tracks
+            .iter()
+            .filter_map(|t| Some((t.id.strip_prefix(STOCK_TRACK_PREFIX)?.parse::<u8>().ok()?, t)));
+        stocks
+            .filter_map(|(n, t)| {
+                Some(analysis::ui::Named {
+                    port: n.checked_sub(1)?,
+                    name: t.label.clone(),
+                    color: t.label_color.unwrap_or(egui::Color32::GRAY),
+                })
+            })
+            .collect()
+    }
+
+    /// Something asked for in the "Mistakes" section.
+    fn analysis_action(&mut self, action: analysis::ui::Action) {
+        use analysis::ui::Action;
+        match action {
+            Action::Show(f) => self.seek(f),
+            Action::Watch(f) => {
+                if let Some(pb) = &mut self.playback {
+                    pb.seek(f);
+                    pb.play();
+                }
+            }
+            Action::CreateMarkers(keys) => {
+                let judged = self.analysis.judged();
+                let pause = self.analysis.pause_markers;
+                let made = judged
+                    .iter()
+                    .filter(|j| keys.contains(&j.key()))
+                    .filter(|j| self.markers.insert(analysis::marker_for(j, pause)).is_some())
+                    .count();
+                self.analysis.note = Some(made_markers(made, keys.len()));
+            }
         }
     }
 
@@ -535,6 +603,7 @@ impl ViewerTab {
         }
         let mut marker_actions = Vec::new();
         let mut event_actions = Vec::new();
+        let mut analysis_actions = Vec::new();
 
         if !fullscreen && !self.presenting() {
             let side = egui::Panel::right(self.id.with("side"))
@@ -551,6 +620,13 @@ impl ViewerTab {
                 lead_in: self.event_prefs.thresholds.event_lead_in_frames,
             });
             let events_id = self.id.with("events");
+            let analysis_place = place.map(|p| analysis::ui::Place {
+                frame: p.frame,
+                first: p.first,
+                lead_in: p.lead_in,
+            });
+            let players = self.named_players();
+            let analysis_id = self.id.with("mistakes");
             let layer_source = self.layer_source();
             side.show_collapsible(ui, &mut self.side_panel, |ui| {
                 egui::ScrollArea::vertical().show(ui, |ui| {
@@ -589,6 +665,9 @@ impl ViewerTab {
                         layer_source,
                     );
                     self.overlay.layers_panel(ui, keys, &scene);
+                    ui.separator();
+                    analysis_actions =
+                        analysis::ui::section(ui, analysis_id, &mut self.analysis, &players, analysis_place);
                     ui.separator();
                     let markers = &self.markers;
                     event_actions = events::ui::section(
@@ -671,6 +750,9 @@ impl ViewerTab {
         for a in event_actions {
             self.event_action(a, &mut actions);
         }
+        for a in analysis_actions {
+            self.analysis_action(a);
+        }
         // The section's changes show on the timeline in this same frame.
         self.update_events(&ctx);
 
@@ -740,6 +822,7 @@ impl ViewerTab {
                 }
                 // Under the drawings: those are the coach's own.
                 events::popup::paint(ui.painter(), view, &self.popups_now());
+                self.paint_evidence(ui.painter(), view);
                 let scene = scene(
                     self.playback.as_ref(),
                     &self.markers,
@@ -782,6 +865,17 @@ impl ViewerTab {
         }
         self.pause_where_bound();
         self.play_3d_sounds();
+    }
+
+    /// The mistake going on at the shown frame, over the view (9.7).
+    fn paint_evidence(&self, painter: &egui::Painter, view: egui::Rect) {
+        let (true, Some(pb), Some(l)) = (self.analysis.notes, &self.playback, self.source.loaded()) else {
+            return;
+        };
+        let judged = self.analysis.judged();
+        if let Some(j) = analysis::evidence::active(&judged, self.analysis.selected, pb.frame()) {
+            analysis::evidence::paint(painter, view, &j, &l.game, pb.frame());
+        }
     }
 
     /// Whether the 3D view is what is seen and has sounds.
@@ -975,15 +1069,7 @@ impl ViewerTab {
                     .iter()
                     .filter(|e| self.markers.insert(events::marker_for(e, pause)).is_some())
                     .count();
-                let skipped = list.len() - made;
-                let mut note = match made {
-                    1 => "Made 1 marker".to_string(),
-                    n => format!("Made {n} markers"),
-                };
-                if skipped > 0 {
-                    note += &format!(" ({skipped} already had one on their frame)");
-                }
-                self.events.note = Some(note);
+                self.events.note = Some(made_markers(made, list.len()));
             }
         }
         if self.playback.is_some() {
@@ -1026,6 +1112,18 @@ impl ViewerTab {
             }
         }
     }
+}
+
+/// What making a marker for each of `asked` things did.
+fn made_markers(made: usize, asked: usize) -> String {
+    let mut note = match made {
+        1 => "Made 1 marker".to_string(),
+        n => format!("Made {n} markers"),
+    };
+    if made < asked {
+        note += &format!(" ({} already had one on their frame)", asked - made);
+    }
+    note
 }
 
 /// Ids of the stock-loss rows (2.5) start with this (`stocks.p1`).
@@ -1380,8 +1478,12 @@ mod tests {
                 draw_mode: self.tab.draw_mode(),
             };
             // What the app does each frame: take the keys, give the tab its commands.
-            let commands = keybinds::take_commands(&self.ctx, &keys, viewer, &mut raw);
-            let mut out = self.ctx.run_ui(raw, |ui| self.tab.show(ui, &keys, &commands));
+            let mut commands = keybinds::take_commands(&self.ctx, &keys, viewer, &mut raw);
+            let mut out = self.ctx.run_ui(raw, |ui| {
+                // Once, as the app does: egui may run a frame twice to settle its layout.
+                let commands = std::mem::take(&mut commands);
+                self.tab.show(ui, &keys, &commands);
+            });
             out.textures_delta.clear();
             for v in out.viewport_output.into_values() {
                 for c in v.commands {
@@ -1854,6 +1956,91 @@ mod tests {
             Some((vec!["punish".to_string()], Vec::new()))
         );
         assert_eq!(h.tab.take_default_events_request(), None);
+    }
+
+    /// 9.7: a coach goes through the mistakes in the side panel and corrects the verdicts, and that
+    /// survives saving and opening again.
+    #[test]
+    fn a_coach_goes_through_the_mistakes_and_their_word_is_saved() {
+        let mut h = Harness::new(fixture("ko-fd-puff-falcon-v3.20.slp"));
+        h.size = vec2(1400.0, 4000.0); // the whole side panel is on screen
+        let start = Instant::now();
+        while h.tab.analysis.analysis().is_none() {
+            assert!(start.elapsed() < Duration::from_secs(60), "no analysis");
+            std::thread::sleep(Duration::from_millis(5));
+            h.frame(Vec::new());
+        }
+        for _ in 0..3 {
+            h.frame(Vec::new());
+        }
+        let section = h.tab.id.with("mistakes");
+        let click = |h: &mut Harness, name: &str| {
+            let id = analysis::ui::button_id(section, name);
+            let rect: Rect = h
+                .ctx
+                .data(|d| d.get_temp(id))
+                .unwrap_or_else(|| panic!("no {name}"));
+            h.click_at(rect.center());
+        };
+        let mistakes: Vec<(analysis::model::Key, Frame)> = {
+            let listed = h.tab.analysis.listed();
+            listed.iter().map(|j| (j.key(), j.at())).collect()
+        };
+        assert!(mistakes.len() >= 3, "{mistakes:?}");
+        let marks = |h: &Harness| -> usize {
+            let rows = h.tab.tracks.iter().filter(|t| analysis::is_track(&t.id));
+            rows.map(|t| t.items.len()).sum()
+        };
+        assert_eq!(marks(&h), mistakes.len(), "each is on the timeline");
+
+        // A click pauses where the mistake began, not at the hit.
+        click(&mut h, "row1");
+        assert_eq!(h.tab.analysis.selected, Some(mistakes[1].0));
+        assert_eq!(h.frame_no(), mistakes[1].1);
+        assert!(!h.playing());
+        assert!(!h.tab.is_unsaved());
+        click(&mut h, "Confirm");
+        assert!(h.tab.is_unsaved(), "worth saving");
+        click(&mut h, "Next");
+        assert_eq!(h.frame_no(), mistakes[2].1);
+        click(&mut h, "Dismiss");
+        assert_eq!(marks(&h), mistakes.len() - 1);
+        h.tab
+            .analysis
+            .change(mistakes[0].0, "execution", Some("wrong-input"));
+        h.frame(Vec::new());
+
+        // A marker for each that is listed (the dismissed one is only there while it's open).
+        click(&mut h, "Previous");
+        click(&mut h, "bulk");
+        let markers = h.tab.markers.all();
+        assert_eq!(markers.len(), mistakes.len() - 1);
+        assert!(markers.iter().any(|m| m.label.contains("Wrong input")));
+
+        // Saved, and opened again.
+        let state = h.tab.state();
+        let json = serde_json::to_string(&state).unwrap();
+        let state = serde_json::from_str(&json).unwrap();
+        let before: Vec<_> = {
+            let judged = h.tab.analysis.judged();
+            let of = |j: &analysis::model::Judged| (j.key(), j.name().to_string(), j.review);
+            judged.iter().map(of).collect()
+        };
+        h.tab = ViewerTab::from_state(&state, &h.ctx);
+        assert!(!h.tab.is_unsaved());
+        let start = Instant::now();
+        while h.tab.analysis.analysis().is_none() {
+            assert!(start.elapsed() < Duration::from_secs(60), "no analysis");
+            std::thread::sleep(Duration::from_millis(5));
+            h.frame(Vec::new());
+        }
+        let judged = h.tab.analysis.judged();
+        let after: Vec<_> = judged
+            .iter()
+            .map(|j| (j.key(), j.name().to_string(), j.review))
+            .collect();
+        assert_eq!(after, before);
+        assert_eq!(after.iter().filter(|j| j.2.is_some()).count(), 3);
     }
 
     /// Events of the pop-up types show in the view as they happen, and the choice is saved.

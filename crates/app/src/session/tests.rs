@@ -14,8 +14,8 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 use svr_core::session::{self, SCHEMA_VERSION, SessionFile};
 use svr_core::types::{
-    AnnotationLayer, LayerSource, Marker, MarkerAction, NPoint, ReplayRef, Rgba, Shape, Stroke, ViewState,
-    ViewerTabState, Visibility,
+    AnnotationLayer, LayerSource, Marker, MarkerAction, NPoint, ReplayRef, ReviewStatus, Rgba, Shape, Stroke,
+    VerdictReview, ViewState, ViewerTabState, Visibility,
 };
 use uuid::Uuid;
 
@@ -214,6 +214,13 @@ fn prepared() -> SessionFile {
                 }],
             },
         ],
+        reviews: vec![VerdictReview {
+            frame: 833,
+            port: 1,
+            status: ReviewStatus::Confirmed,
+            class: "decision".into(),
+            subcategory: Some("held-shield".into()),
+        }],
         view: ViewState {
             frame: 1000,
             speed: 0.5,
@@ -236,6 +243,7 @@ fn prepared() -> SessionFile {
         replay: reference(fixture("timeout-dl-puff-ditto-v3.19.1.slp")),
         markers: Vec::new(),
         layers: Vec::new(),
+        reviews: Vec::new(),
         view: ViewState {
             frame: 200,
             ..ViewState::default()

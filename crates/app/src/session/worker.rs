@@ -411,6 +411,7 @@ mod tests {
             },
             markers: Vec::new(),
             layers: Vec::new(),
+            reviews: Vec::new(),
             view: ViewState::default(),
         }
     }

@@ -98,7 +98,7 @@ It is written so that independent agents can each pick up one step, finish it, a
 | 9.4 | Habits and predictability (+ "punished habit" events) | 5.1 | done |
 | 9.5 | Neutral and stage control | 5.1 | done |
 | 9.6 | Punish quality and DI | 5.1, 9.3 (soft) | done |
-| 9.7 | Analysis tracks in the viewer + coach confirm/override | 9.2, 5.2, 5.3 | in progress |
+| 9.7 | Analysis tracks in the viewer + coach confirm/override | 9.2, 5.2, 5.3 | done |
 | 9.8 | Student report across replays | 9.2, 9.4, 9.6 | todo |
 | I.1 | Fix the issues the owner recorded in `issues.txt` (the last step) | every step above | done (until the owner adds new issues) |
 | F.x | Future work (see §11) | — | later |
@@ -281,6 +281,8 @@ but they aren't tested), live spectating of games in progress.
 | 2026-12-22 | 3D **the game's own HUD is drawn from the disc** (`svr_render3d::hud`: percents, stocks, emblems, clock, Ready/GO!, name tags, lenses, edge arrows). The app's text HUD, with the frame number, stays for the 2D view and when the files can't be read | Owner's request: the textures come from the ISO anyway |
 | 2026-12-22 | 3D **the game's dice are our own, seeded by frame and player**: what the game picks at random (spark kinds, dust directions, Battlefield's changes, the big screen) looks right but isn't the same pick as in the match; the same frame always looks the same | The replay records the random seed per frame, but the calls between two frames can't be replayed without running the game |
 | 2026-12-22 | 3D **what the replay leaves out is worked out from the frames before**, in passes over the whole game when it loads (`wear::Cues`) or by looking back a bounded number of frames: charge levels, Kirby's ability, faces and hands, effects still running, hair and capes (90 frames back) | Any frame can be shown without playing up to it; seeking stays immediate |
+| 2026-12-23 | 9.7 **a coach's review is keyed by the punish (its frame and the punished player's port), not by the verdict**, stores the class and subcategory that hold, and is kept in the tab's `reviews` in the session file even when that punish isn't found | The rules and thresholds will change; what the coach said about a punish must not. Older files have no `reviews` and load as before, so the schema version stays |
+| 2026-12-23 | 9.7 **the analysis is not a set of 5.1 events** but has its own rows, section and service | A verdict can be corrected and has a class, evidence and a frame other than the hit's; events are facts and have none of these |
 
 ---
 
@@ -1327,14 +1329,14 @@ Ground rules for every step here:
 ### 9.7 Analysis in the viewer and the coach's review
 - **Touches:** `crates/app/src/viewer/timeline/tracks/analysis/`, side panel, session schema (additive)
 - **Do:**
-  - [ ] Timeline tracks for execution and decision mistakes (colour by class), with the evidence in the tooltip and
+  - [x] Timeline tracks for execution and decision mistakes (colour by class), with the evidence in the tooltip and
         a jump to `mistake_frame` (not only to the hit).
-  - [ ] Show the evidence in the 2D view at the mistake frame: the input display (sticks, buttons, triggers) and
+  - [x] Show the evidence in the 2D view at the mistake frame: the input display (sticks, buttons, triggers) and
         a note like "L pressed 9 frames early".
-  - [ ] Confirm / reclassify / dismiss each verdict; overrides are saved in the session file and used before the
+  - [x] Confirm / reclassify / dismiss each verdict; overrides are saved in the session file and used before the
         detector's verdict next time.
-  - [ ] "Create markers for all execution mistakes of P1" and similar (like 5.3's bulk action).
-  - [ ] Per-game summary card in the side panel and the details panel (1.4): counts by class and subcategory, top
+  - [x] "Create markers for all execution mistakes of P1" and similar (like 5.3's bulk action).
+  - [x] Per-game summary card in the side panel and the details panel (1.4): counts by class and subcategory, top
         habits, punish quality.
 - **Done when:** a coach can go through a game's mistakes from the side panel, correct the verdicts, and the corrections survive save and reopen.
 
@@ -2975,3 +2977,17 @@ _(Append here: gotchas, deviations from the plan, things the next agent must kno
     opening to explain. 5.1's `tech-chase` and 9.1's tech check show those.
   - Without a disc: no `ran-into-hitbox`, no "how many frames earlier", and a move that was hit before it came out counts as whiffed
     (medium confidence).
+- **2026-12-23 · 9.7 the analysis in the viewer** (`crates/app/src/viewer/analysis/`, beside `viewer/events/`, not in `timeline/tracks/`;
+  `ViewerTabState::reviews` in core; the summary is also in `library/details/`):
+  - `model::compute` works out everything for one game (9.2's verdicts, 9.4's habits, 9.6's punishes and DI); `model::judge` lays the coach's
+    reviews over the verdicts. **Show and count `Judged`, never `Attribution` itself**, or the coach's word is lost.
+  - `service::analyse_replay(&replay, &Prefs)` is for background threads: it reads the frame data of the characters in the game from
+    the disc once and keeps it for the app's life. Without a readable disc the analysis runs without, and the section says why.
+  - The details panel shows what was found, without reviews: those are in session files, which the library doesn't read. For 9.8: to count
+    reviews in a report, read them from the sessions the user picks.
+  - Not compared with "what the matchup usually gets" (9.6's `Benchmark`): that needs the whole library, so 9.8 should build it. Missed kill
+    confirms need it too and aren't in the summary for the same reason.
+  - `PlayerState` (2D view) now has the C-stick, the held buttons and both triggers.
+  - The two rows are there before the analysis is, so the buttons above the timeline do not move when it arrives. **Test harnesses must
+    hand a frame's key commands to the first pass only** (egui runs a frame twice when a new `Grid` appears), as the app does.
+  - A habit is listed from 9.4's own limits: the situation came up 5 times or more and one option was over 60 % of them.

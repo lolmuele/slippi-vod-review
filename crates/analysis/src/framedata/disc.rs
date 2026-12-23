@@ -38,6 +38,15 @@ impl FrameData {
         }
     }
 
+    /// Read one more character, by internal id (nothing to do when it is there already).
+    pub fn add(&mut self, files: &mut GameFiles, internal: u8) -> Result<(), LoadError> {
+        if !self.characters.contains_key(&internal) {
+            self.characters
+                .extend(FrameData::load_one(files, internal)?.characters);
+        }
+        Ok(())
+    }
+
     /// Read one character, by internal id.
     pub fn load_one(files: &mut GameFiles, internal: u8) -> Result<FrameData, LoadError> {
         let code = INTERNAL_CODES
