@@ -165,7 +165,7 @@ impl Browser {
                     .hint_text("name or ABC#123")
                     .desired_width(130.0),
             )
-            .on_hover_text("A connect code (ABC#123) matches exactly; other text matches part of a name, code or tag.\nWith one player matched, results and stocks are shown from their side.");
+            .on_hover_text("A connect code (ABC#123) matches exactly; other text matches part of a name, code or tag. For any of several, put | between them.\nWith one player matched, results and stocks are shown from their side.");
             let player = self.filter.player.trim().to_string();
             let can_pin = settings.is_some_and(|s| {
                 !player.is_empty() && !s.pinned_players.iter().any(|p| p.eq_ignore_ascii_case(&player))

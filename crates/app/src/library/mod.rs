@@ -1,10 +1,11 @@
 //! Replay library: folder settings (1.1), the indexed library (1.2), the browser list (1.3),
-//! the details panel (1.4), and a player's report across replays (9.8).
+//! the details panel (1.4), a player's report across replays (9.8), and the coach's students (10.2).
 
 pub mod browser;
 pub mod details;
 pub mod report;
 pub mod settings;
+pub mod students;
 
 use browser::model::Row;
 use jiff::tz::TimeZone;

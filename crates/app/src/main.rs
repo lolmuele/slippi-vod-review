@@ -41,6 +41,7 @@ use library::details::{DetailsAction, DetailsPanel};
 use library::report::worker::Extras;
 use library::report::{ReportAction, ReportView};
 use library::settings::{ReplayDirsWindow, format_count};
+use library::students::{StudentAction, StudentsView};
 use services::{ServiceConfig, Services};
 use session::manager::Sessions;
 use session::worker::SessionPaths;
@@ -189,6 +190,8 @@ struct SvrApp {
     browser: Browser,
     details: DetailsPanel,
     report: ReportView,
+    /// The coach's students (10.2).
+    students: StudentsView,
     /// Short-lived message in the status bar.
     status: Option<String>,
     /// The open replays (viewer tabs) and which tab is shown.
@@ -220,6 +223,32 @@ struct SvrApp {
 }
 
 impl SvrApp {
+    fn make_report(&mut self, ctx: &egui::Context, job: library::report::worker::Job) {
+        let prefs = self.settings.as_ref().map(Prefs::from_settings);
+        let extras = Extras {
+            prefs: prefs.unwrap_or_default(),
+            reviews: self.tabs.reviews(),
+        };
+        self.report.start(ctx, job, extras);
+    }
+
+    /// The open student's page, in place of the replay list (10.2).
+    fn show_student(&mut self, ui: &mut egui::Ui) {
+        let known = self.sessions.known();
+        match self.students.show(ui, &self.library, &known) {
+            Some(StudentAction::Replays(player)) => {
+                self.browser.filter = library::browser::model::Filter {
+                    player,
+                    ..Default::default()
+                };
+            }
+            Some(StudentAction::Report(job)) => self.make_report(ui.ctx(), *job),
+            Some(StudentAction::NoReport(why)) => self.report.refuse(why),
+            Some(StudentAction::OpenSession(path)) => self.sessions.open(ui.ctx(), &mut self.tabs, path),
+            None => {}
+        }
+    }
+
     /// Store a changed HQ video sound in the settings file, once the pointer is up.
     fn save_sound(&mut self, ctx: &egui::Context) {
         if !self.sound_unsaved || ctx.input(|i| i.pointer.any_down()) {
@@ -666,6 +695,7 @@ impl eframe::App for SvrApp {
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
         self.handle_events();
         self.sessions.update(ui.ctx(), &mut self.tabs);
+        self.students.update(ui.ctx());
         if matches!(self.player, Player::NotStarted) {
             self.start_player(ui, frame);
         }
@@ -858,6 +888,13 @@ impl eframe::App for SvrApp {
                 .show(ui, |ui| {
                     self.sessions.library_section(ui, &mut self.tabs);
                     ui.separator();
+                    if self
+                        .students
+                        .section(ui, &self.library, &self.browser.filter.player)
+                    {
+                        self.report.close();
+                    }
+                    ui.separator();
                     open = self.details.show(ui, row);
                 });
             if let Some(DetailsAction::Open { path, frame }) = open {
@@ -915,6 +952,10 @@ impl eframe::App for SvrApp {
                     }
                     return;
                 }
+                if self.students.is_open() {
+                    self.show_student(ui);
+                    return;
+                }
                 for action in self.browser.show(ui, &self.library, self.settings.as_ref()) {
                     match action {
                         BrowserAction::Open(path) => self.tabs.open(ui.ctx(), path, None),
@@ -925,12 +966,7 @@ impl eframe::App for SvrApp {
                         }
                         BrowserAction::EditFolders => self.replay_dirs.open = true,
                         BrowserAction::Report(job) => {
-                            let prefs = self.settings.as_ref().map(Prefs::from_settings);
-                            let extras = Extras {
-                                prefs: prefs.unwrap_or_default(),
-                                reviews: self.tabs.reviews(),
-                            };
-                            self.report.start(ui.ctx(), *job, extras);
+                            self.make_report(ui.ctx(), *job);
                         }
                         BrowserAction::NoReport(why) => self.report.refuse(why),
                     }
@@ -957,6 +993,7 @@ impl eframe::App for SvrApp {
 
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
         self.sessions.on_exit(&self.tabs);
+        self.students.on_exit();
         // mpv's render context must be freed while the GL context is still current.
         self.player = Player::NotStarted;
         self.tabs.release_video();
@@ -1025,6 +1062,7 @@ fn main() -> std::process::ExitCode {
         APP_NAME,
         options,
         Box::new(move |cc| {
+            cc.egui_ctx.set_fonts(app::fonts::fonts());
             let ctx = cc.egui_ctx.clone();
             let (services, service_warning) = match ServiceConfig::platform_default() {
                 None => (
@@ -1055,11 +1093,8 @@ fn main() -> std::process::ExitCode {
                 }
             }
             // The dev screenshot and video check never show (or touch) the real recovery file.
-            let session_paths = if wants_screenshot || video_check.is_some() {
-                None
-            } else {
-                SessionPaths::platform_default()
-            };
+            let keep_files = !(wants_screenshot || video_check.is_some());
+            let session_paths = keep_files.then(SessionPaths::platform_default).flatten();
             let mut sessions = Sessions::new(&cc.egui_ctx, session_paths);
             if let Some(path) = args.session {
                 sessions.open(&cc.egui_ctx, &mut tabs, path);
@@ -1087,6 +1122,11 @@ fn main() -> std::process::ExitCode {
                 browser: Browser::default(),
                 details: DetailsPanel::default(),
                 report: ReportView::default(),
+                // (nor do they touch the real students)
+                students: StudentsView::new(
+                    &cc.egui_ctx,
+                    keep_files.then(StudentsView::platform_path).flatten(),
+                ),
                 status: None,
                 tabs,
                 sessions,

@@ -191,7 +191,7 @@ impl ReportView {
         let mut close = false;
         let mut save = false;
         ui.horizontal(|ui| {
-            close = ui.button("Back to the replays").clicked();
+            close = ui.button("Back").clicked();
             if let State::Ready(f) = &self.state {
                 ui.heading(format!("{} – {} games", f.player, f.report.games.len()));
                 save = ui

@@ -25,7 +25,7 @@
 use super::pack::{self, Packed, Unpacked};
 use super::relink::{Check, Located, Trouble, Unfound};
 use super::state::tabs_closed;
-use super::worker::{RecentSession, Recovery, Reply, Request, SessionPaths, SessionWorker};
+use super::worker::{RECENT_LIMIT, RecentSession, Recovery, Reply, Request, SessionPaths, SessionWorker};
 use crate::app::keybinds::{CommandId, Keymap};
 use crate::app::tabs::{OpenTabs, TabRequest};
 use crate::library::settings::background;
@@ -938,6 +938,12 @@ impl Sessions {
         }
     }
 
+    /// The session files the app knows of and that are there, newest first (10.2).
+    pub fn known(&self) -> Vec<PathBuf> {
+        let there = self.recent.iter().filter(|r| r.exists);
+        there.map(|r| r.path.clone()).collect()
+    }
+
     /// The last message, if it reports an error (e.g. why `--session` didn't open).
     pub fn error(&self) -> Option<&str> {
         self.message.as_ref().filter(|m| m.error).map(|m| m.text.as_str())
@@ -1052,7 +1058,7 @@ impl Sessions {
     fn recent_rows(&mut self, ui: &mut Ui) -> Option<PathBuf> {
         let mut clicked = None;
         let mut forget = None;
-        for r in &self.recent {
+        for r in self.recent.iter().take(RECENT_LIMIT) {
             ui.horizontal(|ui| {
                 let text = if r.exists {
                     egui::RichText::new(&r.name)
@@ -1068,7 +1074,7 @@ impl Sessions {
                 }
                 if !r.exists
                     && ui
-                        .small_button("✕")
+                        .small_button("×")
                         .on_hover_text("Remove from the list")
                         .clicked()
                 {

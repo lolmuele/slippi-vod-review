@@ -4,6 +4,7 @@
 
 pub mod dolphin;
 pub mod file_drop;
+pub mod fonts;
 pub mod keybinds;
 pub mod render;
 pub mod setup;

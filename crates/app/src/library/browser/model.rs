@@ -333,7 +333,8 @@ fn shorten_home(p: &Path, home: Option<&Path>) -> String {
 pub struct Filter {
     /// Free text: every word must appear somewhere (names, codes, characters, stage, file, folder).
     pub search: String,
-    /// A connect code (`ABC#123`, matched exactly) or part of a name, code or name tag.
+    /// A connect code (`ABC#123`, matched exactly) or part of a name, code or name tag; several of them with
+    /// `|` between (10.2).
     pub player: String,
     /// External character id; with `player` set, that player must be on this character.
     pub character: Option<u8>,
@@ -351,7 +352,6 @@ pub const SHORT_GAME_FRAMES: i32 = 30 * FPS;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum PlayerQuery {
-    Any,
     Code(String),
     Text(String),
 }
@@ -360,7 +360,8 @@ enum PlayerQuery {
 #[derive(Clone, Debug)]
 pub struct CompiledFilter {
     terms: Vec<String>,
-    player: PlayerQuery,
+    /// Any of these; none: any player.
+    player: Vec<PlayerQuery>,
     character: Option<u8>,
     stage: Option<u16>,
     from_ms: Option<i64>,
@@ -381,14 +382,16 @@ impl Filter {
     }
 
     pub fn compile(&self, tz: &TimeZone) -> (CompiledFilter, DateErrors) {
-        let player = self.player.trim().to_lowercase();
-        let player = if player.is_empty() {
-            PlayerQuery::Any
-        } else if player.contains('#') {
-            PlayerQuery::Code(player)
-        } else {
-            PlayerQuery::Text(player)
-        };
+        let player = self
+            .player
+            .split(svr_core::students::OR)
+            .map(|p| p.trim().to_lowercase())
+            .filter(|p| !p.is_empty())
+            .map(|p| match p.contains('#') {
+                true => PlayerQuery::Code(p),
+                false => PlayerQuery::Text(p),
+            })
+            .collect();
         let from = parse_period(&self.from, tz);
         let to = parse_period(&self.to, tz);
         let errors = DateErrors {
@@ -454,12 +457,12 @@ pub fn parse_period(s: &str, tz: &TimeZone) -> Result<Option<(i64, i64)>, ()> {
 
 impl CompiledFilter {
     fn player_matches(&self, p: &PlayerCell) -> bool {
-        let who = match &self.player {
-            PlayerQuery::Any => true,
+        let who = |q: &PlayerQuery| match q {
             PlayerQuery::Code(c) => p.code_lc == *c,
             PlayerQuery::Text(t) => p.name_lc.contains(t) || p.code_lc.contains(t) || p.tag_lc.contains(t),
         };
-        who && self.character.is_none_or(|c| p.character == c)
+        (self.player.is_empty() || self.player.iter().any(who))
+            && self.character.is_none_or(|c| p.character == c)
     }
 
     /// `None` if the row is filtered out; otherwise the focus player (the single player the
@@ -487,13 +490,13 @@ impl CompiledFilter {
         {
             return None;
         }
-        if self.player == PlayerQuery::Any && self.character.is_none() {
+        if self.player.is_empty() && self.character.is_none() {
             return Some(None);
         }
         let mut matched = row.players.iter().filter(|p| self.player_matches(p));
         let first = matched.next()?;
         let only_one = matched.next().is_none();
-        Some((self.player != PlayerQuery::Any && only_one).then_some(first.port))
+        Some((!self.player.is_empty() && only_one).then_some(first.port))
     }
 }
 
@@ -784,6 +787,21 @@ pub(crate) mod tests {
             }),
             Some(Some(1))
         );
+        // Any of several (one student's codes).
+        let player = |p: &str| {
+            check(Filter {
+                player: p.into(),
+                ..Default::default()
+            })
+        };
+        assert_eq!(player("zzz#9 | AAA#1"), Some(Some(0)));
+        assert_eq!(
+            player("aaa#1|bbb#22|"),
+            check(Filter::default()),
+            "both, so nobody's view"
+        );
+        assert_eq!(player("zzz#9 | yyy#8"), None);
+        assert_eq!(player(" | "), Some(None), "nobody named: everything");
         // Matching both players gives no perspective.
         assert_eq!(
             check(Filter {
