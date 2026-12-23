@@ -102,7 +102,7 @@ It is written so that independent agents can each pick up one step, finish it, a
 | 9.8 | Student report across replays | 9.2, 9.4, 9.6 | done |
 | 9.9 | Measure the verdicts against the coach's reviews | 9.7 | done (the numbers wait for the owner's reviews, R4) |
 | 10.1 | Shareable sessions (was F.1) | 4.2, 9.7 | done (Windows by tests only) |
-| 10.2 | Student profiles (was F.5) | 9.8, 4.1 | todo |
+| 10.2 | Student profiles (was F.5) | 9.8, 4.1 | done |
 | I.1 | Fix the issues the owner recorded in `issues.txt` (the last step) | every step above | done (until the owner adds new issues) |
 | F.x | Future work (see §11) | — | later |
 
@@ -295,6 +295,8 @@ but they aren't tested), live spectating of games in progress.
 | 2026-12-23 | 10.1 **a `.svrpack` is unpacked to a folder of its own in the app's data folder, named by the pack's hash**; the same pack again opens that copy | The person who got it can save their own changes and doesn't lose them by opening the file again. Next to the pack would litter (or fail in) a downloads folder |
 | 2026-12-23 | 10.1 **nothing in a pack is believed**: only entries named exactly as we name them, limited sizes, and replay paths that aren't in the pack are cut to a file name | A pack comes from somebody else. On Windows even looking for `\\\\server\\share` sends the user's login there |
 | 2026-12-23 | 10.1 new dependency **`zip`** (MIT), deflate only, in pure Rust | A format anybody can look into; every other method is switched off |
+| 2026-12-23 | 10.2 **students are in a file of their own** (`students.json` in the data folder), not in the settings; a damaged one is put aside, never overwritten | Notes can't be made again. The settings are reset when they can't be read |
+| 2026-12-23 | 10.2 **a student is a player filter** (their codes with a vertical bar between), so their games, sessions and report all come from the browser's own matching | One rule for whose game it is; two would disagree sooner or later |
 
 ---
 
@@ -1391,8 +1393,8 @@ Ground rules for every step here:
 ### 10.2 Student profiles
 - **Touches:** `crates/core/src/` (a students file), `crates/app/src/library/`
 - **Do:**
-  - [ ] A list of students: a name, one or more connect codes, notes. Kept apart from the settings file.
-  - [ ] A student's page: their replays (the library filtered by their codes), the sessions they appear in, the notes, and their report (9.8).
+  - [x] A list of students: a name, one or more connect codes, notes. Kept apart from the settings file.
+  - [x] A student's page: their replays (the library filtered by their codes), the sessions they appear in, the notes, and their report (9.8).
 - **Done when:** from a student's page, one click each opens their replays, a past session and their report.
 
 ---
@@ -3066,3 +3068,11 @@ _(Append here: gotchas, deviations from the plan, things the next agent must kno
 - **First pre-release (2026-12-23):** `v0.1.0-rc.1`. In its first run the AppImage crashed once with "Bus error" at the start on the Ubuntu
   24.04 runner (mounted through FUSE); the job passed when run again, and the same file started 60 of 60 times on the
   development PC. Not explained. If it comes back, get a core dump before running it again.
+- **10.2 (student profiles, 2026-12-23):**
+  - `svr_core::students` (the file), `crates/app/src/library/students/` (`store`: I/O thread, `sessions`: the search, `mod`: list and page).
+  - The browser's player filter takes several players with `|` between; a name with a `|` in it can't be searched whole any more.
+  - Sessions are looked for among those the app has opened or saved: the recent list now remembers 300 and still shows 10. Replays that were
+    moved since aren't recognised there until the session is opened and saved again.
+  - The report button uses all their games of two, not the filter that was set in the list.
+  - `app/fonts.rs`: the normal font falls back to the monospace one, so arrows in tooltips are no longer boxes. Tests with a plain
+    `egui::Context` still have egui's own fonts.

@@ -19,6 +19,8 @@ use uuid::Uuid;
 
 /// Sessions listed under "Recent sessions".
 pub const RECENT_LIMIT: usize = 10;
+/// Sessions remembered: a student's page looks through them (10.2).
+pub const KNOWN_LIMIT: usize = 300;
 
 /// Where the worker keeps its files. Tests use a temporary folder.
 #[derive(Clone, Debug)]
@@ -124,7 +126,7 @@ pub enum Reply {
         check: Check,
         by_user: bool,
     },
-    /// The recent sessions, newest first (sent at start and whenever the list changes).
+    /// The sessions known, newest first (sent at start and whenever the list changes).
     Recent(Vec<RecentSession>),
     /// Something went wrong that the user should know about (the recovery file can't be written).
     Warning(String),
@@ -365,11 +367,11 @@ fn remember_path(file: &Path, recent: &mut Vec<PathBuf>, path: PathBuf) {
     let _ = write_recent(file, recent);
 }
 
-/// Put `path` first, without duplicates, keeping at most [`RECENT_LIMIT`].
+/// Put `path` first, without duplicates, keeping at most [`KNOWN_LIMIT`].
 fn push_recent(recent: &mut Vec<PathBuf>, path: PathBuf) {
     recent.retain(|p| *p != path);
     recent.insert(0, path);
-    recent.truncate(RECENT_LIMIT);
+    recent.truncate(KNOWN_LIMIT);
 }
 
 fn list(recent: &[PathBuf]) -> Vec<RecentSession> {
@@ -544,14 +546,14 @@ mod tests {
     #[test]
     fn the_recent_list_is_newest_first_without_duplicates() {
         let mut r: Vec<PathBuf> = Vec::new();
-        for i in 0..12 {
+        for i in 0..KNOWN_LIMIT + 2 {
             push_recent(&mut r, format!("{i}.svrsession").into());
         }
-        assert_eq!(r.len(), RECENT_LIMIT);
-        assert_eq!(r[0], PathBuf::from("11.svrsession"));
+        assert_eq!(r.len(), KNOWN_LIMIT);
+        assert_eq!(r[0], PathBuf::from("301.svrsession"));
         push_recent(&mut r, "5.svrsession".into());
         assert_eq!(r[0], PathBuf::from("5.svrsession"));
-        assert_eq!(r.len(), RECENT_LIMIT);
+        assert_eq!(r.len(), KNOWN_LIMIT);
         assert_eq!(
             r.iter()
                 .filter(|p| p.as_path() == Path::new("5.svrsession"))
@@ -565,7 +567,7 @@ mod tests {
         let w = SessionWorker::start(p, || {});
         match w.recv(WAIT) {
             Some(Reply::Recent(list)) => {
-                assert_eq!(list.len(), RECENT_LIMIT);
+                assert_eq!(list.len(), KNOWN_LIMIT);
                 assert_eq!(list[0].name, "5");
                 assert!(!list[0].exists);
             }
@@ -573,7 +575,7 @@ mod tests {
         }
         w.send(Request::ForgetRecent("5.svrsession".into()));
         assert!(
-            matches!(w.recv(WAIT), Some(Reply::Recent(l)) if l.len() == RECENT_LIMIT - 1 && l[0].name == "11")
+            matches!(w.recv(WAIT), Some(Reply::Recent(l)) if l.len() == KNOWN_LIMIT - 1 && l[0].name == "301")
         );
     }
 }
