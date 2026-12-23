@@ -293,8 +293,36 @@ pub struct ViewerTabState {
     pub markers: Vec<Marker>,
     #[serde(default)]
     pub layers: Vec<AnnotationLayer>,
+    /// What the coach said about the verdicts on why each punish happened (9.7).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub reviews: Vec<VerdictReview>,
     #[serde(default)]
     pub view: ViewState,
+}
+
+/// The coach's word on one verdict of `svr_analysis::attribution` (9.2): it stands instead of the
+/// detector's, also when a later version would say something else (9.7).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct VerdictReview {
+    /// Which punish: the frame the verdict is about, and the punished player's port index.
+    pub frame: Frame,
+    pub port: u8,
+    pub status: ReviewStatus,
+    /// The class and subcategory ids that hold (for a dismissed one: what was dismissed).
+    pub class: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub subcategory: Option<String>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum ReviewStatus {
+    /// The detector was right.
+    Confirmed,
+    /// It was something else.
+    Changed,
+    /// Not worth mentioning: left out of the timeline and the counts.
+    Dismissed,
 }
 
 /// A saved review session (`.svrsession`; I/O and migrations in [`crate::session`]).
@@ -424,6 +452,13 @@ pub(crate) mod tests {
                     },
                 ],
             }],
+            reviews: vec![VerdictReview {
+                frame: 1200,
+                port: 1,
+                status: ReviewStatus::Changed,
+                class: "decision".into(),
+                subcategory: Some("whiffed-move".into()),
+            }],
             view: ViewState {
                 frame: 1200,
                 speed: 0.5,
@@ -501,6 +536,7 @@ pub(crate) mod tests {
         });
         let tab: ViewerTabState = serde_json::from_value(json).unwrap();
         assert!(tab.markers.is_empty() && tab.layers.is_empty() && !tab.custom_title);
+        assert!(tab.reviews.is_empty());
         assert_eq!(tab.view, ViewState::default());
     }
 }

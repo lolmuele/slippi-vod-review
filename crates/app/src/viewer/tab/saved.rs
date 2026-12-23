@@ -5,6 +5,7 @@ use super::ViewerTab;
 use crate::session::state::{
     Baseline, Camera, TabContent, TabDisplay, popup_types_in, unsaved, with_popup_types,
 };
+use crate::viewer::analysis::TabAnalysis;
 use crate::viewer::events::{EventLayout, TabEvents};
 use crate::viewer::markers::Markers;
 use crate::viewer::sources::twod::camera::CameraMode;
@@ -65,6 +66,9 @@ impl ViewerTab {
         // the user switched every type off.
         let types = &state.view.enabled_event_types;
         let chosen = (display.no_event_types || !types.is_empty()).then(|| types.clone());
+        tab.analysis = TabAnalysis::new(state.reviews.clone());
+        tab.analysis.rows = display.mistake_rows;
+        tab.analysis.notes = display.mistake_notes;
         tab.events = TabEvents::new(
             chosen,
             EventLayout::from_flags(display.combined_events, display.events_by_player),
@@ -106,6 +110,7 @@ impl ViewerTab {
             replay,
             markers: self.markers.all().to_vec(),
             layers: self.overlay.layers().to_vec(),
+            reviews: self.analysis.reviews().to_vec(),
             view: ViewState {
                 frame,
                 speed,
@@ -133,6 +138,7 @@ impl ViewerTab {
             custom_title: self.custom_title.as_deref(),
             markers: self.markers.all(),
             layers: self.overlay.layers(),
+            reviews: self.analysis.reviews(),
             display: self.display(),
             source: SourceKind::TwoD,
             event_types: &event_types,
@@ -188,6 +194,8 @@ impl ViewerTab {
             combined_events: self.events.layout == EventLayout::Combined,
             events_by_player: self.events.layout == EventLayout::ByPlayer,
             no_event_types: self.events.chosen().is_some_and(<[String]>::is_empty),
+            mistake_rows: self.analysis.rows,
+            mistake_notes: self.analysis.notes,
         }
     }
 

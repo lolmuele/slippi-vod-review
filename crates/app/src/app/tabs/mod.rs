@@ -439,12 +439,12 @@ mod tests {
                 viewer: self.tabs.viewer_shown(),
                 draw_mode: self.tabs.draw_mode(),
             };
-            let commands = keybinds::take_commands(&self.ctx, &keys, kctx, &mut raw);
+            let mut commands = keybinds::take_commands(&self.ctx, &keys, kctx, &mut raw);
             let mut out = self.ctx.run_ui(raw, |ui| {
                 let ctx = ui.ctx().clone();
-                let viewer: Vec<_> = commands
-                    .iter()
-                    .copied()
+                // Once, as the app does: egui may run a frame twice to settle its layout.
+                let viewer: Vec<_> = std::mem::take(&mut commands)
+                    .into_iter()
                     .filter(|&c| !self.tabs.command(&ctx, c))
                     .collect();
                 self.tabs.update();

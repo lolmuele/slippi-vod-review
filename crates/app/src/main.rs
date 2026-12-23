@@ -51,6 +51,7 @@ use svr_core::msg::{
     Command, DolphinEvent, Event, IndexEvent, SettingsCommand, SettingsEvent, TakeOverEvent, ViewSpot,
 };
 use svr_core::settings::Settings;
+use viewer::analysis::service::Prefs;
 use viewer::events::EventPrefs;
 use viewer::sources::video::check::SyncCheck;
 use viewer::sources::video::{GetProcAddress, Sound, VideoGl, VideoPlayer};
@@ -844,6 +845,9 @@ impl eframe::App for SvrApp {
             // Always there in the library, so the list doesn't move when a replay is selected.
             let row = self.browser.selected().and_then(|p| self.library.get(p));
             let mut open = None;
+            if let Some(s) = &self.settings {
+                self.details.set_prefs(Prefs::from_settings(s));
+            }
             egui::Panel::right("details")
                 .resizable(true)
                 .default_size(360.0)

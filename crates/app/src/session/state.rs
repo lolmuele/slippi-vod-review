@@ -4,7 +4,7 @@
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use std::path::Path;
-use svr_core::types::{AnnotationLayer, Marker, SourceKind, ViewerTabState};
+use svr_core::types::{AnnotationLayer, Marker, SourceKind, VerdictReview, ViewerTabState};
 use uuid::Uuid;
 
 /// The 2D camera, as saved.
@@ -39,6 +39,10 @@ pub struct TabDisplay {
     /// The user switched every event type off. Otherwise an empty `enabled_event_types` means
     /// the tab shows the settings' defaults (as tabs saved before 5.2 do) (5.2).
     pub no_event_types: bool,
+    /// The players' mistakes on the timeline (9.7).
+    pub mistake_rows: bool,
+    /// A mistake's evidence over the view, with the player's controller (9.7).
+    pub mistake_notes: bool,
 }
 
 impl Default for TabDisplay {
@@ -55,6 +59,8 @@ impl Default for TabDisplay {
             combined_events: false,
             events_by_player: false,
             no_event_types: false,
+            mistake_rows: true,
+            mistake_notes: true,
         }
     }
 }
@@ -138,6 +144,8 @@ pub struct TabContent<'a> {
     pub custom_title: Option<&'a str>,
     pub markers: &'a [Marker],
     pub layers: &'a [AnnotationLayer],
+    /// The coach's word on the verdicts (9.7).
+    pub reviews: &'a [VerdictReview],
     pub display: TabDisplay,
     pub source: SourceKind,
     pub event_types: &'a [String],
@@ -149,11 +157,14 @@ pub struct TabContent<'a> {
 ///
 /// Where playback is (frame, speed) is saved but doesn't count: playing or scrubbing a
 /// prepared tab shouldn't make the app ask about unsaved changes. A tab that was never saved
-/// counts only once it has something of the user's in it (a name, markers, drawings), so
+/// counts only once it has something of the user's in it (a name, markers, drawings, a verdict looked at), so
 /// browsing replays never asks.
 pub fn unsaved(now: &TabContent, saved: Option<&Baseline>) -> bool {
     let Some(b) = saved else {
-        return now.custom_title.is_some() || !now.markers.is_empty() || !now.layers.is_empty();
+        return now.custom_title.is_some()
+            || !now.markers.is_empty()
+            || !now.layers.is_empty()
+            || !now.reviews.is_empty();
     };
     let title_changed = match now.custom_title {
         Some(t) => !b.state.custom_title || b.state.title != t,
@@ -163,6 +174,7 @@ pub fn unsaved(now: &TabContent, saved: Option<&Baseline>) -> bool {
         || now.replay != b.state.replay.path
         || now.markers != b.state.markers.as_slice()
         || now.layers != b.state.layers.as_slice()
+        || now.reviews != b.state.reviews.as_slice()
         || now.display != b.display
         || now.source != b.state.view.source
         || now.event_types != b.state.view.enabled_event_types.as_slice()
@@ -178,7 +190,7 @@ pub fn tabs_closed(saved: &[Uuid], open: &[Uuid]) -> bool {
 mod tests {
     use super::*;
     use serde_json::json;
-    use svr_core::types::{ReplayRef, Rgba, ViewState};
+    use svr_core::types::{ReplayRef, ReviewStatus, Rgba, ViewState};
 
     fn state() -> ViewerTabState {
         ViewerTabState {
@@ -200,6 +212,7 @@ mod tests {
                 take_over: None,
             }],
             layers: Vec::new(),
+            reviews: Vec::new(),
             view: ViewState::default(),
         }
     }
@@ -210,6 +223,7 @@ mod tests {
             custom_title: s.custom_title.then_some(s.title.as_str()),
             markers: &s.markers,
             layers: &s.layers,
+            reviews: &s.reviews,
             display: TabDisplay::from_map(&s.view.display),
             source: s.view.source,
             event_types: &s.view.enabled_event_types,
@@ -275,7 +289,7 @@ mod tests {
         played.replay.sha256 = "ab".repeat(32); // filled in when saving
         assert!(!unsaved(&content(&played), Some(&b)));
 
-        let changes: [fn(&mut ViewerTabState); 8] = [
+        let changes: [fn(&mut ViewerTabState); 9] = [
             |s| s.replay.path = "moved/a.slp".into(),
             |s| s.markers[0].frame = 101,
             |s| s.markers.clear(),
@@ -287,6 +301,15 @@ mod tests {
                     visibility: Default::default(),
                     hidden: false,
                     shapes: Vec::new(),
+                })
+            },
+            |s| {
+                s.reviews.push(VerdictReview {
+                    frame: 500,
+                    port: 1,
+                    status: ReviewStatus::Dismissed,
+                    class: "decision".into(),
+                    subcategory: None,
                 })
             },
             |s| s.custom_title = true,

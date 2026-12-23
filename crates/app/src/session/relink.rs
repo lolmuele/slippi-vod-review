@@ -212,6 +212,7 @@ mod tests {
             replay: r,
             markers: Vec::new(),
             layers: Vec::new(),
+            reviews: Vec::new(),
             view: ViewState::default(),
         }
     }

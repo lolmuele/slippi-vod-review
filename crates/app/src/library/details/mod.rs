@@ -8,6 +8,9 @@
 pub mod model;
 
 use crate::library::browser::model::{Row, format_duration};
+use crate::viewer::analysis::model::{GameAnalysis, judge};
+use crate::viewer::analysis::service::{Prefs, analyse_replay};
+use crate::viewer::analysis::ui::{Named, summary};
 use crate::viewer::sources::twod::paint::port_color;
 use crossbeam_channel::{Receiver, Sender, unbounded};
 use eframe::egui::{self, Color32, RichText, Sense, Ui};
@@ -26,20 +29,31 @@ struct Key {
     path: PathBuf,
     size: u64,
     mtime_ms: i64,
+    /// Counts the changes of what the analysis depends on besides the file.
+    prefs: u32,
 }
 
 impl Key {
-    fn of(row: &Row) -> Self {
+    fn of(row: &Row, prefs: u32) -> Self {
         Self {
             path: row.entry.path.clone(),
             size: row.entry.size,
             mtime_ms: row.entry.mtime_ms,
+            prefs,
         }
     }
 }
 
-/// A computed result, and how long reading and computing took.
-type Outcome = Result<(Arc<Details>, Duration), String>;
+/// What was computed, and how long reading and computing took.
+#[derive(Clone)]
+struct Computed {
+    details: Arc<Details>,
+    /// Why each punish happened, habits and punish quality (9.7), or why there is none.
+    analysis: Result<Arc<GameAnalysis>, String>,
+    took: Duration,
+}
+
+type Outcome = Result<Computed, String>;
 
 /// Results kept; a few kilobytes each.
 const CACHE_SIZE: usize = 64;
@@ -57,27 +71,31 @@ pub struct DetailsPanel {
     order: VecDeque<Key>,
     /// Asked for and not back yet.
     pending: Option<Key>,
+    /// The settings the analysis uses, and how often they changed.
+    prefs: Prefs,
+    prefs_changes: u32,
 }
 
 struct Worker {
-    requests: Sender<Key>,
+    requests: Sender<(Key, Prefs)>,
     results: Receiver<(Key, Outcome)>,
 }
 
 impl Worker {
     fn start(ctx: &egui::Context) -> Option<Self> {
-        let (requests, jobs) = unbounded::<Key>();
+        let (requests, jobs) = unbounded::<(Key, Prefs)>();
         let (done, results) = unbounded();
         let ctx = ctx.clone();
         std::thread::Builder::new()
             .name("details".into())
             .spawn(move || {
-                while let Ok(mut key) = jobs.recv() {
+                while let Ok(mut job) = jobs.recv() {
                     // Only the latest request matters.
                     while let Ok(newer) = jobs.try_recv() {
-                        key = newer;
+                        job = newer;
                     }
-                    let outcome = compute(&key.path);
+                    let (key, prefs) = job;
+                    let outcome = compute(&key.path, &prefs);
                     if done.send((key, outcome)).is_err() {
                         return;
                     }
@@ -90,7 +108,7 @@ impl Worker {
 }
 
 /// Read a replay and compute what the panel shows (on the worker thread).
-fn compute(path: &Path) -> Outcome {
+fn compute(path: &Path, prefs: &Prefs) -> Outcome {
     let start = Instant::now();
     let replay = svr_replay::read_frames(path).map_err(|e| e.to_string())?;
     // The stats are a port of JavaScript that never ran on every odd replay: a panic must not
@@ -102,10 +120,23 @@ fn compute(path: &Path) -> Outcome {
         Details::new(&compute(&game), ports)
     })
     .map_err(|_| "computing the stats failed on this replay".to_string())?;
-    Ok((Arc::new(details), start.elapsed()))
+    let analysis = analyse_replay(&replay, prefs).map(Arc::new);
+    Ok(Computed {
+        details: Arc::new(details),
+        analysis,
+        took: start.elapsed(),
+    })
 }
 
 impl DetailsPanel {
+    /// The settings the analysis uses (the app sets them before [`DetailsPanel::show`]).
+    pub fn set_prefs(&mut self, prefs: Prefs) {
+        if self.prefs != prefs {
+            self.prefs = prefs;
+            self.prefs_changes += 1;
+        }
+    }
+
     fn remember(&mut self, key: Key, outcome: Outcome) {
         if self.pending.as_ref() == Some(&key) {
             self.pending = None;
@@ -132,10 +163,12 @@ impl DetailsPanel {
         for (k, o) in arrived {
             self.remember(k, o);
         }
-        let key = Key::of(row);
+        let key = Key::of(row, self.prefs_changes);
         if !self.cache.contains_key(&key) && self.pending.as_ref() != Some(&key) {
             match &self.worker {
-                Some(w) if w.requests.send(key.clone()).is_ok() => self.pending = Some(key.clone()),
+                Some(w) if w.requests.send((key.clone(), self.prefs.clone())).is_ok() => {
+                    self.pending = Some(key.clone())
+                }
                 _ => self.remember(key.clone(), Err("couldn't start the stats thread".into())),
             }
         }
@@ -167,11 +200,11 @@ impl DetailsPanel {
                 Some(Err(e)) => {
                     ui.label(format!("No stats: {e}"));
                 }
-                Some(Ok((d, took))) => {
-                    let (d, took) = (Arc::clone(d), *took);
-                    action = body(ui, row, &d);
+                Some(Ok(c)) => {
+                    let c = c.clone();
+                    action = body(ui, row, &c);
                     ui.add_space(8.0);
-                    ui.weak(format!("Computed in {} ms", took.as_millis()));
+                    ui.weak(format!("Computed in {} ms", c.took.as_millis()));
                 }
             }
         });
@@ -218,7 +251,8 @@ fn header(ui: &mut Ui, row: &Row) {
     ui.weak(&row.date);
 }
 
-fn body(ui: &mut Ui, row: &Row, d: &Details) -> Option<DetailsAction> {
+fn body(ui: &mut Ui, row: &Row, c: &Computed) -> Option<DetailsAction> {
+    let d = &*c.details;
     if !d.complete {
         ui.weak(format!(
             "The replay has no Game End: stats cover the game up to {}.",
@@ -242,6 +276,8 @@ fn body(ui: &mut Ui, row: &Row, d: &Details) -> Option<DetailsAction> {
                 });
             }
         }
+        ui.add_space(8.0);
+        why_punished(ui, row, c);
         ui.add_space(8.0);
     }
     egui::Grid::new("details-stats")
@@ -271,6 +307,28 @@ fn body(ui: &mut Ui, row: &Row, d: &Details) -> Option<DetailsAction> {
             }
         });
     action
+}
+
+/// The summary of why each player was punished (9.7), as found: the coach's reviews are in their
+/// session files.
+fn why_punished(ui: &mut Ui, row: &Row, c: &Computed) {
+    ui.label(RichText::new("Mistakes").strong())
+        .on_hover_text("As found by the app. Open the replay to go through them and correct them.");
+    match &c.analysis {
+        Ok(a) => {
+            let named = |&port: &u8| Named {
+                port,
+                name: player_name(row, port),
+                color: port_color(port),
+            };
+            let players: Vec<Named> = c.details.ports.iter().map(named).collect();
+            let judged = judge(&a.verdicts, &[]);
+            summary(ui, egui::Id::unique("details-mistakes"), a, &judged, &players);
+        }
+        Err(e) => {
+            ui.weak(format!("No analysis: {e}"));
+        }
+    }
 }
 
 /// The id of a lost stock's row.
@@ -383,7 +441,7 @@ mod tests {
         /// Frames until the stats are in.
         fn wait(&mut self, row: &Row) {
             let start = Instant::now();
-            while !self.panel.cache.contains_key(&Key::of(row)) {
+            while !self.panel.cache.contains_key(&Key::of(row, 0)) {
                 assert!(start.elapsed() < Duration::from_secs(30), "stats timed out");
                 std::thread::sleep(Duration::from_millis(5));
                 self.frame(row, Vec::new());
@@ -418,11 +476,18 @@ mod tests {
         h.frame(&row, Vec::new());
         assert!(h.panel.pending.is_some(), "asked the worker");
         h.wait(&row);
-        let Some(Ok((d, took))) = h.panel.cache.get(&Key::of(&row)).cloned() else {
+        let Some(Ok(Computed {
+            details: d,
+            analysis,
+            took,
+        })) = h.panel.cache.get(&Key::of(&row, 0)).cloned()
+        else {
             panic!("no stats")
         };
         assert!(took < Duration::from_secs(1), "{took:?}");
         assert_eq!(d.stock_losses.len(), 4);
+        let analysis = analysis.expect("an analysis");
+        assert!(!analysis.verdicts.is_empty() && analysis.players.len() == 2);
         let target = &d.stock_losses[2];
         match h.click(&row, stock_id(target)) {
             Some(DetailsAction::Open { path, frame }) => {
@@ -453,12 +518,12 @@ mod tests {
         h.wait(&rows[2]);
         // The first may have started before the others arrived; the middle one was skipped
         // unless the worker was quick enough to take it alone.
-        assert!(h.panel.cache.contains_key(&Key::of(&rows[2])));
+        assert!(h.panel.cache.contains_key(&Key::of(&rows[2], 0)));
         // A file that changed on disk is a new key.
         let mut changed = rows[2].clone();
         changed.entry.mtime_ms += 1;
         h.frame(&changed, Vec::new());
-        assert_eq!(h.panel.pending, Some(Key::of(&changed)));
+        assert_eq!(h.panel.pending, Some(Key::of(&changed, 0)));
         h.wait(&changed);
     }
 
@@ -486,6 +551,7 @@ mod tests {
             path: "/r.slp".into(),
             size: 1,
             mtime_ms: i,
+            prefs: 0,
         };
         for i in 0..(CACHE_SIZE as i64 + 5) {
             p.remember(key(i), Err("x".into()));
