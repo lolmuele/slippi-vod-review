@@ -80,7 +80,7 @@ It is written so that independent agents can each pick up one step, finish it, a
 | 6.2 | HQ render jobs (frame dump → video) | 6.1 | done (Linux; Windows untested) |
 | 6.3 | Video playback source with frame sync | 6.2, 2.3 | done (Linux, Xvfb; GPU window and Windows untested) |
 | 6.4 | Source switching (2D ⇄ video) | 6.3 | done |
-| 6.5 | HQ 3D render backend (melee-3d-viewer in a headless browser → video) | R2, 6.2 | todo |
+| 6.5 | HQ 3D render backend (melee-3d-viewer in a headless browser → video) | R2, 6.2 | dropped (owner, 2026-12-23) |
 | 6.6 | Live 3D view (Rust port of melee-3d-viewer's renderer) | R2, 2.3 | done (first version; open work in 6.7) |
 | 6.7 | 3D view polish and missing pieces (follow-ups to 6.6) | 6.6 | done (parts 1–2 merged: replay reading, shield draw order, status tints, stage backgrounds; part 3: particles, hit sparks, dust, sword trails, Fox/Falco shine and Firebird, game-like follow camera; part 4: the game's camera ported from the decompilation; part 5: Pokémon Stadium's screen, stage and hit quakes, script effects and launch smoke from the decompilation; part 6: element hit effects and the special moves' own effects from the decompilation, Firefox's body turn; part 7: the game's colour animations, shields, shield hits and breaks, the KO blast's colours, Illusion/Phantasm afterimages and more fighters' move effects, all from the decompilation; part 8: every remaining effect, items, held items, props, poses, hair and capes, stages' own logic, lighting, Kirby's copies and the game's HUD, cross-checked with the decompilation; what is left is listed in the step) |
 | 6.8 | 3D view: the game's sound (owner's wish) | 6.7 | done (Linux; not yet heard on Windows; no music) |
@@ -100,6 +100,9 @@ It is written so that independent agents can each pick up one step, finish it, a
 | 9.6 | Punish quality and DI | 5.1, 9.3 (soft) | done |
 | 9.7 | Analysis tracks in the viewer + coach confirm/override | 9.2, 5.2, 5.3 | done |
 | 9.8 | Student report across replays | 9.2, 9.4, 9.6 | done |
+| 9.9 | Measure the verdicts against the coach's reviews | 9.7 | todo |
+| 10.1 | Shareable sessions (was F.1) | 4.2, 9.7 | todo |
+| 10.2 | Student profiles (was F.5) | 9.8, 4.1 | todo |
 | I.1 | Fix the issues the owner recorded in `issues.txt` (the last step) | every step above | done (until the owner adds new issues) |
 | F.x | Future work (see §11) | — | later |
 
@@ -286,6 +289,9 @@ but they aren't tested), live spectating of games in progress.
 | 2026-12-23 | 9.8 **a report's games are the library's list as filtered** (player, dates, characters, …), not a picker of its own; games of two only, the newest 500 | The filters already pick by student and date. In doubles nobody can say whose mistake a punish was |
 | 2026-12-23 | 9.8 **"usual" punish damage comes from the other games in the library of the same matchups** (the newest 200), never from the student's own | Compared with themselves everybody is average. With few such games the row is left out |
 | 2026-12-23 | 9.8 **the export is one HTML file**, not a PDF writer or part of a session bundle (F.1 isn't built) | Opens anywhere, needs no dependency, and the browser prints it to PDF. It has no scripts to load and no paths of the coach's computer |
+| 2026-12-23 | **6.5 is dropped; F.1 and F.5 become steps 10.1 and 10.2** (the owner) | Dolphin renders and the live 3D view already cover what 6.5 was for |
+| 2026-12-23 | **9.2's accuracy is measured from reviews made in the app** (9.7), not from the R4 sheet (the owner); new step 9.9 | Much quicker for the coach, on games they know. The cost: they see the app's answer first, which may sway them a little |
+| 2026-12-23 | **The first published version is the pre-release `v0.1.0-rc.1`** (the owner) | To be tried on Windows before a normal release |
 
 ---
 
@@ -909,7 +915,8 @@ Goal: at frame N of a replay, hand control of port X to a real controller with t
         fonts may lack.)*
 - **Done when:** switching mid-review keeps frame, playback state and markers.
 
-### 6.5 HQ 3D render backend (optional)
+### 6.5 HQ 3D render backend (dropped)
+- _Dropped by the owner on 2026-12-23: Dolphin renders (6.2) cover HQ video and the 3D view (6.6, 6.7) covers live viewing. Kept for the record._
 - **Touches:** `crates/dolphin/src/render/` (a second backend for 6.2's queue), ISO extraction helper
 - **Do (following [R2](docs/research/R2-2d-renderer-assets.md) option 4):**
   - [ ] Extract the ISO's files (GameCube FST + `main.dol`) once into the app data dir; validate NTSC 1.02.
@@ -1191,15 +1198,14 @@ Goal: at frame N of a replay, hand control of port X to a real controller with t
 
 ## 11. Future work (not scheduled)
 
-- **F.1 Portable sessions:** "Export session" → a `.svrpack` (zip of session JSON + the replays +
-  optionally the HQ renders); "Import" unpacks and relinks. Optional read-only "student mode".
+- **F.1 Portable sessions:** now step 10.1.
 - **F.2 Video export:** render a tab to MP4 with drawings, pauses (as freeze-frames), and captions
   burned in, to send to students after a lesson.
 - **F.3 2D renderer v2:** character outline animations from Slippi Lab's per-animation SVG paths, downloaded at
   first use from a pinned commit (sha256-checked, cached in the app data dir, never committed), tessellated with
   `lyon` and cached per frame; falls back to v1 shapes. See [R2](docs/research/R2-2d-renderer-assets.md) option 2.
 - **F.4 Doubles support** in the renderer and event detectors.
-- **F.5 Student profiles:** connect code → saved filter, list of past sessions, recurring notes.
+- **F.5 Student profiles:** now step 10.2.
 - **F.6 Stats across many replays** for one student: now step 9.8 (with 9.4's habits).
 - **F.7 macOS build.**
 
@@ -1351,6 +1357,40 @@ Ground rules for every step here:
   - [x] Every number links back to the moments it counts (opens the replay at that frame).
   - [x] Export with the session (F.1) or as a standalone page/PDF to send to the student. (A page; its print view is the PDF.)
 - **Done when:** a report over 20 replays builds in the background in under 30 s and every row opens its examples.
+
+---
+
+### 9.9 Measure the verdicts against the coach's reviews
+- **Touches:** `crates/analysis/src/attribution/` (comparison only, no new rules), an example or test tool in `crates/app`,
+  `docs/research/R4-mistakes.md`
+- **Do** (the owner, 2026-12-23: labels are given in the app, by reviewing real games, not in the sheet):
+  - [ ] Read session files the owner names, run the analysis on their replays, and compare every reviewed punish with what the
+        app found: agreement per class and subcategory, which class was mistaken for which, and how sure the app was.
+  - [ ] Say what the numbers can't: how many were reviewed, and that the coach saw the app's answer first.
+  - [ ] R4 §7 explains how to label this way. Nothing from the owner's games (names, replays) goes into the repo, only totals.
+- **Done when:** one command prints the agreement for a saved session. The numbers themselves wait for the owner's reviews (R4).
+
+---
+
+## 12b. Milestone 10 — Working with students (chosen by the owner, 2026-12-23)
+
+### 10.1 Shareable sessions
+- **Touches:** `crates/core/src/session/`, `crates/app/src/session/`
+- **Do:**
+  - [ ] "Export session…": one `.svrpack` file (a zip) with the session and its replays, optionally the HQ renders; made on a
+        background thread. No paths of the coach's computer in it.
+  - [ ] Opening a `.svrpack` (the button, a dropped file, the command line) unpacks it to a folder of its own and opens the session, replays linked.
+  - [ ] A pack comes from somebody else: no file leaves its folder, sizes are limited, damaged packs give a message.
+  - [ ] Optional: a read-only "student mode".
+- **Done when:** a session exported on one computer opens on another that has none of the replays, with every drawing, marker and
+  review in place.
+
+### 10.2 Student profiles
+- **Touches:** `crates/core/src/` (a students file), `crates/app/src/library/`
+- **Do:**
+  - [ ] A list of students: a name, one or more connect codes, notes. Kept apart from the settings file.
+  - [ ] A student's page: their replays (the library filtered by their codes), the sessions they appear in, the notes, and their report (9.8).
+- **Done when:** from a student's page, one click each opens their replays, a past session and their report.
 
 ---
 
