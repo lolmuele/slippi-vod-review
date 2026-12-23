@@ -30,6 +30,8 @@ fn paths(dir: &Path) -> SessionPaths {
         recovery: dir.join("data/recovery.json"),
         recent: dir.join("data/recent-sessions.json"),
         hash_cache: Some(dir.join("cache/library.sqlite3")),
+        packs: dir.join("data/packs"),
+        renders: Some(dir.join("cache/renders")),
     }
 }
 
@@ -664,4 +666,70 @@ fn a_session_dropped_with_replays_opens_them_after_its_tabs() {
     );
     h.loaded(1);
     assert_eq!(h.tabs.get(0).unwrap().path(), dropped[0]);
+}
+
+#[test]
+fn a_shared_session_opens_where_none_of_its_replays_are() {
+    // The coach's computer: replays in a folder of their own, a prepared session.
+    let coach = tempfile::tempdir().unwrap();
+    let mut prepared = prepared();
+    for tab in &mut prepared.tabs {
+        let here = coach
+            .path()
+            .join("slippi")
+            .join(tab.replay.path.file_name().unwrap());
+        copy(&tab.replay.path, &here);
+        tab.replay.path = here;
+    }
+    let file = coach.path().join("lesson.svrsession");
+    session::write(&file, &prepared).unwrap();
+    let mut h = Harness::new(coach.path());
+    let ctx = h.ctx.clone();
+    h.sessions.open(&ctx, &mut h.tabs, file.clone());
+    h.loaded(2);
+    let (sent, active) = h.states();
+    let pack = coach.path().join("for the student.svrpack");
+    h.sessions.export_to(&ctx, &h.tabs, pack.clone(), true);
+    h.saved();
+    assert_eq!(h.sessions.error(), None);
+    assert_eq!(h.sessions.path(), Some(file.as_path()), "the open session stays");
+
+    // The student's: only the pack arrives, dropped with a replay of their own.
+    let student = tempfile::tempdir().unwrap();
+    let got = student.path().join("downloads/for the student.svrpack");
+    copy(&pack, &got);
+    drop(h);
+    drop(coach);
+    let mut h = Harness::new(student.path());
+    let ctx = h.ctx.clone();
+    let own = fixture("lras-fod-fox-puff-v3.19.0.slp");
+    h.sessions
+        .open_then(&ctx, &mut h.tabs, got.clone(), vec![own.clone()]);
+    h.loaded(3);
+    assert!(h.sessions.unfound().is_empty());
+    assert_eq!(h.tabs.get(2).unwrap().path(), own);
+    let (mut states, _) = h.states();
+    states.truncate(2);
+    for (a, b) in states.iter_mut().zip(&sent) {
+        assert!(a.replay.path.starts_with(student.path()), "{:?}", a.replay.path);
+        let original =
+            svr_indexer::hash::sha256_hex(&fixture(&b.replay.path.file_name().unwrap().to_string_lossy()));
+        assert_eq!(a.replay.sha256, original.unwrap());
+        a.replay = b.replay.clone();
+    }
+    assert_eq!(states, sent, "every drawing, marker and review");
+    assert_eq!(active, Some(1));
+
+    // One that can't be read says why, and the replay dropped with it still opens.
+    let bad = student.path().join("bad.svrpack");
+    std::fs::write(&bad, b"not a zip").unwrap();
+    let mut h = Harness::new(student.path());
+    let ctx = h.ctx.clone();
+    h.sessions.open_then(&ctx, &mut h.tabs, bad, vec![own]);
+    h.loaded(1);
+    assert!(
+        h.sessions.error().is_some_and(|e| e.contains("damaged")),
+        "{:?}",
+        h.sessions.error()
+    );
 }

@@ -18,7 +18,11 @@
 //! recovered. A relinked tab counts as unsaved (the file still has the old place) until the
 //! session is saved. The rest are listed in the "Missing replays" window, where the user can
 //! locate each one (which also finds the others in the folder picked) or search again.
+//!
+//! Packs (10.1): "Export to share…" writes the open tabs with their replays to one file, and opening such a
+//! file unpacks it first. Both can take a while, so they run on threads of their own beside the worker.
 
+use super::pack::{self, Packed, Unpacked};
 use super::relink::{Check, Located, Trouble, Unfound};
 use super::state::tabs_closed;
 use super::worker::{RecentSession, Recovery, Reply, Request, SessionPaths, SessionWorker};
@@ -31,6 +35,8 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 use svr_core::session::{self, SCHEMA_VERSION, SessionFile};
 use svr_core::types::{LibraryEntry, ViewerTabState};
+use svr_dolphin::render::cache::RenderCache;
+use svr_indexer::hash::Hasher;
 use uuid::Uuid;
 
 pub const AUTOSAVE_EVERY: Duration = Duration::from_secs(30);
@@ -58,6 +64,10 @@ enum Pick {
     },
     SaveTab(Uuid),
     Open,
+    /// A pack of the open tabs, with their HQ renders or without (10.1).
+    Export {
+        videos: bool,
+    },
     /// The replay of this tab, which wasn't found.
     Locate(Uuid),
 }
@@ -87,12 +97,35 @@ pub fn recovery_id() -> egui::Id {
     egui::Id::unique("sessions.recovery")
 }
 
+pub fn export_id() -> egui::Id {
+    egui::Id::unique("sessions.export")
+}
+
 pub fn missing_id() -> egui::Id {
     egui::Id::unique("sessions.missing")
 }
 
 fn plural(n: usize, one: &str, many: &str) -> String {
     format!("{n} {}", if n == 1 { one } else { many })
+}
+
+/// `Exported “lesson” (3 replays, 12.4 MB)`, and what isn't in it.
+fn exported_text(name: &str, p: &Packed) -> String {
+    let mut inside = plural(p.replays, "replay", "replays");
+    if p.videos > 0 {
+        inside += &format!(", {}", plural(p.videos, "HQ video", "HQ videos"));
+    }
+    let mut text = format!(
+        "Exported \u{201c}{name}\u{201d} ({inside}, {:.1} MB)",
+        p.bytes as f64 / 1e6
+    );
+    if !p.missing.is_empty() {
+        text += &format!(
+            ". Not in it, because the file wasn't found or has changed: {}",
+            p.missing.join(", ")
+        );
+    }
+    text
 }
 
 pub struct Sessions {
@@ -106,6 +139,15 @@ pub struct Sessions {
     next_id: u64,
     saving: Vec<(u64, Saving)>,
     picker: Option<(Pick, Receiver<Option<PathBuf>>)>,
+    /// The worker's files and folders.
+    paths: SessionPaths,
+    /// A pack being written, and one being unpacked, with the file's name.
+    exporting: Option<(String, Receiver<Result<Packed, String>>)>,
+    unpacking: Option<(PathBuf, Receiver<Result<Unpacked, String>>)>,
+    /// The "Export to share" window is open; whether HQ videos go in.
+    export_window: Option<bool>,
+    /// Said when the unpacked session is open.
+    unpacked: Option<Unpacked>,
     /// The unsaved-changes prompt is open; what to do after it.
     ask: Option<After>,
     /// Replays to open once the session being loaded is open (or couldn't be read).
@@ -146,10 +188,19 @@ impl Sessions {
                 recovery: tmp.join("recovery.json"),
                 recent: tmp.join("recent-sessions.json"),
                 hash_cache: None,
+                packs: tmp.join("packs"),
+                renders: None,
             }
         });
         Self {
-            worker: Some(SessionWorker::start(paths, move || wake.request_repaint())),
+            worker: Some(SessionWorker::start(paths.clone(), move || {
+                wake.request_repaint()
+            })),
+            paths,
+            exporting: None,
+            unpacking: None,
+            export_window: None,
+            unpacked: None,
             path: None,
             created_at: None,
             saved_ids: Vec::new(),
@@ -205,7 +256,7 @@ impl Sessions {
 
     #[cfg(test)]
     pub fn busy(&self) -> bool {
-        !self.saving.is_empty() || self.searching
+        !self.saving.is_empty() || self.searching || self.exporting.is_some() || self.unpacking.is_some()
     }
 
     /// Open tabs whose replay wasn't found.
@@ -253,6 +304,7 @@ impl Sessions {
             self.on_reply(ctx, tabs, reply);
         }
         self.poll_picker(ctx, tabs);
+        self.poll_packs(ctx, tabs);
         if !self.unfound.is_empty() {
             let open = tabs.uuids();
             self.unfound.retain(|u| open.contains(&u.tab));
@@ -320,6 +372,9 @@ impl Sessions {
                         "; found {} in another place (save to remember where)",
                         plural(check.relinked.len(), "moved replay", "moved replays")
                     );
+                }
+                if self.unpacked.take().is_some_and(|u| u.again) {
+                    text += "; this pack was opened before, so this is your copy with what you changed";
                 }
                 self.say(text, false);
                 self.set_unfound(check.unfound);
@@ -389,6 +444,9 @@ impl Sessions {
                 },
             ),
             Pick::Locate(uuid) => self.locate_as(uuid, path),
+            Pick::Export { videos } => {
+                self.export_to(ctx, tabs, path.with_extension(pack::EXTENSION), videos)
+            }
         }
     }
 
@@ -487,7 +545,11 @@ impl Sessions {
             }
             After::Open { path, then } => {
                 self.then_open = then;
-                self.send(Request::Load(path));
+                if pack::is_pack(&path) {
+                    self.unpack(ctx, tabs, path);
+                } else {
+                    self.send(Request::Load(path));
+                }
             }
             After::New => {
                 tabs.clear(ctx);
@@ -569,6 +631,136 @@ impl Sessions {
         });
     }
 
+    /// Write the open tabs and their replays to a pack at `to` (10.1). The open session stays as it is.
+    pub fn export_to(&mut self, ctx: &egui::Context, tabs: &OpenTabs, to: PathBuf, videos: bool) {
+        let (states, active) = tabs.session_tabs();
+        let now = Self::now();
+        let name = session::name_from_path(&to);
+        let file = SessionFile {
+            schema_version: SCHEMA_VERSION,
+            name: name.clone(),
+            tabs: states,
+            active_tab: active,
+            created_at: self.created_at.clone().unwrap_or_else(|| now.clone()),
+            updated_at: now,
+        };
+        let renders = self
+            .paths
+            .renders
+            .clone()
+            .filter(|_| videos)
+            .map(RenderCache::new);
+        let hashes = self.paths.hash_cache.clone();
+        let job = move || {
+            let mut hasher = Hasher::new(hashes.as_deref());
+            pack::export(&to, &file, renders.as_ref(), &mut hasher).map_err(|e| e.to_string())
+        };
+        self.exporting = background(ctx, "session-export", job).map(|rx| (name, rx));
+        if self.exporting.is_none() {
+            self.say("Couldn't start the export.", true);
+        }
+    }
+
+    /// Unpack the pack at `path`, then open the session in it.
+    fn unpack(&mut self, ctx: &egui::Context, tabs: &mut OpenTabs, path: PathBuf) {
+        let into = self.paths.packs.clone();
+        let renders = self.paths.renders.clone().map(RenderCache::new);
+        let from = path.clone();
+        let job = move || pack::import(&from, &into, renders.as_ref()).map_err(|e| e.to_string());
+        self.unpacking = background(ctx, "session-unpack", job).map(|rx| (path, rx));
+        if self.unpacking.is_none() {
+            self.say("Couldn't start unpacking.", true);
+            self.open_waiting(ctx, tabs);
+        }
+    }
+
+    fn poll_packs(&mut self, ctx: &egui::Context, tabs: &mut OpenTabs) {
+        const GONE: &str = "it stopped halfway";
+        let done = self
+            .exporting
+            .as_ref()
+            .and_then(|(name, rx)| match rx.try_recv() {
+                Ok(r) => Some((name.clone(), r)),
+                Err(TryRecvError::Empty) => None,
+                Err(TryRecvError::Disconnected) => Some((name.clone(), Err(GONE.into()))),
+            });
+        if let Some((name, done)) = done {
+            self.exporting = None;
+            match done {
+                Ok(p) => self.say(exported_text(&name, &p), !p.missing.is_empty()),
+                Err(e) => self.say(format!("Couldn't export \u{201c}{name}\u{201d}: {e}"), true),
+            }
+        }
+        let done = self
+            .unpacking
+            .as_ref()
+            .and_then(|(path, rx)| match rx.try_recv() {
+                Ok(r) => Some((path.clone(), r)),
+                Err(TryRecvError::Empty) => None,
+                Err(TryRecvError::Disconnected) => Some((path.clone(), Err(GONE.into()))),
+            });
+        if let Some((path, done)) = done {
+            self.unpacking = None;
+            match done {
+                Ok(u) => {
+                    self.send(Request::Load(u.session.clone()));
+                    self.unpacked = Some(u);
+                }
+                Err(e) => {
+                    self.say(format!("Couldn't open {}: {e}", path.display()), true);
+                    self.open_waiting(ctx, tabs);
+                }
+            }
+        }
+    }
+
+    /// What is being packed or unpacked, for the top bar.
+    fn pack_progress(&self) -> Vec<String> {
+        let out = self
+            .exporting
+            .iter()
+            .map(|(n, _)| format!("Exporting \u{201c}{n}\u{201d}…"));
+        let into = self.unpacking.iter();
+        out.chain(into.map(|(p, _)| format!("Unpacking \u{201c}{}\u{201d}…", session::name_from_path(p))))
+            .collect()
+    }
+
+    /// "Export to share…": what goes in, before the file dialog.
+    fn show_export_window(&mut self, ctx: &egui::Context) {
+        let Some(mut videos) = self.export_window else {
+            return;
+        };
+        let (mut open, mut go, mut cancel) = (true, false, false);
+        egui::Window::new("Export to share")
+            .id(export_id())
+            .open(&mut open)
+            .collapsible(false)
+            .resizable(false)
+            .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
+            .show(ctx, |ui| {
+                ui.set_max_width(420.0);
+                ui.label(
+                    "Makes one file with every open tab and its replay. Opened in this app on another computer, it \
+                     shows the same tabs, drawings, markers and reviews.",
+                );
+                ui.add_space(4.0);
+                ui.weak("Your notes are in it, and the players' names and connect codes, which are part of the replays.");
+                ui.add_space(4.0);
+                ui.checkbox(&mut videos, "Include the HQ videos made so far (much bigger)");
+                ui.separator();
+                ui.horizontal(|ui| {
+                    let b = ui.button("Choose where…");
+                    ctx.data_mut(|d| d.insert_temp(export_id().with("go"), b.rect));
+                    go = b.clicked();
+                    cancel = ui.button("Cancel").clicked();
+                });
+            });
+        self.export_window = (open && !go && !cancel).then_some(videos);
+        if go {
+            self.pick(ctx, Pick::Export { videos });
+        }
+    }
+
     /// Open the session at `path` (asking about unsaved changes first).
     pub fn open(&mut self, ctx: &egui::Context, tabs: &mut OpenTabs, path: PathBuf) {
         self.open_then(ctx, tabs, path, Vec::new());
@@ -643,6 +835,7 @@ impl Sessions {
         };
         let file_name = match &pick {
             Pick::SaveAs { .. } => Some(format!("{}.{}", self.name(), session::EXTENSION)),
+            Pick::Export { .. } => Some(format!("{}.{}", self.name(), pack::EXTENSION)),
             _ => None,
         };
         let (title, save) = match &pick {
@@ -650,15 +843,18 @@ impl Sessions {
             Pick::SaveTab(_) => ("Save tab as session", true),
             Pick::Open => ("Open session", false),
             Pick::Locate(_) => ("Locate replay", false),
+            Pick::Export { .. } => ("Export to share", true),
         };
-        let filter = match &pick {
-            Pick::Locate(_) => ("Slippi replay", "slp"),
-            _ => ("Review session", session::EXTENSION),
+        let filter: (_, &'static [&'static str]) = match &pick {
+            Pick::Locate(_) => ("Slippi replay", &["slp"]),
+            Pick::Open => ("Review session", &[session::EXTENSION, pack::EXTENSION]),
+            Pick::Export { .. } => ("Shared session", &[pack::EXTENSION]),
+            _ => ("Review session", &[session::EXTENSION]),
         };
         let job = move || {
             let mut d = rfd::FileDialog::new()
                 .set_title(title)
-                .add_filter(filter.0, &[filter.1]);
+                .add_filter(filter.0, filter.1);
             if let Some(dir) = dir {
                 d = d.set_directory(dir);
             }
@@ -793,6 +989,17 @@ impl Sessions {
                 self.pick(&ctx, Pick::SaveAs { after: None });
                 ui.close();
             }
+            let some = !tabs.uuids().is_empty() && self.exporting.is_none();
+            if ui
+                .add_enabled(some, egui::Button::new("Export to share…"))
+                .on_hover_text(
+                    "One file with the open tabs and their replays, for somebody who has none of them",
+                )
+                .clicked()
+            {
+                self.export_window = Some(false);
+                ui.close();
+            }
             if !self.unfound.is_empty() {
                 ui.separator();
                 if ui
@@ -825,6 +1032,10 @@ impl Sessions {
         menu.response.on_hover_text(hover);
         if self.picker.is_some() || !self.saving.is_empty() || self.searching {
             ui.spinner();
+        }
+        for text in self.pack_progress() {
+            ui.spinner();
+            ui.label(text);
         }
         if let Some(m) = &self.message {
             if m.error {
@@ -881,7 +1092,9 @@ impl Sessions {
                 ui.horizontal(|ui| {
                     if ui
                         .button("Open session…")
-                        .on_hover_text("Open a saved review session (.svrsession)")
+                        .on_hover_text(
+                            "Open a saved review session (.svrsession) or one somebody shared (.svrpack)",
+                        )
                         .clicked()
                     {
                         self.pick(&ctx, Pick::Open);
@@ -904,6 +1117,7 @@ impl Sessions {
         self.ask_window(ctx, tabs);
         self.recovery_window(ctx, tabs);
         self.missing_window(ctx, tabs);
+        self.show_export_window(ctx);
     }
 
     fn missing_window(&mut self, ctx: &egui::Context, tabs: &mut OpenTabs) {

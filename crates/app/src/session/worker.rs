@@ -29,6 +29,10 @@ pub struct SessionPaths {
     pub recent: PathBuf,
     /// The library cache, which also stores replay hashes; `None` keeps them in memory.
     pub hash_cache: Option<PathBuf>,
+    /// Where session packs are unpacked, a folder each (10.1).
+    pub packs: PathBuf,
+    /// The HQ renders, to put in a pack and take out of one; `None`: packs are without.
+    pub renders: Option<PathBuf>,
 }
 
 impl SessionPaths {
@@ -40,6 +44,9 @@ impl SessionPaths {
             recovery: dirs.data_dir().join("recovery.json"),
             recent: dirs.data_dir().join("recent-sessions.json"),
             hash_cache: Some(dirs.cache_dir().join("library.sqlite3")),
+            packs: dirs.data_dir().join("packs"),
+            // (as `services` gives it to the Dolphin service)
+            renders: Some(dirs.cache_dir().join("renders")),
         })
     }
 }
@@ -396,6 +403,8 @@ mod tests {
             recovery: dir.join("data/recovery.json"),
             recent: dir.join("data/recent-sessions.json"),
             hash_cache: Some(dir.join("cache/library.sqlite3")),
+            packs: dir.join("data/packs"),
+            renders: None,
         }
     }
 

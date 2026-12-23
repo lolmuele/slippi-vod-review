@@ -7,6 +7,7 @@
 //! What couldn't be opened, and the folders, are listed in one small window.
 
 use crate::library::settings::background;
+use crate::session::pack::EXTENSION as PACK_EXTENSION;
 use crossbeam_channel::{Receiver, TryRecvError};
 use eframe::egui;
 use std::path::{Path, PathBuf};
@@ -29,7 +30,9 @@ pub enum Named {
 pub fn named(path: &Path) -> Named {
     match path.extension().and_then(|e| e.to_str()) {
         Some(e) if e.eq_ignore_ascii_case(REPLAY_EXTENSION) => Named::Replay,
-        Some(e) if e.eq_ignore_ascii_case(SESSION_EXTENSION) => Named::Session,
+        Some(e) if e.eq_ignore_ascii_case(SESSION_EXTENSION) || e.eq_ignore_ascii_case(PACK_EXTENSION) => {
+            Named::Session
+        }
         _ => Named::Other,
     }
 }
@@ -48,7 +51,7 @@ impl Skip {
     fn text(self) -> &'static str {
         match self {
             Skip::NotFound => "not found",
-            Skip::Unknown => "not a replay (.slp) or session (.svrsession)",
+            Skip::Unknown => "not a replay (.slp) or session (.svrsession, .svrpack)",
             Skip::ExtraSession => "only one session can be opened at a time",
         }
     }
@@ -352,6 +355,7 @@ mod tests {
         assert_eq!(t(&["a.slp"]), "Drop to open 1 replay");
         assert_eq!(t(&["a.slp", "b.slp", "c.SLP", "x.txt"]), "Drop to open 3 replays");
         assert_eq!(t(&["s.svrsession"]), "Drop to open the session");
+        assert_eq!(t(&["s.svrpack"]), "Drop to open the session");
         assert_eq!(
             t(&["s.svrsession", "a.slp"]),
             "Drop to open the session and 1 replay"
