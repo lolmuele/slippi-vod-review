@@ -70,6 +70,16 @@ pub const GAME_MUSIC_OFF: &str = "$Optional: Game Music OFF";
 /// Melee NTSC's game settings in a user folder (Dolphin also reads `GALE01r2.ini`; either works).
 const GAME_SETTINGS: &str = "GameSettings/GALE01.ini";
 
+/// An INI file's text, empty if there is none. Dolphin writes paths as they are, so it may not be UTF-8 all
+/// the way through; the odd byte in this copy matters less than being able to start.
+fn read_ini(path: &Path) -> io::Result<String> {
+    match std::fs::read(path) {
+        Ok(b) => Ok(String::from_utf8_lossy(&b).into_owned()),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(String::new()),
+        Err(e) => Err(e),
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct UserDir {
     pub root: PathBuf,
@@ -102,11 +112,7 @@ impl UserDir {
         }
         for name in SEED_FILES {
             let path = config.join(name);
-            let mut text = match std::fs::read_to_string(&path) {
-                Ok(t) => t,
-                Err(e) if e.kind() == io::ErrorKind::NotFound => String::new(),
-                Err(e) => return Err(e),
-            };
+            let mut text = read_ini(&path)?;
             let before = text.clone();
             for (file, section, key, value) in profile.keys() {
                 if *file == name {
@@ -120,11 +126,7 @@ impl UserDir {
         let codes = profile.gecko_on();
         if !codes.is_empty() {
             let path = self.root.join(GAME_SETTINGS);
-            let mut text = match std::fs::read_to_string(&path) {
-                Ok(t) => t,
-                Err(e) if e.kind() == io::ErrorKind::NotFound => String::new(),
-                Err(e) => return Err(e),
-            };
+            let mut text = read_ini(&path)?;
             let before = text.clone();
             for code in codes {
                 text = ini::ensure_line(&text, "Gecko_Enabled", code);
@@ -205,5 +207,22 @@ mod tests {
             !fresh.root.join(GAME_SETTINGS).exists(),
             "the watch window keeps the music"
         );
+    }
+
+    #[test]
+    fn a_path_that_isnt_utf8_doesnt_stop_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let user = UserDir::new(dir.path().join("ours"));
+        std::fs::create_dir_all(user.root.join("Config")).unwrap();
+        let file = user.root.join("Config/Dolphin.ini");
+        std::fs::write(
+            &file,
+            b"[General]\nISOPath0 = /x/\xe9\n[Movie]\nDumpFrames = True\n",
+        )
+        .unwrap();
+        user.prepare(Profile::Watch, None).unwrap();
+        let text = std::fs::read_to_string(&file).unwrap();
+        assert_eq!(ini::get(&text, "Movie", "DumpFrames"), Some("False"));
+        assert!(ini::get(&text, "General", "ISOPath0").is_some());
     }
 }

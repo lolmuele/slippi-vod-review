@@ -44,25 +44,26 @@ impl VirtualDisplay {
             .find(|n| !taken(*n))
             .ok_or_else(|| io::Error::other("no free X display number"))?;
         let name = format!(":{n}");
-        let mut child = Command::new(xvfb)
+        let child = Command::new(xvfb)
             .args([name.as_str(), "-screen", "0", "800x600x24", "-nolisten", "tcp"])
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null())
             .spawn()?;
+        // From here on dropping it stops Xvfb.
+        let mut display = Self { child, name };
         let socket = PathBuf::from(format!("/tmp/.X11-unix/X{n}"));
         let start = Instant::now();
         while !socket.exists() {
-            if let Ok(Some(status)) = child.try_wait() {
+            if let Ok(Some(status)) = display.child.try_wait() {
                 return Err(io::Error::other(format!("Xvfb stopped: {status}")));
             }
             if start.elapsed() > Duration::from_secs(10) {
-                let _ = child.kill();
                 return Err(io::Error::other("Xvfb didn't start"));
             }
             std::thread::sleep(Duration::from_millis(20));
         }
-        Ok(Self { child, name })
+        Ok(display)
     }
 }
 

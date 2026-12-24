@@ -154,13 +154,14 @@ impl ReplayDirsWindow {
         let mut commands = Vec::new();
         let just_opened = self.open && !self.was_open;
         self.was_open = self.open;
+        // Also when closed: a folder may have been picked in the system's dialog since.
+        self.poll_jobs(settings, &mut commands);
         if !self.open {
             return commands;
         }
         if just_opened {
             self.start(ctx, &mut commands);
         }
-        self.poll_jobs(settings, &mut commands);
 
         let mut open = self.open;
         crate::app::windows::centred(ctx, egui::Window::new("Replay folders"))

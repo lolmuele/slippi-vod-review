@@ -229,15 +229,18 @@ pub fn reset_overrides(overrides: &mut BTreeMap<String, String>) {
 /// before egui sees them keeps it from acting on them too: Space would also click the focused
 /// button, and the arrow keys would move keyboard focus between widgets.
 ///
-/// Nothing is taken while a text field has focus or a popup (dropdown, menu) is open: those
-/// keys belong to it.
+/// Nothing is taken while a text field has focus, or a popup (dropdown, menu) or a question that must be
+/// answered first is open: those keys belong to it. The cheat sheet closes with its own keys.
 pub fn take_commands(
     ctx: &egui::Context,
     keymap: &Keymap,
     kctx: KeyContext,
     raw: &mut egui::RawInput,
 ) -> Vec<CommandId> {
-    if ctx.text_edit_focused() || egui::Popup::is_any_open(ctx) {
+    let asking = ctx
+        .memory(|m| m.top_modal_layer())
+        .is_some_and(|l| l.id != ui::cheat_sheet_id());
+    if ctx.text_edit_focused() || egui::Popup::is_any_open(ctx) || asking {
         return Vec::new();
     }
     let mut fired = Vec::new();

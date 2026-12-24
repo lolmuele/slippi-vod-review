@@ -141,11 +141,12 @@ pub fn run(
     let stderr = child.stderr.take();
     // Read stderr on the side so a chatty ffmpeg never blocks on a full pipe.
     let errors = std::thread::spawn(move || {
-        let mut text = String::new();
+        let mut text = Vec::new();
         if let Some(mut e) = stderr {
-            let _ = io::Read::read_to_string(&mut e, &mut text);
+            let _ = io::Read::read_to_end(&mut e, &mut text);
         }
-        text
+        // It can name a file whose name isn't UTF-8.
+        String::from_utf8_lossy(&text).into_owned()
     });
     let mut last = 0;
     if let Some(out) = child.stdout.take() {

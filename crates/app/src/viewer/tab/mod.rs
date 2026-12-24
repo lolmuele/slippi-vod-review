@@ -193,13 +193,17 @@ impl ViewerTab {
         copy.overlay = self.overlay.duplicate(copy.overlay.id());
         copy.markers = self.markers.clone();
         copy.marker_rt = self.marker_rt.duplicate();
+        copy.marker_rt.set_armed(self.markers_armed());
         copy.captions = self.captions;
         copy.session = self.session.duplicate();
         copy.events = self.events.duplicate();
         copy.analysis = self.analysis.duplicate();
         copy.event_prefs = self.event_prefs.clone();
         copy.sound = self.sound;
-        copy.session.start_speed = self.playback.as_ref().map(PlaybackController::speed);
+        copy.session.start_speed = match &self.playback {
+            Some(pb) => Some(pb.speed()),
+            None => self.session.start_speed,
+        };
         copy
     }
 
@@ -892,6 +896,11 @@ impl ViewerTab {
     /// Whether the tab is in presentation mode (the app hides its bars then too).
     pub fn presenting(&self) -> bool {
         self.presenting.is_some()
+    }
+
+    /// Whether marker actions are on, as the user set it: presentation mode turns them on for a while.
+    fn markers_armed(&self) -> bool {
+        self.presenting.unwrap_or(self.marker_rt.armed())
     }
 
     /// Enter or leave presentation mode. Entering leaves draw mode and turns marker actions on;
@@ -2630,6 +2639,8 @@ mod tests {
         press(&mut h, egui::Key::P);
         assert!(h.tab.presenting());
         assert!(h.tab.marker_rt.armed(), "presenting arms the markers");
+        assert!(!h.tab.markers_armed(), "but that's not what is saved");
+        assert!(!h.tab.duplicate(&h.ctx).marker_rt.armed(), "or duplicated");
         assert_eq!(
             h.ctx
                 .read_response(h.tab.id.with("side"))

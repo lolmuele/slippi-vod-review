@@ -278,11 +278,15 @@ impl ShortcutsWindow {
     }
 }
 
+pub fn cheat_sheet_id() -> Id {
+    Id::unique("shortcut-cheat-sheet")
+}
+
 /// The cheat sheet overlay. Returns `true` when "Change shortcuts…" was clicked. Sets `open`
 /// to `false` when it's dismissed (click outside it; `?` and Esc are the app's commands).
 pub fn cheat_sheet(ctx: &egui::Context, keymap: &Keymap, open: &mut bool) -> bool {
     let mut edit = false;
-    let modal = egui::Modal::new(Id::unique("shortcut-cheat-sheet")).show(ctx, |ui| {
+    let modal = egui::Modal::new(cheat_sheet_id()).show(ctx, |ui| {
         let max_h = ctx.content_rect().height() * 0.85;
         ui.set_max_height(max_h);
         ui.horizontal(|ui| {

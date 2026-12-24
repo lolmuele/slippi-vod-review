@@ -123,7 +123,9 @@ pub fn editor(
                 .num_columns(2)
                 .show(ui, |ui| {
                     ui.label("Name");
-                    ui.add(egui::TextEdit::singleline(&mut m.label).id(id.with("editor-label")));
+                    // Ids per marker: egui keeps the undo history by id, and `Ctrl+Z` must not
+                    // bring in another marker's text.
+                    ui.add(egui::TextEdit::singleline(&mut m.label).id(id.with(("editor-label", marker_id))));
                     ui.end_row();
                     ui.label("Colour");
                     let mut c = color32(m.color);
@@ -140,6 +142,7 @@ pub fn editor(
             if ui
                 .add(
                     egui::TextEdit::multiline(&mut note)
+                        .id(id.with(("editor-note", marker_id)))
                         .desired_rows(3)
                         .desired_width(f32::INFINITY),
                 )

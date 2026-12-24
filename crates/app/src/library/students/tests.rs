@@ -122,7 +122,8 @@ impl Harness {
     }
 
     fn type_in(&mut self, field: &str, text: &str) {
-        self.ctx.memory_mut(|m| m.request_focus(button_id(field)));
+        let id = self.view.page.as_ref().unwrap().student;
+        self.ctx.memory_mut(|m| m.request_focus(field_id(field, id)));
         self.frame(Vec::new());
         self.frame(vec![Event::Text(text.into())]);
     }
@@ -305,4 +306,37 @@ fn a_new_student_gets_the_code_only_if_it_is_one_player() {
     assert_eq!(who(&lib, "test#"), both);
     assert_eq!(who(&lib, "nobody"), ("nobody".into(), "nobody".into()));
     assert_eq!(who(&lib, ""), (String::new(), String::new()));
+}
+
+#[test]
+fn undo_in_the_notes_doesnt_bring_in_somebody_elses() {
+    let t = tempfile::tempdir().unwrap();
+    let mut h = Harness::new(&t.path().join("students.json"));
+    for (code, notes) in [("AAA#1", "about A"), ("BBB#2", "about B")] {
+        h.filter = code.into();
+        h.click("add");
+        h.frame(Vec::new());
+        h.type_in("notes", notes);
+        // Long enough to be an undo step of its own.
+        h.time += 5.0;
+        h.frame(Vec::new());
+        h.click("back");
+    }
+    let second = h.view.students().unwrap().students[1].id;
+    h.view.page = Some(Page::new(second));
+    h.frame(Vec::new());
+    h.ctx.memory_mut(|m| m.request_focus(field_id("notes", second)));
+    h.frame(Vec::new());
+    for _ in 0..4 {
+        h.frame(vec![Event::Key {
+            key: egui::Key::Z,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: Modifiers::COMMAND,
+        }]);
+    }
+    let students = &h.view.students().unwrap().students;
+    assert_eq!(students[0].notes, "about A");
+    assert!(!students[1].notes.contains("about A"), "{}", students[1].notes);
 }

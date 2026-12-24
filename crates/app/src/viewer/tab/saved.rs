@@ -194,7 +194,7 @@ impl ViewerTab {
             show_action_names: o.show_action_names,
             show_items: o.show_items,
             side_panel: self.side_panel,
-            markers_armed: self.marker_rt.armed(),
+            markers_armed: self.markers_armed(),
             bind_drawings: self.marker_rt.bind_drawings(),
             captions: self.captions,
             combined_events: self.events.layout == EventLayout::Combined,

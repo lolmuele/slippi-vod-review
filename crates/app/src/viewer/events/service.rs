@@ -51,6 +51,10 @@ pub fn request(ctx: &egui::Context, path: &Path, thresholds: &EventThresholds) -
     match &s.worker {
         Some(Ok(w)) => {
             w.request(path.to_path_buf(), thresholds.clone());
+            // The file may have changed since the last answer.
+            if let Some(kept) = s.done.get_mut(path) {
+                kept.retain(|d| d.thresholds != *thresholds);
+            }
             Ok(())
         }
         Some(Err(e)) => Err(e.clone()),
@@ -136,5 +140,30 @@ mod tests {
             std::thread::sleep(Duration::from_millis(5));
         };
         assert!(err.starts_with("can't read"), "{err}");
+    }
+
+    #[test]
+    fn a_replay_that_changed_is_read_again() {
+        let ctx = egui::Context::default();
+        let fixture =
+            PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../test/fixtures/ko-ps-roy-puff-v3.19.1.slp");
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("game.slp");
+        let t = EventThresholds::default();
+        let answer = || {
+            request(&ctx, &path, &t).unwrap();
+            let start = Instant::now();
+            loop {
+                if let Some(r) = result(&path, &t) {
+                    break r;
+                }
+                assert!(start.elapsed() < Duration::from_secs(30));
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        };
+        std::fs::write(&path, b"not written yet").unwrap();
+        assert!(answer().is_err());
+        std::fs::copy(fixture, &path).unwrap();
+        assert!(!answer().unwrap().is_empty());
     }
 }

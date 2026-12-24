@@ -597,7 +597,8 @@ impl<'a> System<'a> {
         };
         let vel_mag = g.velocity.length();
         let matrix = g.orient * g.velocity_matrix();
-        let mut to_spawn = g.to_spawn;
+        // No more than there can be: a huge number in a damaged file would never count down to 0.
+        let mut to_spawn = g.to_spawn.min(MAX_PARTICLES as f32);
         let mut tornado = g.tornado;
         // the space its particles are in: some keep the one they were born in
         let keeps = self.bank.bank == 0 && KEEPS_BIRTH_SPACE.contains(&g.desc);
@@ -1892,6 +1893,19 @@ mod tests {
             let g = Generator::new(&d, 0, Vec3::ZERO, Mat3::IDENTITY, &mut rng);
             let z = g.velocity_matrix() * Vec3::Z;
             assert!((z - v.normalize()).length() < 1e-4, "{v} -> {z}");
+        }
+    }
+
+    #[test]
+    fn a_huge_spawn_rate_ends() {
+        for random in [-3e7, -1e20, f32::NEG_INFINITY, 1e20, f32::INFINITY] {
+            let b = bank(desc(shape::DISC, random, &[0x14, 0xff]));
+            let mut s = System::new(&b, 1);
+            s.spawn(0, Put::At(Vec3::ZERO));
+            for _ in 0..3 {
+                s.step(None);
+            }
+            assert!(s.particles.len() <= MAX_PARTICLES);
         }
     }
 }

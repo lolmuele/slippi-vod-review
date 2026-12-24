@@ -25,7 +25,8 @@ pub const SCHEMA_VERSION: u32 = 2;
 pub const EXTENSION: &str = "svrsession";
 
 /// No replay is this long (12 hours).
-const MAX_FRAME: Frame = 60 * 60 * 60 * 12;
+/// The last frame a marker or layer can be on (12 h).
+pub const MAX_FRAME: Frame = 60 * 60 * 60 * 12;
 
 /// Why a session file couldn't be read.
 #[derive(Clone, Debug, PartialEq, Eq)]

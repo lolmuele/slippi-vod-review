@@ -304,7 +304,7 @@ fn frame_row(ui: &mut Ui, label: &str, value: &mut Frame, now: Frame) -> bool {
         let mut changed = ui
             .add(
                 egui::DragValue::new(value)
-                    .range(svr_core::consts::FIRST_FRAME..=i32::MAX)
+                    .range(svr_core::consts::FIRST_FRAME..=svr_core::session::MAX_FRAME)
                     .custom_formatter(|v, _| format!("{} ({v})", format_frame_time(v as Frame))),
             )
             .changed();
