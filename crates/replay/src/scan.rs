@@ -200,6 +200,9 @@ pub fn scan(b: &[u8]) -> Result<Scan, String> {
     if gs + 1 + gs_size > raw_end {
         return Err("file ends inside the Game Start event".into());
     }
+    if gs_size < 2 {
+        return Err("the Game Start event is too short".into());
+    }
     let version = (b[gs + 1], b[gs + 2]);
     let mut players = [Player {
         present: false,
@@ -207,7 +210,10 @@ pub fn scan(b: &[u8]) -> Result<Scan, String> {
     }; 4];
     for (i, pl) in players.iter_mut().enumerate() {
         let at = gs + 0x65 + 0x24 * i;
-        let (character, kind) = (b[at], b[at + 1]);
+        // (the payload table may claim a Game Start too short for this)
+        let Some(&[character, kind]) = b[..gs + 1 + gs_size].get(at..at + 2) else {
+            return Err("the Game Start event is too short".into());
+        };
         pl.present = kind <= 2; // 0 human, 1 CPU, 2 demo; 3 = empty
         pl.ice_climbers = character == ICE_CLIMBERS;
     }

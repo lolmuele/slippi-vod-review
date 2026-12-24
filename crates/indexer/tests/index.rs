@@ -327,3 +327,31 @@ fn a_replay_damaged_mid_file_is_corrected_when_read_whole() {
     assert_eq!(ix.library.len(), 1);
     ix.stop();
 }
+
+/// Commands that arrive while the folders are being read: the rest of the replays still gets read.
+#[test]
+fn a_command_during_a_scan_doesnt_leave_replays_out() {
+    const N: usize = 600; // more than two batches
+    let t = tempfile::tempdir().unwrap();
+    let replays = t.path().join("Slippi");
+    std::fs::create_dir_all(&replays).unwrap();
+    for i in 0..N {
+        std::fs::write(replays.join(format!("{i}.slp")), b"not a replay").unwrap();
+    }
+    let dirs = vec![ReplayDir {
+        path: replays.clone(),
+        recursive: true,
+    }];
+    for second in [
+        IndexCommand::ReadWhole(replays.join("0.slp")),
+        IndexCommand::SetDirs(dirs.clone()), // (the settings were saved, with the same folders)
+        IndexCommand::Rescan,
+    ] {
+        let what = format!("{second:?}");
+        let mut ix = Running::start(&t.path().join(format!("{}.sqlite3", what.len())));
+        ix.commands.send(IndexCommand::SetDirs(dirs.clone())).unwrap();
+        ix.commands.send(second).unwrap();
+        ix.until(&what, |l| l.len() == N);
+        ix.stop();
+    }
+}

@@ -46,7 +46,7 @@ const MESSAGE_FOR: Duration = Duration::from_secs(6);
 
 /// What to do once unsaved changes are saved, or the user said to drop them.
 #[derive(Clone, Debug, PartialEq, Eq)]
-enum After {
+pub(super) enum After {
     Quit,
     /// Open the session at `path`, then the replays in `then` as new tabs (a drop, 2.7).
     Open {
@@ -58,7 +58,7 @@ enum After {
 
 /// What a file dialog is open for.
 #[derive(Clone, Debug)]
-enum Pick {
+pub(super) enum Pick {
     SaveAs {
         after: Option<After>,
     },
@@ -91,6 +91,10 @@ struct Message {
 /// The ids of the session's prompts' buttons (for tests).
 pub fn ask_id() -> egui::Id {
     egui::Id::unique("sessions.ask")
+}
+
+pub fn replace_id() -> egui::Id {
+    egui::Id::unique("sessions.replace")
 }
 
 pub fn recovery_id() -> egui::Id {
@@ -150,8 +154,15 @@ pub struct Sessions {
     unpacked: Option<Unpacked>,
     /// The unsaved-changes prompt is open; what to do after it.
     ask: Option<After>,
+    /// The tabs' content the user said to drop for the session being opened. What is made after that (opening
+    /// can take a while) isn't dropped without asking again.
+    dropped: Option<Vec<ViewerTabState>>,
     /// Replays to open once the session being loaded is open (or couldn't be read).
     then_open: Vec<PathBuf>,
+    /// A file to be written has this name, which the file dialog didn't ask about (it was without the ending).
+    replace: Option<(Pick, PathBuf)>,
+    /// The window closes once the export is done.
+    quit_after_export: bool,
     /// A recovery file found at start, waiting for the user's answer. It isn't overwritten
     /// (or deleted) until then. With what checking its replays found.
     recovery: Option<(Recovery, Check)>,
@@ -209,7 +220,10 @@ impl Sessions {
             saving: Vec::new(),
             picker: None,
             ask: None,
+            dropped: None,
             then_open: Vec::new(),
+            replace: None,
+            quit_after_export: false,
             recovery: None,
             unfound: Vec::new(),
             show_missing: false,
@@ -310,7 +324,13 @@ impl Sessions {
             self.unfound.retain(|u| open.contains(&u.tab));
         }
 
-        if ctx.input(|i| i.viewport().close_requested()) && !self.allow_close && self.unsaved(tabs) {
+        let closing = ctx.input(|i| i.viewport().close_requested()) && !self.allow_close;
+        if closing && self.exporting.is_some() && !self.quit_after_export {
+            // Closing a second time doesn't wait.
+            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+            self.quit_after_export = true;
+            self.say("The app closes when the export is done.", false);
+        } else if closing && self.unsaved(tabs) {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
             self.autosave_now(tabs);
             self.ask = Some(After::Quit);
@@ -342,7 +362,8 @@ impl Sessions {
                         tabs.mark_saved(&file);
                         self.say(format!("Saved \u{201c}{}\u{201d}", self.name()), false);
                         if let Some(after) = after {
-                            self.run(ctx, tabs, after);
+                            // (asks again if something was changed while it was being written)
+                            self.request(ctx, tabs, after);
                         }
                     }
                     Saving::Tab => {
@@ -353,6 +374,10 @@ impl Sessions {
             Reply::SaveFailed { id, path, error } => {
                 self.saving.retain(|(s, _)| *s != id);
                 self.say(format!("Couldn't save {}: {error}", path.display()), true);
+            }
+            Reply::Loaded { path, .. } if self.changed_since_asked(tabs) => {
+                let then = std::mem::take(&mut self.then_open);
+                self.ask = Some(After::Open { path, then });
             }
             Reply::Loaded { path, file, check } => {
                 tabs.replace(ctx, &file, true);
@@ -381,6 +406,8 @@ impl Sessions {
                 self.open_waiting(ctx, tabs);
             }
             Reply::LoadFailed { path, error } => {
+                self.dropped = None;
+                self.unpacked = None;
                 self.say(format!("Couldn't open {}: {error}", path.display()), true);
                 self.open_waiting(ctx, tabs);
             }
@@ -432,9 +459,30 @@ impl Sessions {
         let pick = pick.clone();
         self.picker = None;
         let Some(path) = picked else { return };
+        self.picked(ctx, tabs, pick, path);
+    }
+
+    /// The user picked `path`. A file gets its ending if the dialog left it out; if there is one of that name
+    /// already, the dialog hasn't asked whether to replace it.
+    pub(super) fn picked(&mut self, ctx: &egui::Context, tabs: &mut OpenTabs, pick: Pick, path: PathBuf) {
+        let ending = match &pick {
+            Pick::SaveAs { .. } | Pick::SaveTab(_) => session::EXTENSION,
+            Pick::Export { .. } => pack::EXTENSION,
+            Pick::Open | Pick::Locate(_) => return self.go_on(ctx, tabs, pick, path),
+        };
+        let full = session::with_ending(path.clone(), ending);
+        if full != path && full.exists() {
+            self.replace = Some((pick, full));
+        } else {
+            self.go_on(ctx, tabs, pick, full);
+        }
+    }
+
+    /// Do what the file dialog was for.
+    fn go_on(&mut self, ctx: &egui::Context, tabs: &mut OpenTabs, pick: Pick, path: PathBuf) {
         match pick {
-            Pick::SaveAs { after } => self.save_to(tabs, session::with_extension(path), after),
-            Pick::SaveTab(uuid) => self.save_tab_to(tabs, uuid, session::with_extension(path)),
+            Pick::SaveAs { after } => self.save_to(tabs, path, after),
+            Pick::SaveTab(uuid) => self.save_tab_to(tabs, uuid, path),
             Pick::Open => self.request(
                 ctx,
                 tabs,
@@ -444,9 +492,7 @@ impl Sessions {
                 },
             ),
             Pick::Locate(uuid) => self.locate_as(uuid, path),
-            Pick::Export { videos } => {
-                self.export_to(ctx, tabs, path.with_extension(pack::EXTENSION), videos)
-            }
+            Pick::Export { videos } => self.export_to(ctx, tabs, path, videos),
         }
     }
 
@@ -537,6 +583,32 @@ impl Sessions {
         }
     }
 
+    /// What the tabs hold, but for where playback is.
+    fn content(tabs: &OpenTabs) -> Vec<ViewerTabState> {
+        let mut states = tabs.session_tabs().0;
+        for s in &mut states {
+            s.view.frame = 0;
+            s.view.speed = 1.0;
+            if !s.custom_title {
+                s.title.clear(); // (it changes when the replay has been read)
+            }
+        }
+        states
+    }
+
+    /// Whether the open tabs have unsaved changes other than those the user said to drop.
+    fn changed_since_asked(&mut self, tabs: &OpenTabs) -> bool {
+        let dropped = self.dropped.take();
+        self.unsaved(tabs) && dropped != Some(Self::content(tabs))
+    }
+
+    /// The worker read the session at `path` (tests, which can't time it).
+    #[cfg(test)]
+    pub fn loaded(&mut self, ctx: &egui::Context, tabs: &mut OpenTabs, path: PathBuf, file: SessionFile) {
+        let check = Check::default();
+        self.on_reply(ctx, tabs, Reply::Loaded { path, file, check });
+    }
+
     fn run(&mut self, ctx: &egui::Context, tabs: &mut OpenTabs, after: After) {
         match after {
             After::Quit => {
@@ -545,6 +617,7 @@ impl Sessions {
             }
             After::Open { path, then } => {
                 self.then_open = then;
+                self.dropped = self.unsaved(tabs).then(|| Self::content(tabs));
                 if pack::is_pack(&path) {
                     self.unpack(ctx, tabs, path);
                 } else {
@@ -571,6 +644,10 @@ impl Sessions {
             Some(p) => self.save_to(tabs, p, after),
             None => self.pick(ctx, Pick::SaveAs { after }),
         }
+    }
+
+    fn unfound_tabs(&self) -> Vec<Uuid> {
+        self.unfound.iter().map(|u| u.tab).collect()
     }
 
     fn now() -> String {
@@ -603,6 +680,7 @@ impl Sessions {
             path,
             file,
             remember: true,
+            unfound: self.unfound_tabs(),
         });
     }
 
@@ -628,6 +706,7 @@ impl Sessions {
             path,
             file,
             remember: true,
+            unfound: self.unfound_tabs(),
         });
     }
 
@@ -686,6 +765,9 @@ impl Sessions {
             });
         if let Some((name, done)) = done {
             self.exporting = None;
+            if std::mem::take(&mut self.quit_after_export) && done.is_ok() {
+                self.request(ctx, tabs, After::Quit);
+            }
             match done {
                 Ok(p) => self.say(exported_text(&name, &p), !p.missing.is_empty()),
                 Err(e) => self.say(format!("Couldn't export \u{201c}{name}\u{201d}: {e}"), true),
@@ -892,7 +974,10 @@ impl Sessions {
                 updated_at: now,
             },
         };
-        self.send(Request::WriteRecovery(r));
+        self.send(Request::WriteRecovery {
+            recovery: r,
+            unfound: self.unfound_tabs(),
+        });
         self.autosaved = Some(snapshot);
         self.recovery_on_disk = true;
     }
@@ -929,7 +1014,8 @@ impl Sessions {
             if !self.discard && self.unsaved(tabs) {
                 self.autosaved = None;
                 self.autosave_now(tabs);
-            } else {
+            } else if self.recovery_on_disk {
+                // (else a file there is may be one that wasn't offered yet: checking its replays takes a moment)
                 self.send(Request::ClearRecovery);
             }
         }
@@ -1126,6 +1212,7 @@ impl Sessions {
     /// The prompts: unsaved changes, and recovery after a crash.
     pub fn windows(&mut self, ctx: &egui::Context, tabs: &mut OpenTabs) {
         self.ask_window(ctx, tabs);
+        self.replace_window(ctx, tabs);
         self.recovery_window(ctx, tabs);
         self.missing_window(ctx, tabs);
         self.show_export_window(ctx);
@@ -1236,6 +1323,41 @@ impl Sessions {
                 more: Vec::new(),
                 by_user: true,
             });
+        }
+    }
+
+    fn replace_window(&mut self, ctx: &egui::Context, tabs: &mut OpenTabs) {
+        let Some((_, path)) = &self.replace else { return };
+        let name = path.file_name().unwrap_or_default().to_string_lossy();
+        let mut answer = None;
+        let modal = egui::Modal::new(replace_id()).show(ctx, |ui| {
+            ui.set_max_width(380.0);
+            ui.strong(format!("Replace \u{201c}{name}\u{201d}?"));
+            ui.label("There is a file of this name already.");
+            ui.add_space(8.0);
+            ui.horizontal(|ui| {
+                for (text, which) in [("Replace", 0), ("Choose another name…", 1), ("Cancel", 2)] {
+                    let b = ui.button(text);
+                    ctx.data_mut(|d| d.insert_temp(replace_id().with(which), b.rect));
+                    if b.clicked() {
+                        answer = Some(which);
+                    }
+                }
+            });
+        });
+        if modal.should_close() && answer.is_none() {
+            answer = Some(2);
+        }
+        if answer.is_none() {
+            return;
+        }
+        let Some((pick, path)) = self.replace.take() else {
+            return;
+        };
+        match answer {
+            Some(0) => self.go_on(ctx, tabs, pick, path),
+            Some(1) => self.pick(ctx, pick),
+            _ => {}
         }
     }
 

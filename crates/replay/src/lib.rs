@@ -260,7 +260,9 @@ fn tail_overview(path: &Path) -> Option<(Frame, [Option<PortEnd>; 4])> {
     let start = (raw_end as u64).saturating_sub(TAIL_BYTES).max(head.len() as u64);
     f.seek(SeekFrom::Start(start)).ok()?;
     let mut tail = Vec::new();
-    f.take(raw_end as u64 - start).read_to_end(&mut tail).ok()?;
+    // (a file so short that its stream ends in what was read as the head has no tail)
+    let len = (raw_end as u64).checked_sub(start)?;
+    f.take(len).read_to_end(&mut tail).ok()?;
     if start + tail.len() as u64 != raw_end as u64 {
         return None;
     }

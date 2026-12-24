@@ -9,9 +9,13 @@
 //! Replay paths (4.2): a replay in the session file's folder or under it is written relative to
 //! it ([`portable`]), and resolved again after reading ([`resolve`]).
 
+use crate::consts::FIRST_FRAME;
 pub use crate::types::SessionFile;
+use crate::types::{Frame, MarkerAction, NPoint, Shape, ViewerTabState, Visibility, VisibleUntil};
+use std::collections::HashSet;
 use std::io::Write;
 use std::path::{Path, PathBuf};
+use uuid::Uuid;
 
 /// The schema this build writes. 2 (11.2): views and layers can be `threeD`, which version 1 of the
 /// app can't read; nothing in older files changes.
@@ -19,6 +23,9 @@ pub const SCHEMA_VERSION: u32 = 2;
 
 /// File extension of session files (without the dot).
 pub const EXTENSION: &str = "svrsession";
+
+/// No replay is this long (12 hours).
+const MAX_FRAME: Frame = 60 * 60 * 60 * 12;
 
 /// Why a session file couldn't be read.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -72,7 +79,101 @@ pub fn migrate(mut value: serde_json::Value) -> Result<SessionFile, SessionError
     if file.active_tab.is_some_and(|i| i >= file.tabs.len()) {
         file.active_tab = None;
     }
+    let mut ids = HashSet::new();
+    for tab in &mut file.tabs {
+        // Two tabs with one id (a file put together by hand) would be taken for one another.
+        if !ids.insert(tab.id) {
+            tab.id = Uuid::new_v4();
+            ids.insert(tab.id);
+        }
+        limit(tab);
+    }
     Ok(file)
+}
+
+/// The farthest a drawing's points may be from the view's corner, in views, and the largest line width and
+/// text size, in view heights. Far more than the tools make.
+const MAX_COORD: f32 = 100.0;
+const MAX_LENGTH: f32 = 0.5;
+
+/// Bring numbers no session of ours has into range. The file may come from somebody else: text a million
+/// pixels high ends the app when it is painted, and an infinite number (`1e300` read as `f32`) is written
+/// back as `null`, which can't be read again.
+fn limit(tab: &mut ViewerTabState) {
+    fn number(v: &mut f32, min: f32, max: f32, otherwise: f32) {
+        *v = if v.is_finite() {
+            v.clamp(min, max)
+        } else {
+            otherwise
+        };
+    }
+    fn point(p: &mut NPoint) {
+        number(&mut p.x, -MAX_COORD, MAX_COORD, 0.0);
+        number(&mut p.y, -MAX_COORD, MAX_COORD, 0.0);
+    }
+    let frame = |f: &mut Frame| *f = (*f).clamp(FIRST_FRAME, MAX_FRAME);
+
+    number(&mut tab.view.speed, 0.0, 100.0, 1.0);
+    frame(&mut tab.view.frame);
+    for m in &mut tab.markers {
+        frame(&mut m.frame);
+        for a in &mut m.actions {
+            if let MarkerAction::SetSpeed { speed } = a {
+                number(speed, 0.0, 100.0, 1.0);
+            }
+        }
+    }
+    for layer in &mut tab.layers {
+        match &mut layer.visibility {
+            Visibility::Range { from, to } => {
+                frame(from);
+                frame(to);
+            }
+            Visibility::Marker {
+                until: VisibleUntil::Frame { frame: f },
+                ..
+            } => frame(f),
+            _ => {}
+        }
+        for shape in &mut layer.shapes {
+            let stroke = match shape {
+                Shape::Pen { points, stroke } => {
+                    points.iter_mut().for_each(point);
+                    stroke
+                }
+                Shape::Line {
+                    from: a,
+                    to: b,
+                    stroke,
+                }
+                | Shape::Arrow {
+                    from: a,
+                    to: b,
+                    stroke,
+                }
+                | Shape::Rect {
+                    min: a,
+                    max: b,
+                    stroke,
+                }
+                | Shape::Ellipse {
+                    min: a,
+                    max: b,
+                    stroke,
+                } => {
+                    point(a);
+                    point(b);
+                    stroke
+                }
+                Shape::Text { at, size, .. } => {
+                    point(at);
+                    number(size, 0.0, MAX_LENGTH, 0.04);
+                    continue;
+                }
+            };
+            number(&mut stroke.width, 0.0, MAX_LENGTH, 0.004);
+        }
+    }
 }
 
 /// Parse session JSON text (see [`migrate`]).
@@ -130,15 +231,21 @@ pub fn write_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
 /// `path` with the session extension added if it has another one (or none), as save
 /// dialogs don't always add it.
 pub fn with_extension(path: PathBuf) -> PathBuf {
+    with_ending(path, EXTENSION)
+}
+
+/// `path` with `.extension` added unless it has it. (`Path::with_extension` would make "lesson 1.2"
+/// "lesson 1.svrsession".)
+pub fn with_ending(path: PathBuf, extension: &str) -> PathBuf {
     let has = path
         .extension()
-        .is_some_and(|e| e.eq_ignore_ascii_case(EXTENSION));
+        .is_some_and(|e| e.eq_ignore_ascii_case(extension));
     if has {
         path
     } else {
         let mut s = path.into_os_string();
         s.push(".");
-        s.push(EXTENSION);
+        s.push(extension);
         PathBuf::from(s)
     }
 }
@@ -327,6 +434,43 @@ mod tests {
     }
 
     #[test]
+    fn numbers_out_of_range_dont_make_a_session_unreadable() {
+        let ours = sample();
+        assert_eq!(
+            from_json(&to_json(&ours)).unwrap(),
+            ours,
+            "nothing of ours changes"
+        );
+
+        let mut v = serde_json::to_value(&ours).unwrap();
+        let tab = &mut v["tabs"][0];
+        tab["view"]["speed"] = json!(1e300);
+        tab["markers"][0]["frame"] = json!(i32::MIN);
+        tab["markers"][0]["actions"][2]["speed"] = json!(-1e300);
+        tab["layers"][0]["shapes"][0]["from"]["x"] = json!(1e300);
+        tab["layers"][0]["shapes"][0]["stroke"]["width"] = json!(1e30);
+        tab["layers"][0]["shapes"][1]["size"] = json!(1e9);
+        let s = migrate(v).unwrap();
+        assert_eq!(
+            from_json(&to_json(&s)).unwrap(),
+            s,
+            "written, it can be read again"
+        );
+        assert_eq!(s.tabs[0].markers[0].frame, FIRST_FRAME);
+        assert_eq!(s.tabs[0].view.speed, 1.0);
+        assert!(matches!(&s.tabs[0].layers[0].shapes[1], Shape::Text { size, .. } if *size <= 0.5));
+    }
+
+    #[test]
+    fn tabs_with_the_same_id_get_their_own() {
+        let mut s = sample();
+        s.tabs[1].id = s.tabs[0].id;
+        let read = from_json(&to_json(&s)).unwrap();
+        assert_eq!(read.tabs[0].id, s.tabs[0].id);
+        assert_ne!(read.tabs[1].id, s.tabs[0].id);
+    }
+
+    #[test]
     fn an_active_tab_past_the_end_shows_the_library() {
         let mut v = serde_json::to_value(sample()).unwrap();
         v["active_tab"] = json!(7);
@@ -346,6 +490,10 @@ mod tests {
         assert_eq!(
             with_extension("a/v1.2".into()),
             PathBuf::from("a/v1.2.svrsession")
+        );
+        assert_eq!(
+            with_ending("a/lesson 1.2".into(), "svrpack"),
+            PathBuf::from("a/lesson 1.2.svrpack")
         );
         assert_eq!(name_from_path(Path::new("x/lesson 3.svrsession")), "lesson 3");
         assert_eq!(name_from_path(Path::new("")), "Session");

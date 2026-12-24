@@ -1,7 +1,7 @@
 //! Sessions end to end (4.1): the real tabs, the real worker and files in a temporary folder,
 //! driven through headless egui frames like the app's.
 
-use super::manager::{Sessions, ask_id, missing_id, recovery_id};
+use super::manager::{Pick, Sessions, ask_id, missing_id, recovery_id, replace_id};
 use super::state::TabDisplay;
 use super::worker::SessionPaths;
 use crate::app::keybinds::{CommandId, Keymap};
@@ -732,4 +732,113 @@ fn a_shared_session_opens_where_none_of_its_replays_are() {
         "{:?}",
         h.sessions.error()
     );
+}
+
+/// Opening takes a while (a big pack, many replays to check), and the open tabs stay usable meanwhile.
+#[test]
+fn what_is_drawn_while_a_session_opens_isnt_lost() {
+    let t = tempfile::tempdir().unwrap();
+    let file = t.path().join("lesson.svrsession");
+    session::write(&file, &prepared()).unwrap();
+    let mut h = Harness::new(t.path());
+    let ctx = h.ctx.clone();
+    h.tabs.open(&ctx, fixture("ko-fd-puff-falcon-v3.20.slp"), None);
+    h.loaded(1);
+    h.command(CommandId::AddMarker);
+    h.sessions.loaded(&ctx, &mut h.tabs, file.clone(), prepared());
+    assert!(h.sessions.asking());
+    assert_eq!(h.tabs.len(), 1, "still there");
+    h.frame();
+    h.click_stored(ask_id().with(2)); // Cancel
+    assert_eq!(h.tabs.len(), 1);
+
+    // Said once, "Don't save" is enough.
+    h.sessions.open(&ctx, &mut h.tabs, file);
+    assert!(h.sessions.asking());
+    h.frame();
+    h.click_stored(ask_id().with(1));
+    h.loaded(2);
+    assert!(!h.sessions.asking());
+}
+
+/// The app is closed before the worker has checked the recovered tabs' replays.
+#[test]
+fn quitting_at_once_keeps_the_recovery_file() {
+    let t = tempfile::tempdir().unwrap();
+    let mut h = Harness::new(t.path());
+    h.sessions.set_autosave_every(Duration::ZERO);
+    let ctx = h.ctx.clone();
+    h.tabs.open(&ctx, fixture("ko-fd-puff-falcon-v3.20.slp"), None);
+    h.loaded(1);
+    h.command(CommandId::AddMarker);
+    h.frame();
+    drop(h); // it dies
+
+    let mut h = Harness::new(t.path());
+    h.sessions.on_exit(&h.tabs);
+    drop(h);
+    assert!(t.path().join("data/recovery.json").exists());
+    let mut h = Harness::new(t.path());
+    h.until("recovery offered", |h| h.sessions.recovery_offered());
+}
+
+#[test]
+fn saving_with_another_replay_in_a_tabs_place_keeps_what_the_tab_is_about() {
+    let t = tempfile::tempdir().unwrap();
+    let replay = t.path().join("game.slp");
+    copy(&fixture("ko-fd-puff-falcon-v3.20.slp"), &replay);
+    let right = svr_indexer::hash::sha256_hex(&replay).unwrap();
+    let mut s = prepared();
+    s.tabs.truncate(1);
+    s.active_tab = None;
+    s.tabs[0].replay = ReplayRef {
+        path: replay.clone(),
+        sha256: right.clone(),
+        size: std::fs::metadata(&replay).unwrap().len(),
+    };
+    let file = t.path().join("lesson.svrsession");
+    session::write(&file, &s).unwrap();
+    copy(&fixture("lras-fod-fox-puff-v3.19.0.slp"), &replay);
+
+    let mut h = Harness::new(t.path());
+    let ctx = h.ctx.clone();
+    h.sessions.open(&ctx, &mut h.tabs, file.clone());
+    h.loaded(1);
+    assert_eq!(h.sessions.unfound().len(), 1);
+    h.sessions.save_as(&h.tabs, file.clone());
+    h.saved();
+    assert_eq!(session::read(&file).unwrap().tabs[0].replay.sha256, right);
+}
+
+#[test]
+fn a_name_without_its_ending_doesnt_replace_a_file_unasked() {
+    let t = tempfile::tempdir().unwrap();
+    let mut h = Harness::new(t.path());
+    let ctx = h.ctx.clone();
+    h.tabs.open(&ctx, fixture("ko-fd-puff-falcon-v3.20.slp"), None);
+    h.loaded(1);
+    let other = t.path().join("lesson 1.svrpack");
+    std::fs::write(&other, b"last week's").unwrap();
+    let export = Pick::Export { videos: false };
+    h.sessions
+        .picked(&ctx, &mut h.tabs, export.clone(), t.path().join("lesson 1.2"));
+    h.saved();
+    assert!(t.path().join("lesson 1.2.svrpack").is_file());
+    assert_eq!(std::fs::read(&other).unwrap(), b"last week's");
+
+    h.sessions
+        .picked(&ctx, &mut h.tabs, export, t.path().join("lesson 1"));
+    h.frame();
+    h.click_stored(replace_id().with(2)); // Cancel
+    assert_eq!(std::fs::read(&other).unwrap(), b"last week's");
+    let save = Pick::SaveAs { after: None };
+    let session = t.path().join("lesson 1.svrsession");
+    std::fs::write(&session, b"").unwrap();
+    h.sessions
+        .picked(&ctx, &mut h.tabs, save, t.path().join("lesson 1"));
+    h.frame();
+    assert!(!h.sessions.busy(), "asks first");
+    h.click_stored(replace_id().with(0)); // Replace
+    h.saved();
+    assert_eq!(session::read(&session).unwrap().tabs.len(), 1);
 }
