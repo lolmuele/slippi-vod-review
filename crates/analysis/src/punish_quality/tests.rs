@@ -454,6 +454,7 @@ fn di_is_read_on_the_last_hitlag_frame_and_named() {
     let mut old = di_game(20.0, 0.0, [-1.0, 0.0], [1.0, 2.0], None);
     for p in old.frames.iter_mut().flat_map(|f| &mut f.players).flatten() {
         p.post.hitlag = None;
+        p.post.knockback = Some([1.0, 2.0]); // there from the hit on
     }
     assert!(analyze(&old, &none, &Benchmark::default()).hits.is_empty());
     // Neutral stick: none.

@@ -479,6 +479,7 @@ fn wavedash_misses() {
     // Hit out of the air dodge: not judged.
     let mut t = Track::default();
     jumpsquat(&mut t, |_| none());
+    t.add(1, air(JUMP_F, 0.0, 3.0), none());
     t.add(2, air(AIR_DODGE, 0.0, 3.0), btn(R));
     t.add(12, air(DAMAGE_FLY, 0.0, 10.0), none());
     assert!(of(&game(&t), WAVEDASH).is_empty());
