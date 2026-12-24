@@ -107,7 +107,7 @@ It is written so that independent agents can each pick up one step, finish it, a
 | 11.1 | Easier start: top bar, first-run window, library, one disc for everything | 8.2, 10.2 | done |
 | 11.2 | Viewer for newcomers: side panel pages, visible view switch, first tips | 11.1 | done |
 | 11.3 | User guide for brand-new users, on GitHub and in the app | 11.2 | done |
-| I.1 | Fix the issues the owner recorded in `issues.txt` (the last step) | every step above | in progress (whole-app bug hunt, 2026-12-24) |
+| I.1 | Fix the issues the owner recorded in `issues.txt` (the last step) | every step above | done (until the owner adds new issues) |
 | F.x | Future work (see §11) | — | later |
 
 **Parallel lanes once 0.x is done** (each lane can have its own agent):
@@ -3094,6 +3094,22 @@ _(Append here: gotchas, deviations from the plan, things the next agent must kno
   - The two rows are there before the analysis is, so the buttons above the timeline do not move when it arrives. **Test harnesses must
     hand a frame's key commands to the first pass only** (egui runs a frame twice when a new `Grid` appears), as the app does.
   - A habit is listed from 9.4's own limits: the situation came up 5 times or more and one option was over 60 % of them.
+- **2026-12-24 · I.1 whole-app bug hunt** (`step/I.1-bug-hunt`, asked for by the owner; not from `issues.txt`). What later work should keep:
+  - **Sessions:** numbers out of range in a session file are clamped when it is read (`session::MAX_FRAME` is the last frame a marker or
+    layer can be on); tabs with the same id get their own. What the user does while a session loads counts as a change. Quitting while a
+    pack is being exported waits for it; a second close doesn't.
+  - **Library:** a scan that a command interrupts starts again instead of ending, and so does one after the watcher lost events.
+  - **Text fields for one of several things** (a student, a marker) need that thing's id in their widget id: egui keeps the undo history by
+    id, and `Ctrl+Z` brought in another student's notes, which were then saved.
+  - **Undo** brings back shapes and deleted layers only; a layer's name, rule, view, eye and place stay as they are now
+    (`layers::keep_settings`). An eraser drag that is cut short is an undo step.
+  - **Questions** (`egui::Modal`) get the keys: `take_commands` takes none while one is open, except the cheat sheet. In fullscreen and
+    while presenting, Esc closes only windows that are on screen, and switching to the library leaves fullscreen.
+  - **Games of 3 or 4:** players out of stocks have no frames any more; `Game::from_replay` goes on with `None` for them.
+  - **Peach's float** (`states::floating`) isn't a special move. Hits before 3.8 have no DI verdict (no hitlag recorded).
+  - **Data from the disc** can be anything: `f32::clamp` panics when its limits are NaN or the wrong way round, also in release builds.
+  - Known and left alone: Jigglypuff's and Kirby's jumps from the ledge are still the option "drop", not "drop jump" (the owner's call: 22 of
+    P2's 44 "drop"s in the DL ditto fixture would change, and its test says 44). A second running app shares the first one's recovery file.
 - **9.8 (student report, 2026-12-23):**
   - `svr_analysis::report`: `facts()` for one game (run it in parallel), then `build()` for the whole. A `Report` is sections of rows, and
     **every row carries the moments it counts** (game and frame); a new number should too, or it can't be opened.

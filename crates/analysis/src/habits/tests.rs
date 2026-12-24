@@ -785,3 +785,30 @@ fn being_hit_isnt_a_choice_after_landing() {
     assert!(after(0).is_empty(), "{:?}", after(0));
     assert_eq!(after(6), [format!("{:?}", pick(24, "wait", Some(30)))]);
 }
+
+#[test]
+fn a_habit_punished_during_the_landing_doesnt_end_before_it_starts() {
+    let mut fox = Track::default();
+    fox.add(10, stand(0.0));
+    let mut hits = Vec::new();
+    for _ in 0..3 {
+        fox.add(10, air(JUMP_F, 0.0, 10.0, 1));
+        hits.push(fox.len() + 1);
+        fox.add(4, on(LANDING_STATE, 0.0))
+            .add(10, on(DASH, 0.0))
+            .add(40, stand(0.0));
+    }
+    // Hit on the landing's second frame without being moved by it.
+    for (k, i) in hits.iter().enumerate() {
+        fox.hit_at(*i, 5.0 * (k + 1) as f32, 1);
+    }
+    let (events, _) = run(&fox, &falcon_at(30.0, 1));
+    let habits: Vec<_> = events.iter().filter(|e| e.kind == "punished-habit").collect();
+    assert!(!habits.is_empty());
+    assert!(
+        habits
+            .iter()
+            .all(|e| e.frame_end.is_some_and(|x| x > e.frame_start)),
+        "{habits:#?}"
+    );
+}

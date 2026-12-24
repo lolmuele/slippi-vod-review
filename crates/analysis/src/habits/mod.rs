@@ -304,8 +304,9 @@ fn habit_events(cx: &Ctx, all: &[Choice]) -> Vec<GameEvent> {
                 out.push(
                     NewEvent {
                         kind: "punished-habit",
-                        start: c.frame,
-                        end: Some(at),
+                        // (a hit during the landing comes before what they did after it)
+                        start: c.frame.min(at),
+                        end: Some(c.frame.max(at)),
                         actor: Some(by),
                         target: Some(p),
                         label: format!(
