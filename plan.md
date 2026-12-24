@@ -107,7 +107,7 @@ It is written so that independent agents can each pick up one step, finish it, a
 | 11.1 | Easier start: top bar, first-run window, library, one disc for everything | 8.2, 10.2 | done |
 | 11.2 | Viewer for newcomers: side panel pages, visible view switch, first tips | 11.1 | done |
 | 11.3 | User guide for brand-new users, on GitHub and in the app | 11.2 | done |
-| I.1 | Fix the issues the owner recorded in `issues.txt` (the last step) | every step above | done (until the owner adds new issues) |
+| I.1 | Fix the issues the owner recorded in `issues.txt` (the last step) | every step above | in progress (whole-app bug hunt, 2026-12-24) |
 | F.x | Future work (see §11) | — | later |
 
 **Parallel lanes once 0.x is done** (each lane can have its own agent):
