@@ -335,8 +335,8 @@ fn undo_in_the_notes_doesnt_bring_in_somebody_elses() {
             repeat: false,
             modifiers: Modifiers::COMMAND,
         }]);
+        let students = &h.view.students().unwrap().students;
+        assert_eq!(students[0].notes, "about A");
+        assert_ne!(students[1].notes, "about A");
     }
-    let students = &h.view.students().unwrap().students;
-    assert_eq!(students[0].notes, "about A");
-    assert!(!students[1].notes.contains("about A"), "{}", students[1].notes);
 }

@@ -339,7 +339,9 @@ fn ran_into(c: &Case) -> Option<Verdict> {
 /// Standing, walking, dashing, crouching, jumping, falling or dropping through a platform, with
 /// nothing committed to.
 fn free(q: &Post) -> bool {
-    matches!(q.state, 0x0e..=0x22 | 0x27..=0x2a | 0xf4) || states::multi_jump(q.character, q.state)
+    matches!(q.state, 0x0e..=0x22 | 0x27..=0x2a | 0xf4)
+        || states::multi_jump(q.character, q.state)
+        || states::floating(q.character, q.state)
 }
 
 /// No mistake found: what the opponent did, or that it can't be said.

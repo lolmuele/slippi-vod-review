@@ -6,6 +6,7 @@
 //!   before its landing lag is over (the lag the character's aerial has, L-cancelled or not, as
 //!   the game judged it).
 //! - **Miss `stayed`**: the landing lag ran out on the stage.
+//! - Not judged when a hit or grab ends the landing.
 //! - Platforms' edges aren't judged; needs a legal stage.
 //!
 //! `data`: `aerial`, `toLedge` (units from the ledge on landing), `landingFrames` (how long the
@@ -15,7 +16,7 @@ use super::input::{View, round1};
 use super::{Draft, EDGE_CANCEL, frames, name};
 use crate::events::edges;
 use crate::stats::framedata::{Aerial, landing_lag};
-use crate::stats::state::{FALL, TEETER};
+use crate::stats::state::{FALL, TEETER, is_dead, is_punished};
 
 /// Units from the ledge within which a landing can be edge-cancelled.
 pub const RANGE: f32 = 10.0;
@@ -56,6 +57,12 @@ pub(super) fn check(v: &View, out: &mut Vec<super::Attempt>) {
         let lag = if cur.l_cancel == Some(1) { l_cancelled } else { lag };
         let end = v.state_end(i);
         if end >= v.len() {
+            continue;
+        }
+        // Hit or grabbed out of the landing: it shows nothing.
+        if v.post(end)
+            .is_some_and(|p| is_punished(p.state) || is_dead(p.state))
+        {
             continue;
         }
         let landing = (end - i) as u32;

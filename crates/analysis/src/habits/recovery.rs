@@ -48,6 +48,8 @@ pub(super) fn choices(cx: &Ctx, events: &[GameEvent], out: &mut Vec<Choice>) {
         } else {
             "low"
         };
+        // The helpless fall comes after the move that got them there; it only counts by itself.
+        let mut fell = false;
         let mv = (s..end)
             .rev()
             .filter(|&k| starts(cx, p, k))
@@ -56,17 +58,16 @@ pub(super) fn choices(cx: &Ctx, events: &[GameEvent], out: &mut Vec<Choice>) {
                 let st = q.state;
                 if states::double_jumping(st) || states::multi_jump(q.character, st) {
                     Some("double jump")
-                } else if st >= states::FIRST_CHARACTER_STATE
-                    || (states::SPECIAL_FALL_FIRST..=states::SPECIAL_FALL_LAST).contains(&st)
-                {
+                } else if st >= states::FIRST_CHARACTER_STATE {
                     Some("special")
                 } else if st == states::AIR_DODGE {
                     Some("air dodge")
                 } else {
+                    fell |= (states::SPECIAL_FALL_FIRST..=states::SPECIAL_FALL_LAST).contains(&st);
                     None
                 }
             })
-            .unwrap_or("drift");
+            .unwrap_or(if fell { "special" } else { "drift" });
         let window = end - from + WINDOW;
         out.push(choice(cx, RECOVERY, p, from, route, window));
         out.push(choice(cx, RECOVERY_MOVE, p, from, mv, window));

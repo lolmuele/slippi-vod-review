@@ -381,3 +381,65 @@ fn hand_built_conversion_kill_and_stocks() {
         (svr_core::consts::FIRST_FRAME + 35, 3)
     );
 }
+
+/// A replay (v3.17) of `players` players in the first ports; port 2 has no frames from 0 on, as when a player
+/// is out of stocks. The last frame is 200.
+fn one_leaves(players: u8) -> Game {
+    let sizes: [(u8, u16); 6] = [
+        (0x36, 760),
+        (0x37, 66),
+        (0x38, 84),
+        (0x39, 2),
+        (0x3a, 12),
+        (0x3c, 8),
+    ];
+    let mut raw = vec![0x35u8, 19];
+    for (code, size) in sizes {
+        raw.push(code);
+        raw.extend(size.to_be_bytes());
+    }
+    let mut event = |code: u8, head: &[u8]| {
+        let size = sizes.iter().find(|s| s.0 == code).unwrap().1 as usize;
+        let mut payload = vec![0u8; size];
+        payload[..head.len()].copy_from_slice(head);
+        raw.push(code);
+        raw.extend(payload);
+    };
+    let mut start = vec![0u8; 760];
+    start[..3].copy_from_slice(&[3, 17, 0]);
+    for i in 0..4u8 {
+        let at = 0x64 + 0x24 * usize::from(i);
+        start[at] = 2;
+        start[at + 1] = if i < players { 0 } else { 3 };
+    }
+    event(0x36, &start);
+    for id in svr_core::consts::FIRST_FRAME..=200 {
+        let f = id.to_be_bytes();
+        event(0x3a, &f);
+        for code in [0x37, 0x38] {
+            for port in (0..players).filter(|&p| id < 0 || p != players - 1) {
+                event(code, &[&f[..], &[port, 0]].concat());
+            }
+        }
+        event(0x3c, &[&f[..], &f[..]].concat());
+    }
+    event(0x39, &[2]);
+    let mut file = b"{U\x03raw[$U#l".to_vec();
+    file.extend((raw.len() as u32).to_be_bytes());
+    file.extend(&raw);
+    file.push(b'}');
+    Game::from_replay(&svr_replay::read_frames_from_bytes(&file).unwrap())
+}
+
+#[test]
+fn the_game_goes_on_when_one_of_three_is_out() {
+    let g = one_leaves(3);
+    let last = g.frames.last().unwrap();
+    assert_eq!(last.frame, 200);
+    assert!(last.players[0].is_some() && last.players[2].is_none());
+    // Nothing trips over the missing player.
+    let events = crate::events::detect(&g, &compute(&g), &Default::default());
+    assert!(!events.iter().any(|e| e.label.contains("NaN")));
+    // With two players the game is over.
+    assert_eq!(one_leaves(2).frames.last().unwrap().frame, -1);
+}

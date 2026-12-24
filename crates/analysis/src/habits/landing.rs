@@ -11,6 +11,7 @@
 
 use super::{Choice, LANDING, action, choice, starts, state_end};
 use crate::events::{Ctx, states};
+use crate::stats::state::{is_dead, is_punished};
 
 /// Units (x) from the opponent within which a landing counts.
 pub const NEAR: f32 = 50.0;
@@ -54,7 +55,15 @@ pub(super) fn choices(cx: &Ctx, out: &mut Vec<Choice>) {
             }
             let first = (end..(end + ACT_WITHIN).min(cx.len()))
                 .find(|&j| cx.post(j, p).is_some_and(|q| q.state != action::WAIT));
-            let c = match first {
+            // Hit or grabbed before they did anything: no choice, or the one to stand there.
+            let caught = first.is_some_and(|j| {
+                cx.post(j, p)
+                    .is_some_and(|q| is_punished(q.state) || is_dead(q.state))
+            });
+            if caught && first == Some(end) {
+                continue;
+            }
+            let c = match first.filter(|_| !caught) {
                 Some(j) => {
                     let mut c = choice(cx, LANDING, p, j, action::name(cx, p, j), WINDOW);
                     // A hit during the landing lag punishes the landing too.

@@ -74,7 +74,9 @@ fn drop(v: &View, i: usize) -> Option<Draft> {
             end = Some(("regrab", k));
             break;
         }
-        if jump.is_none() && states::double_jumping(post.state) {
+        if jump.is_none()
+            && (states::double_jumping(post.state) || states::multi_jump(post.character, post.state))
+        {
             jump = Some(k);
         }
         if dodge.is_none() && post.state == states::AIR_DODGE {

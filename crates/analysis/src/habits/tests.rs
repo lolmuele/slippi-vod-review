@@ -753,3 +753,35 @@ fn broken_and_doubles_fixtures_dont_fail() {
         }
     }
 }
+
+#[test]
+fn the_fall_after_an_air_dodge_isnt_a_special() {
+    let mut fox = knocked_off();
+    fox.add(20, air(states::AIR_DODGE, 95.0, 0.0, 0)) // 20
+        .add(10, air(states::SPECIAL_FALL_FIRST, 91.0, -8.0, 0))
+        .add(10, air(states::LEDGE_HANG, 90.0, -9.0, 2))
+        .add(40, stand(80.0));
+    let (_, choices) = run(&fox, &falcon_at(0.0, 1));
+    assert_eq!(picks(&choices, RECOVERY_MOVE), [pick(20, "air dodge", None)]);
+}
+
+#[test]
+fn being_hit_isnt_a_choice_after_landing() {
+    let after = |standing: usize| {
+        let mut fox = Track::default();
+        fox.add(10, stand(0.0))
+            .add(10, air(JUMP_F, 0.0, 10.0, 1))
+            .add(4, on(LANDING_STATE, 0.0)) // 20
+            .add(standing, stand(0.0)) // 24
+            .add(20, air(TUMBLE, 0.0, 10.0, 1))
+            .add(40, stand(0.0));
+        fox.hit_at(24 + standing, 10.0, 1);
+        let (_, choices) = run(&fox, &falcon_at(30.0, 1));
+        picks(&choices, LANDING)
+            .iter()
+            .map(|p| format!("{p:?}"))
+            .collect::<Vec<_>>()
+    };
+    assert!(after(0).is_empty(), "{:?}", after(0));
+    assert_eq!(after(6), [format!("{:?}", pick(24, "wait", Some(30)))]);
+}

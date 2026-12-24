@@ -395,6 +395,13 @@ fn edgeguards_need_a_hit_offstage_or_a_ledgehog() {
     assert_eq!(at(&ev, "stock-taken", f(60)).actor_port, Some(1));
     assert!(of_kind(&ev, "self-destruct").is_empty());
 
+    // On the other ledge it isn't one.
+    let far = hold(80, air(states::LEDGE_HANG, -90.0, -9.0, 2));
+    let ev = run(offstage_fox(false, false), far);
+    assert!(of_kind(&ev, "edgeguard").is_empty());
+    assert_eq!(at(&ev, "stock-taken", f(60)).actor_port, None);
+    assert_eq!(of_kind(&ev, "self-destruct").len(), 1);
+
     // The knock-off had no hitter, nobody hits him offstage or holds the ledge: a self-destruct.
     let ev = run(offstage_fox(false, false), falcon());
     assert!(of_kind(&ev, "edgeguard").is_empty());

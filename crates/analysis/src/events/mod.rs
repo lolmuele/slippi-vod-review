@@ -284,6 +284,11 @@ pub(crate) mod states {
         matches!(character, 0x04 | 0x0f) && (0x155..=0x159).contains(&s)
     }
 
+    /// Peach floating (internal character id 0x09): her first character state, and she can act out of it.
+    pub fn floating(character: u8, s: u16) -> bool {
+        character == 0x09 && s == 0x155
+    }
+
     /// In special fall (helpless) or a character-specific move (an up-B, a side-B …).
     pub fn recovery_move(s: u16) -> bool {
         (SPECIAL_FALL_FIRST..=SPECIAL_FALL_LAST).contains(&s) || s >= FIRST_CHARACTER_STATE
@@ -400,12 +405,17 @@ impl<'a> Ctx<'a> {
     }
 
     /// An opponent of `port` hanging from the ledge in the `window` frames up to frame index `i`
-    /// (a ledgehog: the ledge was taken when `port` needed it).
+    /// (a ledgehog: the ledge was taken when `port` needed it), on the side `port` is on.
     pub fn ledge_holder(&self, i: usize, port: u8, window: usize) -> Option<u8> {
         let from = i.saturating_sub(window);
-        self.ports()
-            .filter(|&q| self.opponents(q, port))
-            .find(|&q| (from..=i).any(|j| self.post(j, q).is_some_and(|o| states::hanging(o.state))))
+        // Where they were before `i`: at a death the position may be gone.
+        let x = self.post(i.saturating_sub(1), port)?.x;
+        self.ports().filter(|&q| self.opponents(q, port)).find(|&q| {
+            (from..=i).any(|j| {
+                self.post(j, q)
+                    .is_some_and(|o| states::hanging(o.state) && o.x * x > 0.0)
+            })
+        })
     }
 
     /// Standing on the stage or a platform, holding the ledge or on the respawn platform, and not
