@@ -184,7 +184,7 @@ impl Overlay {
         }
         self.draw_mode = on;
         self.finish_text();
-        self.gesture = None;
+        self.drop_gesture();
         if on {
             self.visible = true;
         }
@@ -192,7 +192,7 @@ impl Overlay {
 
     pub fn set_tool(&mut self, tool: Tool) {
         self.finish_text();
-        self.gesture = None;
+        self.drop_gesture();
         self.tool = tool;
     }
 
@@ -210,16 +210,31 @@ impl Overlay {
         true
     }
 
+    /// Drop a half-done drag. What the eraser took away already is gone, so that is an undo step.
+    fn drop_gesture(&mut self) {
+        if let Some(Gesture::Erase { before, .. }) = self.gesture.take()
+            && before != self.layers
+        {
+            self.history.record(before);
+        }
+    }
+
     pub fn undo(&mut self) {
-        self.gesture = None;
+        self.drop_gesture();
         self.text = None;
-        self.history.undo(&mut self.layers);
+        let now = self.layers.clone();
+        if self.history.undo(&mut self.layers) {
+            layers::keep_settings(&mut self.layers, &now);
+        }
     }
 
     pub fn redo(&mut self) {
-        self.gesture = None;
+        self.drop_gesture();
         self.text = None;
-        self.history.redo(&mut self.layers);
+        let now = self.layers.clone();
+        if self.history.redo(&mut self.layers) {
+            layers::keep_settings(&mut self.layers, &now);
+        }
     }
 
     /// Delete the layer drawn into if it's shown, else the top one shown. Returns its name.
@@ -231,7 +246,7 @@ impl Overlay {
         });
         let i = *active.or_else(|| self.shown.iter().max())?;
         let (id, name) = self.layers.get(i).map(|l| (l.id, l.name.clone()))?;
-        self.gesture = None;
+        self.drop_gesture();
         self.text = None;
         self.shown.clear();
         self.rule_shown.clear();

@@ -53,6 +53,7 @@ const MESSAGE_FOR: Duration = Duration::from_secs(8);
 #[derive(Default)]
 pub struct DolphinWindow {
     pub open: bool,
+    was_open: bool,
     status: Option<DolphinStatus>,
     /// The settings paths the last `Check` was sent for; a change sends a new one.
     checked_for: Option<(Option<PathBuf>, Option<PathBuf>)>,
@@ -215,6 +216,13 @@ impl DolphinWindow {
     pub fn show(&mut self, ctx: &egui::Context, settings: &Settings) -> Vec<DolphinAction> {
         let mut actions = Vec::new();
         self.poll_picker(settings, &mut actions);
+        let closed = self.was_open && !self.open;
+        self.was_open = self.open;
+        if closed {
+            // Given up: a disc chosen some other time doesn't open this replay.
+            self.note = None;
+            self.retry = None;
+        }
         if !self.open {
             // Checking reads the ISO, so it only happens while the window is shown.
             self.checked_for = None;
@@ -234,9 +242,6 @@ impl DolphinWindow {
             .open(&mut open)
             .default_width(560.0)
             .show(ctx, |ui| self.contents(ui, settings, &mut actions));
-        if !open {
-            self.note = None;
-        }
         self.open = open;
         actions
     }

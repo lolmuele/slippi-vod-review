@@ -313,6 +313,9 @@ fn a_special_state_is_a_commitment_but_puffs_jumps_arent() {
     // Puff's first mid-air jump (0x155): Fox's nair is an approach.
     let g = game_of(&fox, &hovering(0x155), [FOX, PUFF]);
     assert_eq!(class_of(&g, NAIR_MOVE), is("approach", Some("aerial")));
+    // Peach's float.
+    let g = game_of(&fox, &hovering(0x155), [FOX, 0x09]);
+    assert_eq!(class_of(&g, NAIR_MOVE), is("approach", Some("aerial")));
     // The same state for Falcon is a special move (his up-B): a whiff punish.
     let g = game_of(&fox, &hovering(0x155), [FOX, FALCON]);
     assert_eq!(class_of(&g, NAIR_MOVE), is("whiff-punish", Some("special")));

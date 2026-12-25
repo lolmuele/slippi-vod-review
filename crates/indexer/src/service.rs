@@ -197,7 +197,11 @@ pub fn run(config: IndexerConfig, commands: Receiver<IndexCommand>, emit: &dyn F
         };
         match flow {
             Flow::Done => {}
-            Flow::Interrupted(c) => next = Some(c),
+            Flow::Interrupted(c) => {
+                next = Some(c);
+                // What the scan hadn't read yet is read after the command (unless that scans itself).
+                ix.rescan_at = Some(Instant::now());
+            }
             Flow::Shutdown => return,
         }
     }
@@ -248,6 +252,9 @@ impl Indexer<'_> {
 
     fn on_fs_event(&mut self, ev: notify::Event) {
         let at = Instant::now() + self.debounce;
+        if ev.need_rescan() {
+            self.rescan_at = Some(at); // the system dropped events: which files changed isn't known
+        }
         let folder_change = matches!(
             ev.kind,
             EventKind::Remove(_)

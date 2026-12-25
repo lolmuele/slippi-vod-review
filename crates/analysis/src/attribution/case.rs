@@ -261,7 +261,7 @@ pub enum Commitment {
 
 pub fn commitment(q: &Post) -> Option<Commitment> {
     use Commitment::*;
-    if states::multi_jump(q.character, q.state) {
+    if states::multi_jump(q.character, q.state) || states::floating(q.character, q.state) {
         return None;
     }
     Some(match q.state {

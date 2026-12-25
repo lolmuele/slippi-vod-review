@@ -194,7 +194,8 @@ impl StageCamera {
         let d = StageCamera::default();
         let fix = |v: f32, lo: f32, hi: f32, or: f32| if v.is_finite() { v.clamp(lo, hi) } else { or };
         let l = self.limits;
-        if ![l.left, l.right, l.top, l.bottom].iter().all(|v| v.is_finite())
+        // (no stage is anywhere near this big)
+        if ![l.left, l.right, l.top, l.bottom].iter().all(|v| v.abs() < 1e4)
             || l.right <= l.left
             || l.top <= l.bottom
         {
@@ -1254,6 +1255,12 @@ mod tests {
             track_smooth: 0.0,
             ..fd()
         };
+        let huge = Rect2 {
+            top: 2e5,
+            ..fd().limits
+        };
+        let limits = StageCamera { limits: huge, ..fd() }.sane().limits;
+        assert_eq!(limits, StageCamera::FALLBACK_LIMITS);
         let mut cam = GameCamera::new(odd, 2);
         run(&mut cam, 10, &[track(0.0, 0.0, 1.0), track(f32::MAX, 0.0, 1.0)]);
         assert!(

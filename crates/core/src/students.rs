@@ -33,14 +33,13 @@ impl Student {
 
     /// Add a connect code or name. `false` if it's empty or there already.
     pub fn add_player(&mut self, player: &str) -> bool {
-        let new: Vec<String> = player
-            .split(OR)
-            .map(|p| p.trim().to_string())
-            .filter(|p| !p.is_empty() && !self.players.iter().any(|q| q.to_lowercase() == p.to_lowercase()))
-            .collect();
-        let some = !new.is_empty();
-        self.players.extend(new);
-        some
+        let before = self.players.len();
+        for p in player.split(OR).map(str::trim).filter(|p| !p.is_empty()) {
+            if !self.players.iter().any(|q| q.to_lowercase() == p.to_lowercase()) {
+                self.players.push(p.to_string());
+            }
+        }
+        self.players.len() > before
     }
 
     /// The browser's player filter that finds their games (empty: none are known).
@@ -108,7 +107,7 @@ mod tests {
         assert!(s.add_player(" SAM#123 "));
         assert!(!s.add_player("sam#123"));
         assert!(!s.add_player("  "));
-        assert!(s.add_player("SAM#123 | alt#9"));
+        assert!(s.add_player("SAM#123 | alt#9 | ALT#9"));
         assert_eq!(s.players, ["SAM#123", "alt#9"]);
         assert_eq!(s.filter(), "SAM#123 | alt#9");
     }

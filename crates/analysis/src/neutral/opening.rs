@@ -155,7 +155,7 @@ pub(super) fn classify(
 
 /// What a state commits the player to, if it's one a whiff punish punishes.
 fn committed(character: u8, s: u16) -> Option<&'static str> {
-    if states::multi_jump(character, s) {
+    if states::multi_jump(character, s) || states::floating(character, s) {
         return None;
     }
     Some(match s {

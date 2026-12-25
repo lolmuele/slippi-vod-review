@@ -28,6 +28,7 @@
 use super::input::{self, View, angle_below_horizontal, round1};
 use super::{Draft, WAVEDASH, WAVELAND, frames, name};
 use crate::events::{edges, states};
+use crate::stats::state::{is_dead, is_punished};
 
 pub const KNEE_BEND: u16 = 0x18;
 pub const JUMP_FORWARD: u16 = 0x19;
@@ -133,6 +134,12 @@ fn wavedash(v: &View, e: usize) -> Option<(Draft, Option<usize>)> {
                 format!("{who} wavedashed, air dodge {} late", frames(air_frames))
             };
             Some((n, Some(l)))
+        }
+        // Hit before it could land: it shows nothing.
+        None if (dodge..=dodge + LAND_WITHIN)
+            .any(|k| v.state(k).is_some_and(|s| is_punished(s) || is_dead(s))) =>
+        {
+            None
         }
         None => {
             let mut n = Draft::new(WAVEDASH, v, dodge, String::new());

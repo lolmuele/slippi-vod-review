@@ -593,6 +593,7 @@ impl Chain {
         ];
         let (jerk_x, jerk_y, fade) = (self.own(0x1c), self.own(0x20), self.own(0x34));
         let (slow, fall, lift) = (self.own(0x10), self.own(0x18), self.own(0x28));
+        // (not `clamp`: that panics with a damaged file's limits)
         let (most_x, most_y) = (self.own(0x24), self.own(0x2c));
         let (rebounds, rebound, drag) = (self.own(0x60), self.own(0x5c), self.own(0x14));
         let free = if now.stick.iter().all(|s| s.abs() < least) {
@@ -612,7 +613,9 @@ impl Chain {
                 dx *= self.own(0x30);
             }
             let l = &mut self.links[i];
-            l.vel.x = toward_zero(l.vel.x + dx, slow * by).clamp(-most_x * by, most_x * by);
+            l.vel.x = toward_zero(l.vel.x + dx, slow * by)
+                .max(-most_x * by)
+                .min(most_x * by);
             l.vel.y += by * pull[1] * jerk_y;
             // (it settles at a steady fall)
             if l.vel.y > fall * by - lift {
@@ -620,7 +623,7 @@ impl Chain {
             } else if l.vel.y < -fall * by - lift {
                 l.vel.y += fall * by;
             }
-            l.vel.y = l.vel.y.clamp(-most_y * by, most_y * by);
+            l.vel.y = l.vel.y.max(-most_y * by).min(most_y * by);
             by *= fade;
             let from = l.at;
             l.at += l.vel;
@@ -1017,5 +1020,17 @@ mod tests {
         assert!(Chain::new(Kind::Hook, &[], false, 1.0).is_none());
         assert!(Chain::new(Kind::Whip, &[0; 27], false, 1.0).is_none());
         assert!(Chain::new(Kind::Rope, &[u32::MAX; 11], false, 1.0).is_none());
+    }
+
+    #[test]
+    fn a_damaged_whips_limits_dont_panic() {
+        for (at, v) in [(0x24, -1.0), (0x2c, -1.0), (0x34, -0.9), (0x34, 1e30)] {
+            let o = own(0x70, &[(0x00, 10)], &[(0x04, 2.0), (0x08, 1.0), (at, v)]);
+            let mut c = Chain::new(Kind::Whip, &o, false, 1.0).unwrap();
+            c.links.iter_mut().for_each(|l| l.out = true);
+            for _ in 0..4 {
+                c.step(&at_hand(3, false), &Ground::default());
+            }
+        }
     }
 }

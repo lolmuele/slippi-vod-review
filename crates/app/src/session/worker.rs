@@ -63,6 +63,8 @@ pub enum Request {
         path: PathBuf,
         file: SessionFile,
         remember: bool,
+        /// Tabs whose replay wasn't found: they keep the hash they came with, whatever file is at its place now.
+        unfound: Vec<Uuid>,
     },
     /// Read a session file and check its replays; answered with `Loaded` or `LoadFailed`.
     Load(PathBuf),
@@ -82,7 +84,11 @@ pub enum Request {
         by_user: bool,
     },
     /// Write the recovery file (the open tabs, autosaved).
-    WriteRecovery(Recovery),
+    WriteRecovery {
+        recovery: Recovery,
+        /// (as for `Save`)
+        unfound: Vec<Uuid>,
+    },
     /// Delete the recovery file (everything was saved or deliberately thrown away).
     ClearRecovery,
     /// Take a session off the recent list.
@@ -242,8 +248,9 @@ fn run(paths: SessionPaths, requests: Receiver<Request>, replies: Sender<Reply>,
                 path,
                 mut file,
                 remember,
+                unfound,
             } => {
-                fill_hashes(&mut hasher, &mut file);
+                fill_hashes(&mut hasher, &mut file, &unfound);
                 match session::write(&path, &session::portable(&file, &path)) {
                     Ok(()) => {
                         send(Reply::Saved {
@@ -294,8 +301,11 @@ fn run(paths: SessionPaths, requests: Receiver<Request>, replies: Sender<Reply>,
                 let check = relink::search(&mut hasher, unfound, near.as_deref(), &more);
                 send(Reply::Searched { check, by_user });
             }
-            Request::WriteRecovery(mut r) => {
-                fill_hashes(&mut hasher, &mut r.session);
+            Request::WriteRecovery {
+                recovery: mut r,
+                unfound,
+            } => {
+                fill_hashes(&mut hasher, &mut r.session, &unfound);
                 if let Err(e) = write_recovery(&paths.recovery, &r) {
                     send(Reply::Warning(format!("Couldn't write the autosave: {e}")));
                 }
@@ -314,9 +324,9 @@ fn run(paths: SessionPaths, requests: Receiver<Request>, replies: Sender<Reply>,
 
 /// Give every replay its current size and hash. A replay that can't be read keeps what the
 /// tab knew about it (from the session it was opened from), so saving never loses the hash
-/// that relinking (4.2) needs.
-fn fill_hashes(hasher: &mut Hasher, file: &mut SessionFile) {
-    for tab in &mut file.tabs {
+/// that relinking (4.2) needs. Nor does a tab of `unfound`, which has another replay at its place.
+fn fill_hashes(hasher: &mut Hasher, file: &mut SessionFile, unfound: &[Uuid]) {
+    for tab in file.tabs.iter_mut().filter(|t| !unfound.contains(&t.id)) {
         if let Ok(r) = hasher.replay_ref(&tab.replay.path) {
             tab.replay = r;
         }
@@ -458,6 +468,7 @@ mod tests {
             path: session.clone(),
             file: file(vec![tab(replay.clone()), missing.clone()]),
             remember: true,
+            unfound: Vec::new(),
         });
         let saved = match w.recv(WAIT) {
             Some(Reply::Saved { id: 7, path, file }) if path == session => file,
@@ -501,6 +512,7 @@ mod tests {
             path: t.path().join("lesson.svrsession/inside"),
             file: file(Vec::new()),
             remember: true,
+            unfound: Vec::new(),
         });
         assert!(matches!(w.recv(WAIT), Some(Reply::SaveFailed { id: 8, .. })));
     }
@@ -515,7 +527,10 @@ mod tests {
             session_path: Some(t.path().join("lesson.svrsession")),
             session: file(vec![tab(fixture("ko-fd-puff-falcon-v3.20.slp"))]),
         };
-        w.send(Request::WriteRecovery(r.clone()));
+        w.send(Request::WriteRecovery {
+            recovery: r.clone(),
+            unfound: Vec::new(),
+        });
         w.shutdown(); // finishes the write first
 
         let mut w = SessionWorker::start(paths(t.path()), || {});

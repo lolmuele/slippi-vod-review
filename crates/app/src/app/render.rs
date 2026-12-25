@@ -135,6 +135,18 @@ impl Renders {
         })
     }
 
+    /// Take a render off the list. A finished one's video stays known; otherwise the cache is asked again.
+    fn remove(&mut self, i: usize) {
+        match self.jobs.remove(i) {
+            (replay, RenderState::Done { video, info }) => {
+                self.found.insert(replay, Some(Some((video, info))));
+            }
+            (replay, _) => {
+                self.found.remove(&replay);
+            }
+        }
+    }
+
     /// The cache's answer to [`Renders::find`].
     pub fn on_found(&mut self, replay: PathBuf, video: Option<(PathBuf, RenderInfo)>) {
         self.found.insert(replay, Some(video));
@@ -245,7 +257,7 @@ impl Renders {
         ui.add_space(4.0);
         let todo: Vec<&PathBuf> = tabs
             .iter()
-            .filter(|t| !matches!(self.state(t), Some(s) if in_progress(s) || matches!(s, RenderState::Done { .. })))
+            .filter(|t| self.video(t).is_none() && !self.state(t).is_some_and(in_progress))
             .collect();
         let b = ui.add_enabled(
             !todo.is_empty(),
@@ -319,7 +331,7 @@ impl Renders {
             }
         });
         if let Some(i) = remove {
-            self.jobs.remove(i);
+            self.remove(i);
         }
         ui.separator();
         ui.horizontal(|ui| {
@@ -406,6 +418,28 @@ mod tests {
             Some(1.0)
         );
         assert_eq!(progress(&RenderState::Encoding { done: 0, total: 0 }), Some(0.9));
+    }
+
+    #[test]
+    fn a_video_taken_off_the_list_is_still_there() {
+        let mut r = Renders::default();
+        let a = PathBuf::from("/r/a.slp");
+        assert!(r.find(&a).is_some());
+        r.on_found(a.clone(), None);
+        r.on_update(
+            a.clone(),
+            RenderState::Done {
+                video: "/c/a.mp4".into(),
+                info: info(),
+            },
+        );
+        r.remove(0);
+        assert_eq!(r.video(&a).map(|(v, _)| v), Some(Path::new("/c/a.mp4")));
+        // One that failed: the cache is asked again.
+        r.on_update(a.clone(), RenderState::Cancelled);
+        r.remove(0);
+        assert_eq!(r.video(&a), None);
+        assert!(r.find(&a).is_some());
     }
 
     #[test]

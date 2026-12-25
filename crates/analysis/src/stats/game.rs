@@ -189,7 +189,9 @@ impl Game {
                     *slot = read_player(&pd.leader, row);
                 }
             }
-            if players.iter().any(|p| gf.player(p.index).is_none()) {
+            // With more than two players, those out of stocks have no frames any more: the game goes on.
+            let missing = players.iter().filter(|p| gf.player(p.index).is_none()).count();
+            if missing > 0 && (players.len() <= 2 || missing == players.len()) {
                 break;
             }
             frames.push(gf);

@@ -37,6 +37,8 @@ const LEDGE_CATCH: u16 = 0xfc;
 const LEDGE_HANG: u16 = 0xfd;
 const LEDGE_GETUP: u16 = 0xff;
 const DEAD_BOTTOM: u16 = 0x00;
+const DAMAGE_FLY: u16 = 0x58;
+const GRABBED: u16 = 0xdf;
 
 fn ground(state: u16, x: f32) -> Post {
     Post {
@@ -474,6 +476,14 @@ fn wavedash_misses() {
         "Falcon tried to wavedash: L/R clicked 1 frame before leaving the ground, so only a jump came out"
     );
 
+    // Hit out of the air dodge: not judged.
+    let mut t = Track::default();
+    jumpsquat(&mut t, |_| none());
+    t.add(1, air(JUMP_F, 0.0, 3.0), none());
+    t.add(2, air(AIR_DODGE, 0.0, 3.0), btn(R));
+    t.add(12, air(DAMAGE_FLY, 0.0, 10.0), none());
+    assert!(of(&game(&t), WAVEDASH).is_empty());
+
     // An analog press in the jumpsquat without a click isn't an attempt.
     let mut t = Track::default();
     jumpsquat(&mut t, |k| if k >= 2 { analog_r(1.0) } else { none() });
@@ -770,6 +780,15 @@ fn edge_cancel_success_and_stayed() {
         "Falcon edge-cancelled nair: off the edge after 3 frames of 15"
     );
 
+    // Launched or grabbed out of the landing: neither.
+    for p in [air(DAMAGE_FLY, 80.0, 3.0), ground(GRABBED, 80.0)] {
+        let mut t = Track::default();
+        t.add(5, air(NAIR, 79.0, 5.0), none());
+        t.add(4, ground(NAIR_LANDING, 80.0), none());
+        t.add(10, p, none());
+        assert!(of(&game(&t), EDGE_CANCEL).is_empty());
+    }
+
     let mut t = Track::default();
     t.add(5, air(NAIR, 79.0, 5.0), none());
     t.add(15, ground(NAIR_LANDING, 80.0), none());
@@ -818,6 +837,15 @@ fn hops() {
     let (g, _) = hop_game(8, btn(X));
     let a = one(&g, HOP);
     assert_eq!((a.success, data(&a, "hop")), (true, &"full".into()));
+
+    // Let go on the first airborne frame of a wavedash: not a hop that went wrong.
+    let mut t = Track::default();
+    jumpsquat(&mut t, |_| btn(X));
+    t.add(1, air(JUMP_F, 0.0, 3.0), none());
+    t.add(2, air(AIR_DODGE, 5.0, 1.0), btn(R));
+    t.add(10, ground(LANDING_SPECIAL, 10.0), none());
+    assert!(of(&game(&t), HOP).is_empty());
+    assert!(one(&game(&t), WAVEDASH).success);
 
     // Tap jump (stick up) isn't judged.
     let (g, _) = hop_game(2, stick(0.0, 1.0));

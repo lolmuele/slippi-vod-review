@@ -16,7 +16,9 @@
 //! first frame), `jumpsquatFrames`.
 
 use super::input::{self, View};
+use super::wavedash::MAX_AIR;
 use super::{Draft, HOP, name};
+use crate::events::states::AIR_DODGE;
 
 const KNEE_BEND: u16 = 0x18;
 
@@ -52,6 +54,8 @@ pub(super) fn check(v: &View, out: &mut Vec<super::Attempt>) {
             n.text = format!("{who} short-hopped");
         } else if past > 0 {
             n.text = format!("{who} full-hopped");
+        } else if (e..=e + MAX_AIR).any(|k| v.state(k) == Some(AIR_DODGE)) {
+            continue; // a wavedash: how high the jump would go doesn't matter
         } else {
             n.miss = Some("full-hop");
             n.off_by = Some(1);

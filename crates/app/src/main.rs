@@ -65,6 +65,8 @@ use viewer::tab::views::ViewerPrefs;
 
 const APP_NAME: &str = "slippi-vod-review";
 const PROBLEMS_URL: &str = "https://github.com/lolmuele/slippi-vod-review/issues";
+/// How the warning about unsaved settings starts; it goes away with the next save that works.
+const NOT_SAVED: &str = "Settings not saved";
 const SMOKE_FRAMES: u64 = 30;
 const SMOKE_TIMEOUT: Duration = Duration::from_secs(15);
 
@@ -296,10 +298,16 @@ impl SvrApp {
                     self.settings = Some(settings);
                     if let Some(w) = warnings.into_iter().next() {
                         self.service_warning = Some(w);
+                    } else if self
+                        .service_warning
+                        .as_ref()
+                        .is_some_and(|w| w.starts_with(NOT_SAVED))
+                    {
+                        self.service_warning = None; // saved now
                     }
                 }
                 Event::Settings(SettingsEvent::SaveFailed(e)) => {
-                    self.service_warning = Some(format!("Settings not saved: {e}"));
+                    self.service_warning = Some(format!("{NOT_SAVED}: {e}"));
                 }
                 Event::Settings(SettingsEvent::ReplayDirChecked { dir, status }) => {
                     self.replay_dirs.on_checked(dir, status);
@@ -518,21 +526,29 @@ impl SvrApp {
     }
 
     /// Esc closes the app's window that is open, before it does anything in the viewer.
-    fn close_window(&mut self) -> bool {
+    fn close_window(&mut self, ctx: &egui::Context) -> bool {
+        // The others aren't on screen while only the viewer is.
+        let chrome = self.chrome(ctx);
         let windows = [
-            &mut self.help.open,
-            &mut self.shortcuts.open,
-            &mut self.dolphin.open,
-            &mut self.renders.open,
-            &mut self.replay_dirs.open,
+            (true, &mut self.help.open),
+            (true, &mut self.shortcuts.open),
+            (chrome, &mut self.dolphin.open),
+            (chrome, &mut self.renders.open),
+            (chrome, &mut self.replay_dirs.open),
         ];
-        match windows.into_iter().find(|w| **w) {
-            Some(open) => {
+        match windows.into_iter().find(|(shown, open)| *shown && **open) {
+            Some((_, open)) => {
                 *open = false;
                 true
             }
-            None => self.setup.dismiss(),
+            None => chrome && self.setup.dismiss(),
         }
+    }
+
+    /// Whether the app's bars and windows are shown: fullscreen and presentation mode show only the viewer.
+    fn chrome(&self, ctx: &egui::Context) -> bool {
+        let presenting = self.tabs.active_tab().is_some_and(ViewerTab::presenting);
+        !(self.tabs.viewer_shown() && (ViewerTab::is_fullscreen(ctx) || presenting))
     }
 
     /// Handle the shortcut keys taken from this frame's input. App commands (cheat sheet, tabs)
@@ -545,7 +561,7 @@ impl SvrApp {
                 CommandId::Help => self.help.open = !self.help.open,
                 CommandId::Back if self.cheat_sheet => self.cheat_sheet = false,
                 CommandId::Back if self.takeover.back() => {}
-                CommandId::Back if self.close_window() => {}
+                CommandId::Back if self.close_window(ctx) => {}
                 CommandId::TakeOver => self.take_over(),
                 _ if self.tabs.command(ctx, cmd) => {}
                 _ if self.sessions.command(ctx, &self.tabs, cmd) => {}
@@ -789,10 +805,7 @@ impl eframe::App for SvrApp {
         self.check_smoke_test(ui, new_frame);
         let viewer_commands = self.shortcuts(ui.ctx());
         self.dropped_files(ui.ctx());
-        // Fullscreen and presentation mode show only the viewer.
-        let presenting =
-            self.tabs.viewer_shown() && self.tabs.active_tab().is_some_and(ViewerTab::presenting);
-        let chrome = !(self.tabs.viewer_shown() && ViewerTab::is_fullscreen(ui.ctx()) || presenting);
+        let chrome = self.chrome(ui.ctx());
 
         if chrome {
             egui::Panel::top("title").show(ui, |ui| {
@@ -834,6 +847,8 @@ impl eframe::App for SvrApp {
             for r in requests {
                 self.sessions.tab_request(ui.ctx(), r);
             }
+        } else {
+            self.tabs.show_confirm(ui.ctx());
         }
         // After the keys and the tab bar, which can switch tabs: hidden tabs pause.
         self.tabs.update();

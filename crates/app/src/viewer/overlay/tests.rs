@@ -6,6 +6,7 @@ use super::*;
 use crate::app::keybinds::{self, KeyContext};
 use eframe::egui::{Modifiers, PointerButton, RawInput, Vec2, pos2};
 use std::time::Instant;
+use svr_core::types::Visibility;
 
 struct Harness {
     ctx: egui::Context,
@@ -521,4 +522,62 @@ fn panel_actions_select_hide_order_rename_and_delete() {
     h.key(Key::Z, Modifiers::COMMAND);
     assert_eq!(h.overlay.layers().len(), 2);
     assert_eq!(h.overlay.layers()[0].id, a);
+}
+
+#[test]
+fn an_interrupted_eraser_drag_can_be_undone() {
+    for leave in [true, false] {
+        let mut h = Harness::new();
+        h.drag(&line(h.at(0.2, 0.2), h.at(0.2, 0.4), 4));
+        assert_eq!(h.overlay.shapes().len(), 1);
+        h.key(Key::Num7, Modifiers::NONE);
+        let before = h.overlay.layers().to_vec();
+        // As in the middle of a drag: the stroke is gone, the button still down.
+        h.overlay.gesture = Some(Gesture::Erase {
+            before,
+            last: NPoint { x: 0.2, y: 0.3 },
+        });
+        h.overlay.layers[0].shapes.clear();
+        if leave {
+            h.overlay.set_draw_mode(false);
+        }
+        h.overlay.undo();
+        assert_eq!(h.overlay.shapes().len(), 1);
+    }
+}
+
+#[test]
+fn undo_leaves_a_layers_name_rule_and_place_alone() {
+    let mut h = Harness::new();
+    h.drag(&line(h.at(0.2, 0.2), h.at(0.2, 0.4), 4));
+    let first = h.overlay.layers()[0].id;
+    let second = AnnotationLayer {
+        id: Uuid::new_v4(),
+        ..h.overlay.layers()[0].clone()
+    };
+    h.overlay.layers.push(second.clone());
+    h.overlay.apply(LayerAction::Select(first));
+    h.drag(&line(h.at(0.4, 0.2), h.at(0.4, 0.4), 4));
+    h.overlay.apply(LayerAction::Rename(first, "Edge guard".into()));
+    h.overlay.apply(LayerAction::SetVisibility(
+        first,
+        Visibility::Manual { visible: true },
+    ));
+    h.overlay.apply(LayerAction::Raise(first));
+    let check = |h: &Harness, shapes| {
+        let l = h.overlay.layers();
+        assert_eq!((l[0].id, l[1].id), (second.id, first));
+        assert_eq!(l[1].name, "Edge guard");
+        assert_eq!(l[1].visibility, Visibility::Manual { visible: true });
+        assert_eq!((l[0].shapes.len(), l[1].shapes.len()), (1, shapes));
+    };
+    check(&h, 2);
+    h.overlay.undo();
+    check(&h, 1);
+    h.overlay.redo();
+    check(&h, 2);
+    // A deleted layer comes back.
+    h.overlay.apply(LayerAction::Delete(second.id));
+    h.overlay.undo();
+    check(&h, 2);
 }

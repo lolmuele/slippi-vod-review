@@ -149,3 +149,16 @@ fn stage_events_before_v3_18_are_kept() {
     assert_eq!(stadium.len(), 1);
     assert_eq!((stadium[0].frame, stadium[0].event, stadium[0].kind), (-50, 2, 4));
 }
+
+/// A Game Start too short to hold the players (a damaged payload table): an error, not a panic.
+#[test]
+fn a_short_game_start_is_an_error() {
+    for size in [1u8, 3, 0x64, 0xD0] {
+        let mut b = b"{U\x03raw[$U#l".to_vec();
+        b.extend_from_slice(&(5 + 1 + u32::from(size)).to_be_bytes());
+        b.extend_from_slice(&[PAYLOADS, 4, GAME_START, 0, size]);
+        b.push(GAME_START);
+        b.extend(std::iter::repeat_n(0, size.into()));
+        assert!(read_frames_from_bytes(&b).is_err(), "{size}");
+    }
+}

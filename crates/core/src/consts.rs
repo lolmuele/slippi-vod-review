@@ -21,13 +21,13 @@ pub const SPEED_PRESETS: [f32; 7] = [0.1, 0.25, 0.5, 0.75, 1.0, 1.5, 2.0];
 /// Convert a frame index to seconds since the first playable frame, for display only.
 /// Never store the result (AGENTS.md).
 pub fn frame_to_display_seconds(frame: Frame) -> f64 {
-    f64::from(frame - FIRST_PLAYABLE_FRAME) / f64::from(FPS)
+    f64::from(frame.saturating_sub(FIRST_PLAYABLE_FRAME)) / f64::from(FPS)
 }
 
 /// Format a frame as the in-game clock style `m:ss.ff` (ff = frame within the second, 0–59),
 /// counted from the first playable frame. Frames before it are shown as `-m:ss.ff`.
 pub fn format_frame_time(frame: Frame) -> String {
-    let rel = frame - FIRST_PLAYABLE_FRAME;
+    let rel = frame.saturating_sub(FIRST_PLAYABLE_FRAME);
     let sign = if rel < 0 { "-" } else { "" };
     let rel = rel.unsigned_abs();
     let fps = FPS.unsigned_abs();
@@ -46,6 +46,9 @@ mod tests {
         assert_eq!(format_frame_time(FIRST_PLAYABLE_FRAME + 60), "0:01.00");
         assert_eq!(format_frame_time(FIRST_PLAYABLE_FRAME + 8 * 60 * 60), "8:00.00");
         assert_eq!(format_frame_time(FIRST_FRAME), "-0:01.24");
+        // A number somebody typed, not a crash.
+        assert!(!format_frame_time(Frame::MAX).starts_with('-'));
+        assert!(format_frame_time(Frame::MIN).starts_with('-'));
     }
 
     #[test]

@@ -82,6 +82,12 @@ pub fn button_id(name: &str) -> Id {
     Id::unique(("students", name))
 }
 
+/// The id of a student's text field. Each student has their own: egui keeps the undo history by id, and
+/// `Ctrl+Z` must not bring in what was typed for somebody else.
+fn field_id(name: &str, student: Uuid) -> Id {
+    button_id(name).with(student)
+}
+
 fn remember(ui: &Ui, name: &str, r: &Response) {
     ui.ctx().data_mut(|d| d.insert_temp(button_id(name), r.rect));
 }
@@ -232,6 +238,7 @@ impl StudentsView {
             close = r.clicked();
             ui.add(
                 TextEdit::singleline(&mut student.name)
+                    .id(field_id("name", before.id))
                     .hint_text("Name")
                     .font(egui::TextStyle::Heading)
                     .desired_width(260.0),
@@ -263,7 +270,7 @@ impl StudentsView {
             ui.heading("Notes");
             ui.add(
                 TextEdit::multiline(&mut student.notes)
-                    .id(button_id("notes"))
+                    .id(field_id("notes", before.id))
                     .hint_text("What to work on, what came up again, what to look at next time")
                     .desired_rows(8)
                     .desired_width(640.0),
@@ -345,7 +352,7 @@ fn players(ui: &mut Ui, student: &mut Student, typed: &mut String) {
         }
         let edit = ui.add(
             TextEdit::singleline(typed)
-                .id(button_id("player"))
+                .id(field_id("player", student.id))
                 .hint_text("ABC#123")
                 .desired_width(110.0),
         );

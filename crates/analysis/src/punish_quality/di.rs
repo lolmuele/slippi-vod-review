@@ -119,6 +119,8 @@ pub(super) fn hits(cx: &Ctx, stats: &Stats) -> Vec<HitDi> {
 
 fn hit(cx: &Ctx, stats: &Stats, a: u8, d: u8, i: usize) -> Option<HitDi> {
     let post = cx.post(i, d)?;
+    // Replays before 3.8 don't have it: the launch, and so the stick that counts, can't be told.
+    post.hitlag?;
     // The first frame without hitlag: the launch.
     let k = (i..(i + MAX_HITLAG).min(cx.len()))
         .find(|&j| cx.post(j, d).is_some_and(|q| q.hitlag.unwrap_or(0.0) <= 0.0))?;

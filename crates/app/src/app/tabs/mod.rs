@@ -199,8 +199,16 @@ impl OpenTabs {
     /// Handle a tab key. Returns whether `cmd` was one.
     pub fn command(&mut self, ctx: &egui::Context, cmd: CommandId) -> bool {
         match cmd {
-            CommandId::NextTab => self.tabs.next(),
-            CommandId::PreviousTab => self.tabs.previous(),
+            CommandId::NextTab | CommandId::PreviousTab => {
+                match cmd {
+                    CommandId::NextTab => self.tabs.next(),
+                    _ => self.tabs.previous(),
+                }
+                // Fullscreen is the viewer's: the library has no key to leave it.
+                if !self.viewer_shown() {
+                    ViewerTab::leave_fullscreen(ctx);
+                }
+            }
             CommandId::CloseTab => {
                 if let Some(i) = self.tabs.active_index() {
                     self.request_close(ctx, i);
@@ -265,8 +273,9 @@ impl OpenTabs {
         requests
     }
 
-    /// Ask before closing tabs with unsaved changes.
-    fn show_confirm(&mut self, ctx: &egui::Context) {
+    /// Ask before closing tabs with unsaved changes. [`Self::show_bar`] does it too; this is for when the
+    /// bar is hidden.
+    pub fn show_confirm(&mut self, ctx: &egui::Context) {
         let Some(confirm) = self.confirm else { return };
         let index_of = |id: Uuid| self.tabs.position(|t| t.uuid() == id);
         let (index, question, detail) = match confirm {
@@ -803,5 +812,49 @@ mod tests {
             h.rect(h.tab_id(last)).right() <= 1280.5,
             "Ctrl+Shift+Tab scrolled to it"
         );
+    }
+
+    #[test]
+    fn esc_answers_the_question_and_viewer_keys_wait_for_it() {
+        let mut h = Harness::new();
+        h.tabs.open(&h.ctx.clone(), fixture(FIXTURES[0]), None);
+        h.wait_loaded();
+        h.key(egui::Key::M, Modifiers::NONE);
+        h.idle(2);
+        let frame = h.tabs.get(0).unwrap().frame();
+        assert!(h.tabs.any_unsaved(), "a marker was added");
+        h.key(egui::Key::W, Modifiers::COMMAND);
+        h.idle(3);
+        assert!(h.tabs.confirm.is_some());
+        h.key(egui::Key::Period, Modifiers::NONE);
+        h.idle(2);
+        assert_eq!(h.tabs.get(0).unwrap().frame(), frame, "not the viewer's turn");
+        h.key(egui::Key::Escape, Modifiers::NONE);
+        h.idle(2);
+        assert!(h.tabs.confirm.is_none(), "Esc cancels");
+        assert_eq!(h.tabs.len(), 1);
+    }
+
+    #[test]
+    fn the_library_isnt_shown_in_fullscreen() {
+        let ctx = egui::Context::default();
+        let mut tabs = OpenTabs::default();
+        tabs.open(&ctx, fixture(FIXTURES[0]), None);
+        assert!(tabs.viewer_shown());
+        let mut raw = RawInput::default();
+        raw.viewports.entry(raw.viewport_id).or_default().fullscreen = Some(true);
+        let mut out = ctx.run_ui(raw, |ui| {
+            if tabs.viewer_shown() {
+                tabs.command(ui.ctx(), CommandId::NextTab);
+            }
+        });
+        out.textures_delta.clear();
+        assert!(!tabs.viewer_shown());
+        let left = out
+            .viewport_output
+            .values()
+            .flat_map(|v| &v.commands)
+            .any(|c| matches!(c, egui::ViewportCommand::Fullscreen(false)));
+        assert!(left);
     }
 }

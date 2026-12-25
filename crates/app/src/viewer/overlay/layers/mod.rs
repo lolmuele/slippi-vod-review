@@ -69,6 +69,27 @@ pub fn bound_until_resume(layer: &AnnotationLayer, marker_id: Uuid) -> bool {
         }
 }
 
+/// Undo and redo bring back drawings and deleted layers. A layer's name, rule, view, eye and place aren't
+/// undo steps, so those of the layers in `now` stay as they are there.
+pub fn keep_settings(layers: &mut [AnnotationLayer], now: &[AnnotationLayer]) {
+    let places: Vec<usize> = (0..layers.len())
+        .filter(|&i| now.iter().any(|n| n.id == layers[i].id))
+        .collect();
+    let in_order: Vec<AnnotationLayer> = now
+        .iter()
+        .filter_map(|n| {
+            let l = layers.iter().find(|l| l.id == n.id)?;
+            Some(AnnotationLayer {
+                shapes: l.shapes.clone(),
+                ..n.clone()
+            })
+        })
+        .collect();
+    for (i, layer) in places.into_iter().zip(in_order) {
+        layers[i] = layer;
+    }
+}
+
 fn rule_holds(rule: &Visibility, scene: &Scene) -> bool {
     let frame = scene.frame;
     match rule {

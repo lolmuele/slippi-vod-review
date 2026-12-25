@@ -422,7 +422,8 @@ impl TakeOverWindow {
                     let r = ui.button("Take over (Enter)");
                     remember(ui, "start", &r);
                     start = r.clicked()
-                        || ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Enter));
+                        || !ui.ctx().text_edit_focused()
+                            && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Enter));
                     let r = ui
                         .button("Save on a marker")
                         .on_hover_text("Then T starts it at once when you are on the marker");

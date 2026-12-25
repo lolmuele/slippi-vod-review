@@ -95,6 +95,8 @@ impl Posing {
             tilt_rate: f(0x44c)?,
             lean_most: a
                 .f32(data.checked_add(0x804)?)
+                .ok()
+                .filter(|v| v.is_finite())
                 .map_or(0.0, |v| v.clamp(0.0, 90.0).to_radians()),
             ice_turns: [0x788, 0x78c].map(|o| {
                 let v = data.checked_add(o).and_then(|p| a.f32(p).ok());
@@ -813,5 +815,19 @@ mod tests {
         let other = b.alloc(4);
         b.public("somethingElse", other);
         assert_eq!(Posing::parse(&Archive::parse(&b.build()).unwrap()), None);
+    }
+
+    #[test]
+    fn a_broken_lean_limit_is_none() {
+        for (v, most) in [(f32::NAN, 0.0), (f32::INFINITY, 0.0), (90.0, 90f32.to_radians())] {
+            let mut b = Builder::default();
+            let root = b.alloc(0x60);
+            b.public("ftLoadCommonData", root);
+            let data = b.alloc(0x900);
+            b.put_ptr(root, data);
+            b.put_f32(data + 0x804, v);
+            let a = Archive::parse(&b.build()).unwrap();
+            assert_eq!(Posing::parse(&a).unwrap().lean_most, most);
+        }
     }
 }

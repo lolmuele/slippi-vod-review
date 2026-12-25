@@ -450,6 +450,13 @@ fn di_is_read_on_the_last_hitlag_frame_and_named() {
         (h.outcome.as_str(), h.could_have_helped.clone()),
         ("escaped", None)
     );
+    // A replay from before hitlag was recorded: unknown, not read on the wrong frame.
+    let mut old = di_game(20.0, 0.0, [-1.0, 0.0], [1.0, 2.0], None);
+    for p in old.frames.iter_mut().flat_map(|f| &mut f.players).flatten() {
+        p.post.hitlag = None;
+        p.post.knockback = Some([1.0, 2.0]); // there from the hit on
+    }
+    assert!(analyze(&old, &none, &Benchmark::default()).hits.is_empty());
     // Neutral stick: none.
     assert_eq!(
         one_hit(&di_game(20.0, 0.0, [0.0, 0.0], [2.0, 2.0], None), &none).di,
